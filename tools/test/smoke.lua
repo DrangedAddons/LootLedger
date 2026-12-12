@@ -3449,7 +3449,7 @@ do
     local s = NS.RollSession()
     local pop = NS.RollPopup()
     Check(s and s.open and s.test and s.mine and s.secs == 12 and #SENT == 0 and #SAID == 0, "test: a roll on a test item sends nothing")
-    Check(pop and pop:IsShown() and LootLedgerRoll == pop and pop.name:GetText():find("Arcanist Boots", 1, true) and pop.by:GetText():find("test", 1, true)
+    Check(pop and pop:IsShown() and LootLedgerRoll == pop and pop.name:GetText():find("Arcanist Boots", 1, true) and pop.test:GetText() == "Test roll: nothing is sent." and pop.nsTitle:GetText() == "Test roll" and pop.by:GetText() == "Loot master: " .. me
         and pop.note:GetText():find("/roll 99", 1, true) and #pop.buttons == 3 and pop.buttons[1]:GetText() == "Main spec" and pop.buttons[3]:GetText() == "Pass",
         "roll window: the item, who holds it, and Main spec, Off spec, Pass")
     Check(bt.roll.label == "End roll" and bt.roll.iconOf == NS.ROLL_ICON.stop and bt.roll.on and not Row(2).parts.buttons.roll.on
@@ -4620,7 +4620,27 @@ do
         Check(Sent():find("\tS\t" .. s.sid .. "\t16800\t30\t", 1, true) and SENT[#SENT]:sub(-5) == "\ttest" and Sent():find("\tT\t" .. s.sid, 1, true)
             and Said():find("TEST ROLL: ", 1, true) and Said():find("/roll 100 for", 1, true) and Said():find("30 seconds to roll.", 1, true)
             and table.concat(PRINTED, " | "):find("test roll sent to your group", 1, true), "group test: it is sent and announced to the group, as a test (" .. Said():sub(1, 120) .. ")")
-        Check(pop:IsShown() and pop.by:GetText():find("(test roll: nothing is handed out)", 1, true), "group test: the roll window says it is a test")
+        Check(pop:IsShown() and pop.by:GetText() == "Loot master: " .. me and pop.test:GetText() == "Test roll: nothing is handed out."
+            and pop.nsTitle:GetText() == "Test roll", "group test: the roll window says it is a test")
+        -- nothing in the window is drawn past its edge
+        local function Ends(fs, at)
+            local right
+            for _, pt in ipairs(fs._points) do
+                if pt[1] == at then right = pt end
+            end
+            return right ~= nil
+        end
+        local label = pop.buttons[1]:GetFontString()
+        Check(Ends(pop.by, "RIGHT") and Ends(pop.test, "RIGHT") and Ends(pop.name, "RIGHT") and #label._points == 2 and Ends(label, "LEFT") and Ends(label, "RIGHT")
+            and pop.buttons[1]:GetText() == "Main spec", "roll window: its lines end at its right edge, and a button's label at the button's")
+        TIP = {}
+        pop.buttons[1]:GetScript("OnEnter")(pop.buttons[1])
+        local tipRoll = TIP[1] == "Main spec" and TIP[2] == "Click to roll 1-100."
+        TIP = {}
+        local last = pop.buttons[pop.count]
+        last:GetScript("OnEnter")(last)
+        Check(tipRoll and TIP[1] == "Pass" and TIP[2] == "Click to pass.", "roll window: a button's tooltip has its name and what it does")
+        TIP = nil
         -- the players roll for real; nobody is made up (no FlushTimers here: it would run the roll's end)
         Sys("Bob rolls 57 (1-100)")
         Sys("Alice rolls 80 (1-100)")
@@ -4679,11 +4699,13 @@ do
         Addon("Bob", "S", "77.1", "16800", "20", boots, "test")
         local theirs = NS.RollSession()
         Check(theirs and not theirs.mine and theirs.live and not theirs.test and theirs.by == "Bob Stonefist" and pop:IsShown()
-            and pop.by:GetText() == "Loot master: Bob Stonefist   (test roll: nothing is handed out)", "group test: a player's roll window opens for it and says it is a test")
+            and pop.by:GetText() == "Loot master: Bob Stonefist" and pop.test:GetText() == "Test roll: nothing is handed out."
+            and pop.nsTitle:GetText() == "Test roll", "group test: a player's roll window opens for it and says it is a test")
         Addon("Bob", "E", "77.1")
         FlushTimers()
         Addon("Bob", "S", "77.2", "16800", "20", boots)
-        Check(NS.RollSession() and not NS.RollSession().live and pop.by:GetText() == "Loot master: Bob Stonefist", "group test: a real roll isn't marked")
+        Check(NS.RollSession() and not NS.RollSession().live and pop.by:GetText() == "Loot master: Bob Stonefist" and pop.test:GetText() == ""
+            and pop.nsTitle:GetText() == "Roll", "group test: a real roll isn't marked")
         Addon("Bob", "E", "77.2")
         FlushTimers()
         Check(NS.RollSession() == nil and NS.rollError == nil, "group test: no errors (" .. tostring(NS.rollError) .. ")")

@@ -1583,8 +1583,17 @@ local function BuildPopup()
     popup.name:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, -2)
     popup.name:SetPoint("RIGHT", body, "RIGHT", 0, 0)
     popup.name:SetWordWrap(false)
+    -- Every line of the window ends at its right edge: a line that is too
+    -- long is cut short there, never drawn past the frame.
     popup.by = UI.Text(body, "", "GameFontDisableSmall")
     popup.by:SetPoint("TOPLEFT", popup.name, "BOTTOMLEFT", 0, -4)
+    popup.by:SetPoint("RIGHT", body, "RIGHT", 0, 0)
+    popup.by:SetWordWrap(false)
+    if popup.nsTitle then
+        popup.nsTitle:SetWidth(384 - 2 * 48)
+        popup.nsTitle:SetJustifyH("CENTER")
+        popup.nsTitle:SetWordWrap(false)
+    end
 
     local track = CreateFrame("Frame", nil, body)
     track:SetSize(BAR_W, 8)
@@ -1603,10 +1612,37 @@ local function BuildPopup()
     popup.note:SetWidth(BAR_W - 44)
     popup.note:SetJustifyH("LEFT")
     popup.note:SetWordWrap(true)
+    if popup.note.SetMaxLines then popup.note:SetMaxLines(2) end
+    -- a test roll says so in the title and here, on a grey line under the
+    -- note: there is room for it between the bar and the buttons, and none
+    -- beside the loot master's name
+    popup.test = UI.Text(body, "", "GameFontDisableSmall")
+    popup.test:SetPoint("TOPLEFT", popup.note, "BOTTOMLEFT", 0, -3)
+    popup.test:SetPoint("RIGHT", body, "RIGHT", 0, 0)
+    popup.test:SetWordWrap(false)
 
     -- The buttons: the kinds of roll, best first, then Pass. Three to a line;
     -- the window is as tall as its lines.
     popup.buttons = {}
+    -- A button's label: one line, from the button's left edge to its right. A
+    -- kind of roll is named by the loot master and can be longer than that;
+    -- then it is cut short and the tooltip has all of it.
+    local function FitLabel(b)
+        local fs = b.GetFontString and b:GetFontString()
+        if not fs then return end
+        fs:ClearAllPoints()
+        fs:SetPoint("LEFT", b, "LEFT", 6, 0)
+        fs:SetPoint("RIGHT", b, "RIGHT", -6, 0)
+        fs:SetJustifyH("CENTER")
+        fs:SetWordWrap(false)
+        if fs.SetMaxLines then fs:SetMaxLines(1) end
+    end
+    local function ButtonTip(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine(self.label or "")
+        GameTooltip:AddLine(self.kind == "pass" and "Click to pass." or ("Click to roll 1-%s."):format(tostring(self.kind)), 1, 1, 1)
+        GameTooltip:Show()
+    end
     function popup:SetTypes(types)
         local defs = {}
         for i, t in ipairs(types) do defs[i] = { kind = t.max, text = t.label } end
@@ -1615,11 +1651,14 @@ local function BuildPopup()
         for i, def in ipairs(defs) do
             local b = self.buttons[i]
             if not b then
-                b = UI.Button(body, "", 112, 26, function(btn) NS.RollChoose(btn.kind) end)
+                b = UI.Button(body, def.text, 112, 26, function(btn) NS.RollChoose(btn.kind) end)
+                b:SetScript("OnEnter", ButtonTip)
+                b:SetScript("OnLeave", function() GameTooltip:Hide() end)
                 self.buttons[i] = b
             end
-            b.kind = def.kind
+            b.kind, b.label = def.kind, def.text
             b:SetText(def.text)
+            FitLabel(b)
             b:ClearAllPoints()
             b:SetPoint("BOTTOMLEFT", ((i - 1) % 3) * 118, (lines - 1 - math.floor((i - 1) / 3)) * 30)
             b:Show()
@@ -1677,8 +1716,9 @@ function NS.RollPopupShow(s)
     local shown = { item = s.item, link = s.link }
     popup.icon.tex:SetTexture(NS.ItemIcon(s.item) or "Interface\\Icons\\INV_Misc_QuestionMark")
     popup.name:SetText(NS.ItemLink(shown))
-    popup.by:SetText(("Loot master: %s%s"):format(s.by or "?", s.test and "   (test: nothing is sent)"
-        or s.live and "   (test roll: nothing is handed out)" or ""))
+    popup.by:SetText("Loot master: " .. (s.by or "?"))
+    popup.test:SetText(s.test and "Test roll: nothing is sent." or s.live and "Test roll: nothing is handed out." or "")
+    if popup.nsTitle then popup.nsTitle:SetText((s.test or s.live) and "Test roll" or "Roll") end
     popup:Show()
     NS.RollPopupUpdate()
 end
@@ -1873,8 +1913,12 @@ local function BuildTradeGear()
     end
     f.title = UI.Text(f, "", "GameFontNormal")
     f.title:SetPoint("TOPLEFT", 10, -10)
+    f.title:SetPoint("RIGHT", f, "RIGHT", -10, 0)
+    f.title:SetWordWrap(false)
     f.when = UI.Text(f, "", "GameFontDisableSmall")
     f.when:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -3)
+    f.when:SetPoint("RIGHT", f, "RIGHT", -10, 0)
+    f.when:SetWordWrap(false)
     f.lines = {}
     f:Hide()
     tradeGear = f
@@ -2272,6 +2316,9 @@ local function Build(parent)
     timeLabel:SetPoint("RIGHT", timeDD, "LEFT", -8, 0)
     pinButton = UI.Button(page, "Pin the list", 120, 22, function() NS.ShowMasterPin() end)
     pinButton:SetPoint("RIGHT", timeLabel, "LEFT", -18, 0)
+    -- the line at the left ends where the controls begin
+    statusText:SetPoint("RIGHT", pinButton, "LEFT", -12, 0)
+    statusText:SetWordWrap(false)
     pinButton:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine("Pinned list")
@@ -2305,6 +2352,8 @@ local function Build(parent)
     detailTitle:SetWordWrap(false)
     detailInfo = UI.Text(page, "", "GameFontDisableSmall")
     detailInfo:SetPoint("TOPLEFT", detailTitle, "BOTTOMLEFT", 0, -6)
+    detailInfo:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+    detailInfo:SetWordWrap(false)
     rollList = UI.List(page, 328, 20, 20, function(row, r)
         local label
         if r.passed then
@@ -2554,6 +2603,9 @@ local function BuildSetup()
     f.widgets = {}
     f.intro = UI.Text(body, "", "GameFontHighlight")
     f.intro:SetPoint("TOPLEFT", 0, 0)
+    f.intro:SetWidth(500 - 36)
+    f.intro:SetWordWrap(true)
+    if f.intro.SetMaxLines then f.intro:SetMaxLines(2) end
     local y = -32
     local function Row(label, widget, tip)
         local fs = UI.Text(body, label, "GameFontNormalSmall")

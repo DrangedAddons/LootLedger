@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.69.1
+
+/reload is enough.
+
+- **Roll window: no text outside the frame.** The "Loot master" line ran past the window's right edge on a test roll. Every line of the window now ends at its edge and is cut short there if it is too long. This is the same window for real rolls.
+- A test roll says so in the title ("Test roll") and on a grey line of its own under the countdown bar. The grey line with the loot master's name is only the name again.
+- **Roll window buttons:** a label is one line inside its button; "Main spec" no longer breaks into two. A kind of roll with a long name is cut short, and the button's tooltip has the whole name and what it rolls.
+- The same right edge for the lines that had none in the trade panel, the Loot master tab, the master loot setup window and the death roll window.
+
 ## 0.69.0
 
 /reload is enough. Players who should see "(test roll)" in their roll window need this version too; on an older one the roll window opens like for any roll.

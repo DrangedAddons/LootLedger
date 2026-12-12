@@ -280,11 +280,17 @@ local function Build()
     f.cancel = UI.Button(body, "Cancel game", 110, 22, function() NS.DeathRollCancel() end)
     f.cancel:SetPoint("TOPLEFT", 110, y - 4)
     Tip(f.cancel, "Click to cancel the death roll.")
+    -- what is wrong, or the wager: from the button to the window's edge, two lines at most
     f.note = UI.Text(body, "", "GameFontDisableSmall")
     f.note:SetPoint("LEFT", f.start, "RIGHT", 10, 0)
+    f.note:SetPoint("RIGHT", body, "RIGHT", 0, 0)
+    f.note:SetWordWrap(true)
+    if f.note.SetMaxLines then f.note:SetMaxLines(2) end
     y = y - 40
     f.status = UI.Text(body, "", "GameFontNormalLarge")
     f.status:SetPoint("TOPLEFT", 0, y)
+    f.status:SetPoint("RIGHT", body, "RIGHT", 0, 0)
+    f.status:SetWordWrap(false)
     y = y - 26
     f.list = UI.List(body, 404, 18, LIST_ROWS, RenderRoll)
     f.list:SetPoint("TOPLEFT", 0, y)
