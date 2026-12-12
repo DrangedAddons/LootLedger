@@ -150,7 +150,7 @@ LootLedgerDB = { runs = {
 } }
 local NS = LoadAddon(ADDON_DIR, "LootLedger", { "Theme.lua", "Widgets.lua", "Window.lua", "Core.lua",
     "Plan.lua", "Lookup.lua", "Portrait.lua", "Encounters.lua", "Order.lua", "ArtData.lua", "Buffs.lua", "Capture.lua", "Gargul.lua", "Export.lua", "Grid.lua", "Members.lua", "Calendar.lua",
-    "Summary.lua", "Rolls.lua", "DeathRoll.lua", "History.lua", "Config.lua" })
+    "Summary.lua", "Rolls.lua", "Gear.lua", "DeathRoll.lua", "History.lua", "Config.lua" })
 -- The checks up to "the instance's own boss order" lay sessions out the way an
 -- instance the game's table doesn't have is: bosses in kill order, nothing listed
 -- as not killed. The table is put back there.
@@ -4417,6 +4417,172 @@ do
         LootLedgerCharDB.run, cur.group = wasOn, wasGroup
         SENT, SAID = wasSent, wasSaid
         NS.ShowMasterPin(false)
+        FlushTimers()
+    end)()
+
+    -- a scan by hand, who has been scanned, and the gear window
+    ;(function()
+        local hood = L(3, 4001, "Grey Hood")
+        local wasCombat = InCombatLockdown
+        local function Tick()
+            NS.GearScanTick()
+            FlushTimers()
+        end
+        local function Printed() return table.concat(PRINTED, " | ") end
+        NS.ShowHistory("groups")
+        FlushTimers()
+        NS.ShowHistory("loot")
+        FlushTimers()
+        local buttons = NS.ScanButtons()
+        local mparts = select(6, NS.MembersState())
+        Check(#buttons == 2 and buttons[1]:GetText() == "Scan gear" and buttons[2]:GetText() == "Scan gear" and NS.GearScanLeft() == nil
+            and (mparts.scan == buttons[1] or mparts.scan == buttons[2]), "scan button: one on the Groups tab and one on the Loot tab")
+        TIP = {}
+        buttons[1]:GetScript("OnEnter")(buttons[1])
+        Check(TIP[1] == "Scan gear" and TIP[2] == "Click to inspect everyone in your group." and TIP[3]:find("Green square", 1, true), "scan button: its tooltip")
+        TIP = nil
+        -- Bob was read today, Alice the day before, Tessa never (she can't be inspected)
+        WORN.raid3 = { [1] = hood }
+        NS.GearScan("Alice Dawn").t = NOW - 86400
+        INSPECTED, PRINTED = {}, {}
+        buttons[1]:Click("LeftButton")
+        FlushTimers()
+        Check(NS.GearScanLeft() == 2 and buttons[1]:GetText() == "Stop (2)" and buttons[2]:GetText() == "Stop (2)" and #INSPECTED == 1 and INSPECTED[1] == "raid3"
+            and NS.GearScan("Alice Dawn").t == NOW and Printed():find("inspecting 3 players", 1, true),
+            "scan button: a click inspects the group, the ones not read today first (" .. tostring(buttons[1]:GetText()) .. ")")
+        Tick()
+        Check(#INSPECTED == 2 and INSPECTED[2] == "raid2" and NS.GearScanLeft() == 1, "scan button: then the ones read today, again")
+        Tick()
+        Check(NS.GearScanLeft() == nil and buttons[1]:GetText() == "Scan gear" and #INSPECTED == 2
+            and Printed():find("2 of 3 players inspected. Not reached: ", 1, true) and Printed():find("Tessa Quill", 1, true),
+            "scan button: it ends with who it couldn't reach (" .. Printed() .. ")")
+        -- in combat it waits; a second click stops it
+        InCombatLockdown = function() return true end
+        PRINTED = {}
+        buttons[2]:Click("LeftButton")
+        FlushTimers()
+        Tick()
+        Check(NS.GearScanLeft() == 3 and #INSPECTED == 2 and buttons[1]:GetText() == "Stop (3)", "scan button: in combat it waits")
+        InCombatLockdown = wasCombat
+        Tick()
+        Check(#INSPECTED == 3 and NS.GearScanLeft() == 2, "scan button: and goes on after it")
+        buttons[2]:Click("LeftButton")
+        FlushTimers()
+        Check(NS.GearScanLeft() == nil and Printed():find("scan stopped: 1 of 3 players inspected.", 1, true) and buttons[2]:GetText() == "Scan gear",
+            "scan button: a second click stops it")
+        Tick()
+        Check(#INSPECTED == 3, "scan button: stopped, nobody else is inspected")
+
+        -- the squares
+        NS.GearScan("Alice Dawn").t = NOW - 86400
+        local sq = NS.ScanMark(LootLedgerFrame)
+        NS.SetScanMark(sq, "Bob Stonefist")
+        local today = sq:IsShown() and sq.state
+        NS.SetScanMark(sq, "Alice Dawn")
+        local before = sq:IsShown() and sq.state
+        NS.SetScanMark(sq, "Tessa Quill")
+        local never = sq:IsShown()
+        NS.SetScanMark(sq, me)
+        Check(today == "today" and before == "before" and never == false and not sq:IsShown(), "mark: read today, read before today, never read, and none for me")
+        Check(NS.ScanText("Bob Stonefist") == "Gear read today, " .. date("%H:%M", NS.GearScan("Bob Stonefist").t)
+            and NS.ScanText("Alice Dawn") == "Gear read " .. date("%d %b", NOW - 86400) and NS.ScanText("Tessa Quill") == "Gear not read yet"
+            and NS.ScanText(me) == nil and NS.ScanText("Tessa Quill", true) == "not read yet", "mark: and in words")
+        local _, _, _, _, g5 = NS.HistoryState()
+        g5:SetRun(run)
+        local function GridRow(name)
+            for _, row in ipairs(g5.rows) do
+                if row:IsShown() and row.who.name == name then return row end
+            end
+        end
+        local rowBob, rowTessa = GridRow("Bob Stonefist"), GridRow("Tessa Quill")
+        Check(rowBob and rowBob.scan:IsShown() and rowBob.scan.state == "today" and rowTessa and not rowTessa.scan:IsShown(),
+            "mark: the loot grid has it by each player")
+        local mrow = mparts.list.rows[1]
+        Check(#mparts.list.data == 0 or (mrow.scan ~= nil), "mark: the Groups tab's member list has it too")
+
+        -- the gear window
+        local function SlotOf(n)
+            for _, b in ipairs(NS.GearWindow().slots) do
+                if b.slot == n then return b end
+            end
+        end
+        local n = #INSPECTED
+        TIP = {}
+        rowBob.who:GetScript("OnEnter")(rowBob.who)
+        Check(TIP[1]:find("Bob Stonefist", 1, true) and TIP[2]:find("Gear read today", 1, true) and TIP[3] == "Click to show gear.", "gear: a player's tooltip in the grid")
+        TIP = nil
+        rowBob.who:Click("LeftButton")
+        FlushTimers()
+        local gw = NS.GearWindow()
+        Check(gw and gw:IsShown() and gw.who == "Bob Stonefist" and gw.nsTitle:GetText():find("Bob Stonefist", 1, true) and gw.when:GetText():find("Read today, ", 1, true)
+            and SlotOf(16).link == axe and SlotOf(16).text:GetText():find("Old Axe", 1, true) and SlotOf(17).link == plank and SlotOf(1).link == nil
+            and SlotOf(1).text:GetText():find("Head", 1, true) and #gw.slots == 17 and #INSPECTED == n,
+            "gear: a click on a player in the grid opens their gear, without an inspect when it was read today")
+        WORN.raid2[1] = hood
+        gw.refresh:Click("LeftButton")
+        FlushTimers()
+        Check(#INSPECTED == n + 1 and INSPECTED[n + 1] == "raid2" and SlotOf(1).link == hood, "gear: Refresh inspects them again")
+        WORN.raid2[1] = nil
+        rowBob.who:Click("LeftButton")
+        Check(not gw:IsShown(), "gear: a click on the same player closes it")
+        -- read before today, and in the group: inspected when it opens
+        n = #INSPECTED
+        NS.ShowGear("Alice Dawn", "MAGE")
+        FlushTimers()
+        Check(gw:IsShown() and gw.who == "Alice Dawn" and #INSPECTED == n + 1 and INSPECTED[n + 1] == "raid3" and SlotOf(1).link == hood
+            and gw.when:GetText():find("Read today, ", 1, true), "gear: a player not read today is inspected when it opens")
+        NS.ShowGear("Tessa Quill")
+        FlushTimers()
+        Check(gw.who == "Tessa Quill" and gw.when:GetText():find("Not read yet.", 1, true) and gw.when:GetText():find("Not reached", 1, true)
+            and SlotOf(16).link == nil and #INSPECTED == n + 1, "gear: one who can't be inspected says so")
+        NS.ShowGear(me)
+        Check(gw.who == me and gw.when:GetText() == "Your own gear, as it is now." and SlotOf(16).link == sulfuras and SlotOf(8).link == boots,
+            "gear: my own is read as it is")
+        NS.ShowGear("Nobody Atall")
+        FlushTimers()
+        Check(gw.who == "Nobody Atall" and gw.when:GetText() == "Not read yet." and #INSPECTED == n + 1, "gear: a player who isn't here is just not read")
+        gw:Hide()
+        -- the Groups tab: Inspect in the right-click menu
+        NS.ShowHistory("groups")
+        FlushTimers()
+        local _, mg = NS.MembersState()
+        local wasMember = mg and NS.Members(mg)["Bob Stonefist"] ~= nil
+        if mg and not wasMember then
+            NS.AddMember(mg, "Bob Stonefist", "WARRIOR")
+            FlushTimers()
+        end
+        mparts = select(6, NS.MembersState())
+        local bobRow
+        for _, row in ipairs(mparts.list.rows) do
+            if row:IsShown() and row.item and row.item.name == "Bob Stonefist" then bobRow = row end
+        end
+        Check(bobRow and bobRow.scan:IsShown() and bobRow.scan.state == "today", "mark: a member read today has the green square on the Groups tab")
+        TIP = {}
+        if bobRow then bobRow:GetScript("OnEnter")(bobRow) end
+        Check(table.concat(TIP, " | "):find("Gear read today, ", 1, true), "mark: and the member's tooltip says when")
+        TIP = nil
+        if bobRow then bobRow:Click("RightButton") end
+        local menu = FindMenu()
+        local at
+        for i, it in ipairs(menu and menu.data or {}) do
+            if it.value == "gear" then at = i end
+        end
+        Check(at and menu.data[at].label:find("Inspect", 1, true) and menu.data[at].label:find(NS.ScanText("Bob Stonefist", true), 1, true),
+            "gear: Inspect in a member's right-click menu, with when they were read")
+        if at then menu.onPick("gear") end
+        NS.UI.CloseMenu()
+        FlushTimers()
+        Check(gw:IsShown() and gw.who == "Bob Stonefist" and SlotOf(16).link == axe, "gear: and it opens their gear")
+        gw:Hide()
+        if mg and not wasMember then
+            NS.RemoveMember(mg, "Bob Stonefist")
+            FlushTimers()
+        end
+        Check(NS.rollError == nil, "gear: no errors (" .. tostring(NS.rollError) .. ")")
+
+        WORN.raid3 = nil
+        PRINTED = {}
+        NS.ShowHistory("master")
         FlushTimers()
     end)()
 

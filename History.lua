@@ -1090,6 +1090,9 @@ local function Build()
         if selected and not selected.draft then NS.ShowExport({ selected }, nil, selected.inst) end
     end)
     copy:SetPoint("RIGHT", night, "LEFT", -8, 0)
+    -- an inspect of everyone in the party or raid (Gear.lua)
+    local scan = NS.ScanButton(body, 100)
+    scan:SetPoint("RIGHT", copy, "LEFT", -8, 0)
 
     frame:HookScript("OnShow", function()
         ShowTab(tab) -- the accent colour follows the look

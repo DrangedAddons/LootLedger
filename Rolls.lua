@@ -719,9 +719,10 @@ local SLOTS = {
 }
 -- what an inspect keeps: every slot but the shirt and the tabard
 local SCAN_SLOTS = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 }
--- seconds: between two of the daily inspects, before a player who gave no
--- answer is tried again, and how long what a player wore is kept
-local SCAN_EVERY, SCAN_RETRY, SCAN_KEEP = 3, 60, 30 * 86400
+-- seconds: between two of the daily inspects, between two of a scan started
+-- by hand, before a player who gave no answer is tried again, and how long
+-- what a player wore is kept
+local SCAN_EVERY, SCAN_FAST, SCAN_RETRY, SCAN_KEEP = 3, 1.5, 60, 30 * 86400
 
 -- The inventory slots an item goes in; nil for one that isn't worn.
 local function SlotsOf(itemID)
@@ -736,7 +737,9 @@ local gearIn = {} -- "G" messages that are still short of their n
 -- The inspects. queue: the names to inspect next, asked for by a roll or a
 -- trade; asked[name]: in that queue; soon[name]: a roll is giving their own
 -- LootLedger a moment first; job: the inspect in progress { name, unit, guid,
--- reads }; tried[name]: when (Clock) an inspect of them last got nothing.
+-- reads, pass }; tried[name]: when (Clock) an inspect of them last got nothing.
+-- pass: the scan started by hand, while it runs: { left = { [name] = true },
+-- n = how many players it began with, got = how many were read, missed = { names } }.
 local looks = { queue = {}, asked = {}, soon = {}, tried = {} }
 local NextLook
 
@@ -809,6 +812,7 @@ end
 local function GearChanged()
     Refresh()
     if NS.TradeGearRefresh then NS.TradeGearRefresh() end
+    if NS.GearUIRefresh then NS.GearUIRefresh() end
 end
 
 -- Sent with a roll, or the loot master's own: kept on the item.
@@ -894,6 +898,10 @@ local function LookDone(job, got)
     else
         looks.tried[job.name] = Clock()
     end
+    local pass = job.pass
+    if pass then
+        if got then pass.got = pass.got + 1 else pass.missed[#pass.missed + 1] = job.name end
+    end
     GearChanged()
     NextLook()
 end
@@ -911,9 +919,10 @@ local function ReadLook(job)
     LookDone(job, got)
 end
 
-local function StartLook(name, unit)
+-- pass: the scan by hand this inspect is part of, if it is.
+local function StartLook(name, unit, pass)
     local ok, guid = pcall(UnitGUID, unit)
-    local job = { name = name, unit = unit, guid = ok and Plain(guid) or nil }
+    local job = { name = name, unit = unit, guid = ok and Plain(guid) or nil, pass = pass }
     looks.job = job
     pcall(NotifyInspect, unit)
     -- no answer: out of range after all. Once it has answered, ReadLook ends it.
@@ -988,12 +997,61 @@ local function ScanGroup()
     return (run and run.group == g.id) and g or nil
 end
 
--- Every few seconds: the inspects asked for first; then, in a raid group's
--- session, one player of the party or raid who wasn't inspected today.
+-- A scan by hand is over: what it got is said in chat.
+local function PassDone(pass, stopped)
+    looks.pass = nil
+    local line = ("%s%d of %d players inspected."):format(stopped and "scan stopped: " or "", pass.got, pass.n)
+    if #pass.missed > 0 then
+        table.sort(pass.missed)
+        local names = {}
+        for i = 1, math.min(#pass.missed, 10) do
+            names[i] = "|c" .. NS.ClassColor(NS.ClassOf(pass.missed[i]) or nil) .. pass.missed[i] .. "|r"
+        end
+        line = line .. " Not reached: " .. table.concat(names, ", ")
+            .. (#pass.missed > 10 and (" and %d more"):format(#pass.missed - 10) or "") .. "."
+    end
+    NS.Print(line)
+    GearChanged()
+end
+
+-- The next player of a scan by hand: one who can be reached now, the ones not
+-- inspected today first. With nobody left to reach, it is over.
+local function PassStep(pass)
+    local raid = InRaid()
+    local here, pick, pickUnit, pickSeen = {}, nil, nil, nil
+    for i = 1, raid and 40 or 4 do
+        local unit = (raid and "raid" or "party") .. i
+        local name = NS.UnitFull(unit)
+        if name and pass.left[name] then
+            here[name] = true
+            if CanLook(unit) and Near(unit) then
+                local seen = SeenToday(name)
+                if not pick or (pickSeen and not seen) then pick, pickUnit, pickSeen = name, unit, seen end
+            end
+        end
+    end
+    if pick then
+        pass.left[pick] = nil
+        return StartLook(pick, pickUnit, pass)
+    end
+    -- who has left the group meanwhile isn't missed
+    for name in pairs(pass.left) do
+        if here[name] then pass.missed[#pass.missed + 1] = name end
+    end
+    PassDone(pass)
+end
+
+-- Every so often: the inspects asked for first; then the scan by hand, if one
+-- is on; else, in a raid group's session, one player of the party or raid who
+-- wasn't inspected today.
 function NS.GearScanTick()
     if looks.job then return end
     if #looks.queue > 0 then return NextLook() end
-    if LookBlocked() or not Grouped() or not ScanGroup() then return end
+    local pass = looks.pass
+    if pass and not Grouped() then return PassDone(pass, true) end
+    if LookBlocked() or not Grouped() then return end
+    if pass then return PassStep(pass) end
+    if not ScanGroup() then return end
     local now, me = Clock(), NS.Me()
     local function Try(unit)
         local name = NS.UnitFull(unit)
@@ -1010,8 +1068,65 @@ function NS.GearScanTick()
     end
 end
 
--- For the tests: what an inspect of name last read.
+-- A scan by hand: everyone in the party or raid gets one inspect, whenever
+-- they were last seen. It doesn't need a session.
+function NS.GearScanStart()
+    if looks.pass then return false end
+    if not Grouped() then
+        NS.Print("you aren't in a group: there is nobody to inspect.")
+        return false
+    end
+    local left, n, me = {}, 0, NS.Me()
+    for name in pairs(NS.ReadRoster()) do
+        if name ~= me then left[name], n = true, n + 1 end
+    end
+    if n == 0 then return false end
+    looks.pass = { left = left, n = n, got = 0, missed = {} }
+    NS.Print(("inspecting %d players. Those out of range are skipped."):format(n))
+    GearChanged()
+    NS.GearScanTick()
+    return true
+end
+
+function NS.GearScanStop()
+    if looks.pass then PassDone(looks.pass, true) end
+end
+
+-- How many players a scan by hand still has to go; nil when none is on.
+function NS.GearScanLeft()
+    local pass = looks.pass
+    if not pass then return nil end
+    local n = (looks.job and looks.job.pass == pass) and 1 or 0
+    for _ in pairs(pass.left) do n = n + 1 end
+    return n
+end
+
+-- What an inspect of name last read: { t, [slot] = link }, or nil.
 function NS.GearScan(name) return ScanOf(name) end
+
+-- When name was last inspected, and whether that was today. Nil when never.
+function NS.GearSeen(name)
+    local scan = ScanOf(name)
+    if not scan then return nil end
+    return scan.t, SeenToday(name)
+end
+
+-- What this character has on now: { [slot] = link }.
+function NS.GearOwn() return (ReadSlots("player", SCAN_SLOTS)) end
+
+-- The unit name can be inspected by, or nil.
+function NS.GearUnit(name) return LookUnit(name) end
+
+-- Asks for an inspect of name now, whenever they were last seen.
+function NS.GearLook(name) WantLook(name, true) end
+
+-- "wait" while an inspect of name is on its way, "missed" for a little while
+-- after one that got nothing.
+function NS.GearLookState(name)
+    if LookState(name) == "wait" then return "wait" end
+    local at = looks.tried[name]
+    return (at and Clock() - at < 20) and "missed" or nil
+end
 
 ---------------------------------------------------------
 --  SECTION: A roll
@@ -2555,7 +2670,7 @@ end)
 -- the inspects, a few seconds apart
 ev:SetScript("OnUpdate", function(self, elapsed)
     self.tick = (self.tick or 0) + (elapsed or 0)
-    if self.tick < SCAN_EVERY then return end
+    if self.tick < (looks.pass and SCAN_FAST or SCAN_EVERY) then return end
     self.tick = 0
     if not db then return end
     local ok, err = pcall(NS.GearScanTick)

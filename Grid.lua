@@ -492,10 +492,40 @@ function NS.Grid(parent, width, rowCount)
         local stripe = row:CreateTexture(nil, "BACKGROUND")
         stripe:SetAllPoints()
         stripe:SetColorTexture(1, 1, 1, (r % 2 == 0) and 0.04 or 0)
+        -- inspected today (green) or before today (amber): Gear.lua
+        row.scan = NS.ScanMark(row)
+        row.scan:SetPoint("LEFT", 4, 0)
         row.name = UI.Text(row, "")
-        row.name:SetPoint("LEFT", 6, 0)
-        row.name:SetWidth(NAME_W - 10)
+        row.name:SetPoint("LEFT", 16, 0)
+        row.name:SetWidth(NAME_W - 20)
         row.name:SetWordWrap(false)
+        -- a click on the player opens their gear
+        local who = CreateFrame("Button", nil, row)
+        who:SetPoint("TOPLEFT", 0, 0)
+        who:SetPoint("BOTTOMLEFT", 0, 0)
+        who:SetWidth(NAME_W)
+        who.glow = who:CreateTexture(nil, "BACKGROUND")
+        who.glow:SetAllPoints()
+        who.glow:SetColorTexture(1, 1, 1, 0.08)
+        who.glow:Hide()
+        who:SetScript("OnClick", function(self)
+            if self.name then NS.ShowGear(self.name, self.cls, true) end
+        end)
+        who:SetScript("OnEnter", function(self)
+            if not self.name then return end
+            self.glow:Show()
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine("|c" .. NS.ClassColor(self.cls) .. self.name .. "|r")
+            local read = NS.ScanText(self.name)
+            if read then GameTooltip:AddLine(read, 0.6, 0.6, 0.6) end
+            GameTooltip:AddLine("Click to show gear.", 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        who:SetScript("OnLeave", function(self)
+            self.glow:Hide()
+            GameTooltip:Hide()
+        end)
+        row.who = who
         row.kept = UI.Text(row, "")
         row.kept:SetPoint("LEFT", NAME_W - 2, 0)
         row.kept:SetWidth(KEPT_W)
@@ -707,6 +737,8 @@ function NS.Grid(parent, width, rowCount)
                 row:SetPoint("TOPRIGHT", self, "TOPRIGHT", -10, -top - HEAD_H - 2 - used)
                 row:SetHeight(tall)
                 used, shown = used + tall, shown + 1
+                row.who.name, row.who.cls = (not p.de) and p.name or nil, p.cls or nil
+                NS.SetScanMark(row.scan, row.who.name)
                 if p.de then
                     -- what went to be disenchanted: its count is not anybody's loot
                     row.name:SetText((p.mark or "") .. "|cffffd100" .. p.name .. "|r")

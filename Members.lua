@@ -751,6 +751,9 @@ local function RenderMember(row, item)
         row.de = Cell(COL_DE, 20, "LEFT")
         -- which group of five they are in ("G3"); nothing for the bench
         row.party = Cell(COL_PARTY, 24, "LEFT")
+        -- inspected today (green) or before today (amber): Gear.lua
+        row.scan = NS.ScanMark(row)
+        row.scan:SetPoint("LEFT", row, "LEFT", COL_PARTY + 20, 0)
         -- a line over the first player of each role, when the list is sorted by role
         row.divider = row:CreateTexture(nil, "ARTWORK")
         row.divider:SetHeight(1)
@@ -766,6 +769,8 @@ local function RenderMember(row, item)
                 end
                 for _, line in ipairs(shown and NS.RaidRoleLines(shown, m.name) or {}) do GameTooltip:AddLine(line, 1, 0.82, 0) end
                 GameTooltip:AddLine(m.party and ("In group " .. m.party) or "On the bench", 1, 1, 1)
+                local read = NS.ScanText(m.name)
+                if read then GameTooltip:AddLine(read, 0.6, 0.6, 0.6) end
                 GameTooltip:AddLine("Drag onto a slot to place them", 0.6, 0.6, 0.6)
                 GameTooltip:AddLine("Click to set the spec, right-click to invite or remove", 0.6, 0.6, 0.6)
             end)
@@ -793,6 +798,7 @@ local function RenderMember(row, item)
     row.off:SetText(off)
     row.de:SetText(item.de and "|cffffd100DE|r" or "")
     row.party:SetText(item.party and ("|cffffd100G" .. item.party .. "|r") or "")
+    NS.SetScanMark(row.scan, item.name)
     local ar, ag, ab = NS.AccentColor()
     row.divider:SetColorTexture(ar, ag, ab, 0.7)
     row.divider:SetShown(item.first and true or false)
@@ -837,6 +843,9 @@ local function MemberMenu(item, rolesOnly, anchor)
         items[#items + 1] = { value = "place", label = "Put in the first free slot" }
     end
     if not rolesOnly then
+        -- the gear window, with when they were last inspected
+        local read = NS.ScanText(item.name, true)
+        items[#items + 1] = { value = "gear", label = "Inspect" .. (read and ("  |cff888888" .. read .. "|r") or "") }
         if not item.here and not item.me then items[#items + 1] = { value = "invite", label = "Invite |c" .. NS.ClassColor(item.cls) .. item.name .. "|r" } end
         items[#items + 1] = { value = "remove", label = "Remove from the list" }
     end
@@ -855,6 +864,8 @@ local function MemberMenu(item, rolesOnly, anchor)
                 end
             end
             NS.Print("every slot is taken. Pick a bigger raid size, or drag them onto a slot to swap.")
+        elseif v == "gear" then
+            NS.ShowGear(item.name, item.cls)
         elseif v == "invite" then
             if MayInvite() then Invite(item.name) else NS.Print("you need to be the leader or an assistant to invite.") end
         elseif v == "remove" then
@@ -1689,11 +1700,14 @@ local function Build(parent)
         GameTooltip:Show()
     end)
     arrangeButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    -- an inspect of everyone in the party or raid (Gear.lua)
+    frame.scan = NS.ScanButton(body, 90)
+    frame.scan:SetPoint("LEFT", arrangeButton, "RIGHT", 8, 0)
     -- who gets what is sent to be disenchanted, and who holds the trash drops
     local function Role(kind, label, tip, after, gap)
         local fs = UI.Text(body, label, "GameFontNormalSmall")
         fs:SetPoint("LEFT", after, "RIGHT", gap, 0)
-        local dd = UpDropdown(body, 180, function() return shown and NS.RoleItems(shown, kind) or { { value = "", label = "(nobody)" } } end,
+        local dd = UpDropdown(body, 160, function() return shown and NS.RoleItems(shown, kind) or { { value = "", label = "(nobody)" } } end,
             function() return shown and shown[kind] or "" end,
             function(v) if shown then NS.SetRole(kind, v ~= "" and v or nil, nil, shown) end end)
         dd:SetPoint("LEFT", fs, "RIGHT", 8, 0)
@@ -1707,7 +1721,7 @@ local function Build(parent)
         roleDDs[kind] = dd
         return dd
     end
-    local deDD = Role("de", "Disenchanter", "Gets what the loot master sends to be disenchanted.", arrangeButton, 24)
+    local deDD = Role("de", "Disenchanter", "Gets what the loot master sends to be disenchanted.", frame.scan, 20)
     local bankDD = Role("bank", "Trash holder", "Holds the group's trash drops.", deDD, 18)
     -- two lines at most in what is left of the row
     local hint = UI.Text(body, "Invite all also starts this group's run. Over five players, the party becomes a raid.", "GameFontDisableSmall")
@@ -1828,7 +1842,7 @@ function NS.MembersState()
         { slots = slotButtons, boxes = boxes, list = list, roleText = roleText, classText = classText, sizeDD = sizeDD,
             buffs = buffCells, buffHeads = buffHeads, buffBoxes = buffBoxes, buffNote = buffNote,
             pick = pickDD, arrange = arrangeButton, de = roleDDs.de, bank = roleDDs.bank, heads = memberHeads, name = nameEdit,
-            sugPop = sugPop, sugList = sugList, sugCatcher = sugCatcher }
+            sugPop = sugPop, sugList = sugList, sugCatcher = sugCatcher, scan = frame and frame.scan }
 end
 
 NS.OnChange(function()

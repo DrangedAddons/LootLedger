@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.64.0
+
+/reload is enough.
+
+- **Scan gear** button on the Groups tab and the Loot tab: inspects everyone in your party or raid, one after the other, the ones not read today first. It works without a session. Players out of range are skipped, and a chat line at the end says how many were read and who wasn't reached. While it runs the button says Stop with how many are left.
+- **Who has been scanned:** a small square by a player's name in the Groups tab's member list and in the loot grid. Green: read today. Amber: read before today. None: never. The name's tooltip says when.
+- **Gear window:** click a player in the loot grid and their gear opens at the main window's left, slot by slot like the character window, with when it was read and a **Refresh** button that inspects them again. Click the same player again to close it. A player in your group who wasn't read today is inspected when it opens. Your own character shows what you have on now.
+- **Groups tab:** right-click a member has **Inspect**, with when they were last read next to it. It opens the same gear window.
+- The Disenchanter and Trash holder dropdowns on the Groups tab are a little narrower, to make room for the button.
+
 ## 0.63.0
 
 /reload is enough.
