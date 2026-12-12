@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.66.0
+
+/reload is enough.
+
+- **Quality filter in the Loot history popout:** a dropdown in its title bar sets the lowest item quality shown. It is the Loot tab's "Show quality" setting, so changing it in one place changes the other. Nothing is dropped from the log: lower qualities are only hidden.
+- With drops tonight that are all below the quality picked, the popout says "Nothing of this quality tonight."
+
 ## 0.65.0
 
 The game has to be restarted: there is a new file.

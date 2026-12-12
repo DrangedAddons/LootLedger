@@ -7,6 +7,8 @@
 -- who got each drop and how. It reads the sessions' own log, so it is the
 -- same for every loot method: master loot, group loot, need before greed.
 -- A drop still on the loot master's list says so. /ll loot opens it too.
+-- The dropdown in its title bar is the Loot tab's "Show quality": one setting,
+-- changed from either place.
 -- The same tooltip and right-click menu as the Loot tab's list.
 local ADDON, NS = ...
 local UI = NS.UI
@@ -19,16 +21,20 @@ local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 -- Tonight's drops (NS.Night) of the group being recorded for, newest first:
 -- { e = the entry, run = its session, p = the loot master's list item while it
--- is still on that list }.
+-- is still on that list }. Second: how many more the quality setting hides.
 local function Rows()
     local night, gid = NS.Night(), NS.ActiveGroup().id
     local held = {}
     for _, p in ipairs(NS.Pending and NS.Pending() or {}) do held[p.id] = p end
-    local rows = {}
+    local rows, hidden = {}, 0
     for _, run in ipairs(NS.Runs(gid)) do
         for _, e in ipairs(run.loot or {}) do
-            if type(e.t) == "number" and NS.Night(e.t) == night and NS.Shown(e) then
-                rows[#rows + 1] = { e = e, run = run, p = e.pid and held[e.pid] or nil, i = #rows }
+            if type(e.t) == "number" and NS.Night(e.t) == night then
+                if NS.Shown(e) then
+                    rows[#rows + 1] = { e = e, run = run, p = e.pid and held[e.pid] or nil, i = #rows }
+                else
+                    hidden = hidden + 1
+                end
             end
         end
     end
@@ -36,7 +42,7 @@ local function Rows()
         if a.e.t ~= b.e.t then return a.e.t > b.e.t end
         return a.i > b.i
     end)
-    return rows
+    return rows, hidden
 end
 
 local function Render(row, item)
@@ -93,6 +99,27 @@ local function Build()
     end)
     full:SetScript("OnLeave", function() GameTooltip:Hide() end)
     win.full = full
+    -- the lowest quality shown: the Loot tab's setting
+    local quality = UI.Dropdown(win, 120, function()
+        local items = {}
+        for q = 0, 4 do
+            items[#items + 1] = { value = q, label = "|cff" .. NS.QUALITY_HEX[q] .. NS.QUALITY[q] .. "|r" }
+        end
+        return items
+    end, function() return NS.db.minQuality end, function(v)
+        NS.db.minQuality = v
+        NS.Changed()
+        NS.RefreshRecentLoot()
+    end)
+    quality:SetPoint("TOPRIGHT", -44, -11)
+    quality:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Lowest item quality shown")
+        GameTooltip:AddLine("The same setting as on the Loot tab.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    quality:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    win.quality = quality
     list = UI.List(win.body, LIST_W, ROW_H, ROWS, Render, function(_, item, mouse)
         if mouse == "RightButton" then
             NS.EntryMenu(item.run, item.e)
@@ -111,12 +138,14 @@ end
 
 function NS.RefreshRecentLoot()
     if not (win and win:IsShown()) then return end
-    local rows = Rows()
+    local rows, hidden = Rows()
     local n = math.max(1, math.min(ROWS, #rows))
+    win.quality:Refresh()
     list:SetData(rows)
     list:SetVisibleRows(n)
     win:SetHeight(Height(n))
     win.nsTitle:SetText(#rows > 0 and ("Loot tonight (%d)"):format(#rows) or "Loot tonight")
+    win.empty:SetText(hidden > 0 and "Nothing of this quality tonight." or "Nothing looted tonight.")
     win.empty:SetShown(#rows == 0)
 end
 

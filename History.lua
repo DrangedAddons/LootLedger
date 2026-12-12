@@ -957,6 +957,7 @@ local function Build()
     end, function() return NS.db.minQuality end, function(v)
         NS.db.minQuality = v
         NS.RefreshHistory()
+        if NS.RefreshRecentLoot then NS.RefreshRecentLoot() end
     end)
     qualityDD:SetPoint("TOPLEFT", 84, -30)
     qualityDD:SetScript("OnEnter", function(self)

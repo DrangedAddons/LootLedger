@@ -4645,6 +4645,31 @@ do
         local menu = FindMenu()
         Check(menu and menu:IsShown() and #menu.data > 0, "recent: right-click has the drop's menu")
         NS.UI.CloseMenu()
+        -- the quality shown: the Loot tab's setting, from here too
+        local wasMin, shownAt2 = LootLedgerDB.minQuality, #rl.data
+        local function Pick(q)
+            rw.quality:Click("LeftButton")
+            local m = FindMenu()
+            m.onPick(q)
+            NS.UI.CloseMenu()
+            FlushTimers()
+        end
+        Chat("Bob receives loot: " .. L(2, 4290, "Dust Bowl") .. ".")
+        local withGreen = #rl.data
+        TIP = {}
+        rw.quality:GetScript("OnEnter")(rw.quality)
+        Check(rw.quality:IsShown() and TIP[1] == "Lowest item quality shown" and TIP[2] == "The same setting as on the Loot tab.", "recent: a quality dropdown in its title bar")
+        TIP = nil
+        Pick(4)
+        local epics = 0
+        for _, r in ipairs(rl.data) do
+            if (r.e.q or 0) >= 4 then epics = epics + 1 end
+        end
+        Check(LootLedgerDB.minQuality == 4 and #rl.data < withGreen and epics == #rl.data and rl.data[1].e.item ~= 4290
+            and rw.nsTitle:GetText() == "Loot tonight (" .. #rl.data .. ")", "recent: picking Epic hides the rest, and it is the Loot tab's setting (" .. #rl.data .. " of " .. withGreen .. ")")
+        Pick(wasMin)
+        Check(LootLedgerDB.minQuality == wasMin and #rl.data == (wasMin <= 2 and withGreen or shownAt2) and rw.quality.text:GetText():find(NS.QUALITY[wasMin], 1, true),
+            "recent: and back")
         -- closing
         pin.history:Click("LeftButton")
         Check(not rw:IsShown(), "recent: the button closes it again")
@@ -4653,15 +4678,15 @@ do
         Check(not rw:IsShown(), "recent: it closes with the pinned list")
         SlashCmdList.LOOTLEDGER("loot")
         FlushTimers()
-        Check(rw:IsShown() and #rl.data == n + 2, "recent: /ll loot opens it without the pinned list")
+        Check(rw:IsShown() and #rl.data >= n + 2, "recent: /ll loot opens it without the pinned list")
         rw:Hide()
         -- another night
         local wasNow = NOW
         Wait(86400)
         SlashCmdList.LOOTLEDGER("loot")
         FlushTimers()
-        Check(rw:IsShown() and #rl.data == 0 and rw.empty:IsShown() and rw.nsTitle:GetText() == "Loot tonight" and rl.visible == 1,
-            "recent: the night after, it starts empty")
+        Check(rw:IsShown() and #rl.data == 0 and rw.empty:IsShown() and rw.empty:GetText() == "Nothing looted tonight."
+            and rw.nsTitle:GetText() == "Loot tonight" and rl.visible == 1, "recent: the night after, it starts empty")
         rw:Hide()
         Wait(wasNow - NOW)
         Check(NS.rollError == nil, "recent: no errors (" .. tostring(NS.rollError) .. ")")
