@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.69.0
+
+/reload is enough. Players who should see "(test roll)" in their roll window need this version too; on an older one the roll window opens like for any roll.
+
+- **Test roll with group:** a test item rolled with the players in your group, not made-up ones. Everyone running the addon gets the roll window, and /roll works for those without it. Start it with the new button in the Settings tab's Testing section, with **Test roll with the group** in a test item's right-click menu, or with `/ll test roll`.
+- It runs for your normal roll time and is announced in group chat like a real roll, headed **TEST ROLL**. The roll window says "(test roll: nothing is handed out)".
+- The item stays a test item: naming a winner is not announced, nothing is recorded and nothing is traded. Remove test items ends the roll and takes it off the list.
+- **Simulate a roll** is as before: made-up players, shown to you only, nothing sent.
+
 ## 0.68.0
 
 /reload is enough.

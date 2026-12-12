@@ -1343,6 +1343,9 @@ SlashCmdList.LOOTLEDGER = function(msg)
     elseif cmd == "test" then
         if arg:lower() == "clear" then
             NS.Print(NS.ClearSamples() .. " sample run(s) removed.")
+        elseif arg:lower() == "roll" then
+            -- a test item rolled with the group (Rolls.lua)
+            if NS.RollGroupTest then NS.RollGroupTest() end
         else
             NS.AddSample()
             NS.Print("sample run added to " .. NS.ViewGroup().name .. ". |cffffd100/ll test clear|r removes it.")

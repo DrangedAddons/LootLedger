@@ -580,7 +580,8 @@ local function AnnounceStart(s)
     local how = {}
     for i, t in ipairs(s.types) do how[i] = ("/roll %d for %s"):format(t.max, t.label) end
     Say(s, RULE)
-    Say(s, ("%s ROLL: %s %s"):format(MARK_OPEN, s.link, MARK_OPEN), true)
+    -- a test roll with the group (s.live) says so, for those without the addon
+    Say(s, ("%s %sROLL: %s %s"):format(MARK_OPEN, s.live and "TEST " or "", s.link, MARK_OPEN), true)
     local text = ("%s. %d seconds to roll."):format(table.concat(how, ", "), s.secs)
     if #text <= CHAT_MAX then
         Say(s, text)
@@ -606,7 +607,7 @@ local function AnnounceEnd(s, ranked)
         end
         result = ("%s: %s (%s, %d)."):format(#names > 1 and "Tie" or "Highest", table.concat(names, ", "), top.pick, top.n)
     end
-    local head = ("%s ROLL CLOSED: %s."):format(MARK_CLOSED, s.link)
+    local head = ("%s %sROLL CLOSED: %s."):format(MARK_CLOSED, s.live and "TEST " or "", s.link)
     Say(s, RULE)
     if #head + 1 + #result <= CHAT_MAX then
         Say(s, head .. " " .. result, true)
@@ -1235,9 +1236,18 @@ local SAMPLE = { { "Mira Ashgrove", "MAGE" }, { "Dunmar Vale", "WARLOCK" }, { "K
 NS.ROLL_SAMPLE = SAMPLE
 
 -- Starts a roll for an item of the list (again, for one that was rolled).
-function NS.StartRoll(p)
+-- A test item's roll is made up and stays on this screen. live: a test item
+-- rolled with the group instead: sent and announced like a real roll, marked
+-- as a test, so that the others' roll windows and /rolls can be tried. The
+-- item is still a test item: nothing is recorded, announced or traded for it.
+function NS.StartRoll(p, live)
     if session then
         NS.Print("a roll is already open. End it first.")
+        return false
+    end
+    live = (live and p.test) and true or nil
+    if live and not Grouped() then
+        NS.Print("you aren't in a group: a test roll with the group needs one.")
         return false
     end
     if not p.test and not Grouped() then
@@ -1250,7 +1260,8 @@ function NS.StartRoll(p)
     ForgetGear(p)
     db.rollSeq = (db.rollSeq or 0) + 1
     local s = { sid = p.id .. "." .. db.rollSeq, item = p.item, link = LinkOf(p), by = NS.Me(), mine = true, pid = p.id,
-        secs = p.test and TEST_SECS or (tonumber(db.rollTime) or 20), test = p.test, types = NS.RollTypes() }
+        secs = (p.test and not live) and TEST_SECS or (tonumber(db.rollTime) or 20), test = (p.test and not live) or nil, live = live,
+        types = NS.RollTypes() }
     if list then list.selected = p end
     p.top = s.types[1].max -- the first priority: its rolls are highlighted
     Open(s)
@@ -1275,7 +1286,14 @@ function NS.StartRoll(p)
         end
     else
         Send("T", s.sid, EncodeTypes(s.types))
-        Send("S", s.sid, tostring(s.item), tostring(s.secs), s.link)
+        if live then
+            -- the seventh field marks it as a test for the players' windows;
+            -- a version from before it reads the roll as any other
+            Send("S", s.sid, tostring(s.item), tostring(s.secs), s.link, "test")
+            NS.Print("test roll sent to your group. Nothing is handed out for it.")
+        else
+            Send("S", s.sid, tostring(s.item), tostring(s.secs), s.link)
+        end
         AnnounceStart(s)
     end
     return true
@@ -1303,9 +1321,15 @@ end
 -- A made-up roll to look at: on the first test item that has no winner, with
 -- the test items added when there are none. Made-up players roll on it, each
 -- for one of the roll types set up; what they "have on" is this character's.
-function NS.RollSimulate()
+-- live: the same item rolled with the group (NS.StartRoll): the players in
+-- it roll, not made-up ones.
+function NS.RollSimulate(live)
     if session then
         NS.Print("a roll is already open. End it first.")
+        return false
+    end
+    if live and not Grouped() then
+        NS.Print("you aren't in a group: a test roll with the group needs one.")
         return false
     end
     -- one that is worn, when there is one: its rolls show what the players have on
@@ -1326,8 +1350,10 @@ function NS.RollSimulate()
     end
     if not p then return false end
     NS.ShowMasterPin(true)
-    return NS.StartRoll(p)
+    return NS.StartRoll(p, live)
 end
+
+function NS.RollGroupTest() return NS.RollSimulate(true) end
 
 -- "%s rolls %d (%d-%d)" as a pattern.
 local rollPattern
@@ -1383,7 +1409,7 @@ local function OnAddon(prefix, text, _, sender)
         -- the loot master's kinds of roll; without them, main spec and off spec
         local types = heard and heard.sid == sid and heard.from == from and heard.types or DefaultTypes()
         Open({ sid = sid, item = item, link = (f[6] and f[6] ~= "") and f[6] or nil, by = from, secs = math.max(5, math.min(120, secs)),
-            types = types })
+            types = types, live = f[7] == "test" or nil })
     elseif kind == "G" then
         -- only the loot master has the item on a list; the roll's name starts with its id
         local pid = type(sid) == "string" and tonumber(sid:match("^(%d+)%.")) or nil
@@ -1651,7 +1677,8 @@ function NS.RollPopupShow(s)
     local shown = { item = s.item, link = s.link }
     popup.icon.tex:SetTexture(NS.ItemIcon(s.item) or "Interface\\Icons\\INV_Misc_QuestionMark")
     popup.name:SetText(NS.ItemLink(shown))
-    popup.by:SetText(("Loot master: %s%s"):format(s.by or "?", s.test and "   (test: nothing is sent)" or ""))
+    popup.by:SetText(("Loot master: %s%s"):format(s.by or "?", s.test and "   (test: nothing is sent)"
+        or s.live and "   (test roll: nothing is handed out)" or ""))
     popup:Show()
     NS.RollPopupUpdate()
 end
@@ -2124,9 +2151,13 @@ end
 local function RowMenu(row, p)
     local items = {}
     if p.winner then items[#items + 1] = { value = "clear", label = "Take the decision back" } end
+    -- a test item can be rolled with the group, to try it with real players
+    if p.test and not p.winner and not Rolling(p) then items[#items + 1] = { value = "live", label = "Test roll with the group" } end
     items[#items + 1] = { value = "remove", label = "Remove from this list" }
     UI.OpenMenu(row, items, nil, function(v)
-        if v == "clear" then
+        if v == "live" then
+            NS.StartRoll(p, true)
+        elseif v == "clear" then
             NS.RollUnaward(p)
         elseif v == "remove" then
             if Rolling(p) then NS.EndRoll() end
@@ -2154,7 +2185,7 @@ function NS.RollTest()
 end
 
 function NS.RollTestClear()
-    if session and session.test then NS.EndRoll() end
+    if session and (session.test or session.live) then NS.EndRoll() end
     local items = Items()
     for i = #items, 1, -1 do
         if items[i].test then table.remove(items, i) end

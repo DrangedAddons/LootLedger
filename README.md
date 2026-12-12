@@ -40,7 +40,7 @@ Keeps a record of who got which drop in dungeons and raids on WoW Forever, and t
 - Right-click a session to copy or delete it.
 - In a party or raid but not inside yet, the window shows the current group, so you can set the disenchanter and trash holder before the first pull.
 - In the grid, the mouse wheel scrolls the players. **Order players by** above it sorts them by role, name, class, party or loot; a raid group's summary has the same dropdown and follows the same choice. A player's drops from one boss sit up to four to a line. If a session has more bosses than fit, a scroll bar appears along the bottom of the grid; Shift + wheel scrolls the bosses too.
-- The Settings tab has a **Testing** section: a sample run, test items for the Loot master list, a simulated roll, and the master loot setup window. `/ll test` and `/ll test clear` add and remove the sample run too.
+- The Settings tab has a **Testing** section: a sample run, test items for the Loot master list, a simulated roll, a test roll your group can roll on, and the master loot setup window. `/ll test` and `/ll test clear` add and remove the sample run too.
 - When you become the master looter, a setup window asks for the session's group, the disenchanter, the trash holder and the loot threshold. Done starts the session.
 
 ## Spreadsheets

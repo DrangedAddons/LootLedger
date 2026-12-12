@@ -4586,6 +4586,116 @@ do
         FlushTimers()
     end)()
 
+    -- a test roll the group takes part in
+    ;(function()
+        local wasSent, wasSaid, wasRaid, wasGrouped, wasTime = SENT, SAID, RAID, GROUPED, LootLedgerDB.rollTime
+        local function Sent() return table.concat(SENT, " | ") end
+        for at = #NS.Pending(), 1, -1 do
+            if NS.Pending()[at].test then table.remove(NS.Pending(), at) end
+        end
+        local had = #NS.Pending()
+        -- alone there is nobody to roll with
+        RAID, GROUPED = false, false
+        SENT, SAID, PRINTED = {}, {}, {}
+        Check(NS.RollGroupTest() == false and NS.RollSession() == nil and #SENT == 0 and #NS.Pending() == had
+            and table.concat(PRINTED, " | "):find("a test roll with the group needs one", 1, true), "group test: not without a group")
+        RAID, GROUPED = true, true
+        LootLedgerDB.rollTime = 30
+        PRINTED = {}
+        NS.ShowHistory("settings")
+        FlushTimers()
+        local button = NS.ConfigPage().tests.groupRoll
+        TIP = {}
+        button:GetScript("OnEnter")(button)
+        Check(button:GetText() == "Test roll with group" and TIP[2] == "Click to roll a test item with your group.", "group test: a button in the Testing section")
+        TIP = nil
+        button:Click("LeftButton")
+        local s = NS.RollSession()
+        local p
+        for _, x in ipairs(NS.Pending()) do
+            if s and x.id == s.pid then p = x end
+        end
+        Check(s and s.mine and s.live and not s.test and s.secs == 30 and p and p.test and p.item == 16800 and #NS.Pending() == had + 4 and pin:IsShown(),
+            "group test: it starts a roll on a test item, for the normal roll time")
+        Check(Sent():find("\tS\t" .. s.sid .. "\t16800\t30\t", 1, true) and SENT[#SENT]:sub(-5) == "\ttest" and Sent():find("\tT\t" .. s.sid, 1, true)
+            and Said():find("TEST ROLL: ", 1, true) and Said():find("/roll 100 for", 1, true) and Said():find("30 seconds to roll.", 1, true)
+            and table.concat(PRINTED, " | "):find("test roll sent to your group", 1, true), "group test: it is sent and announced to the group, as a test (" .. Said():sub(1, 120) .. ")")
+        Check(pop:IsShown() and pop.by:GetText():find("(test roll: nothing is handed out)", 1, true), "group test: the roll window says it is a test")
+        -- the players roll for real; nobody is made up (no FlushTimers here: it would run the roll's end)
+        Sys("Bob rolls 57 (1-100)")
+        Sys("Alice rolls 80 (1-100)")
+        Addon("Tessa", "P", s.sid, "pass")
+        local made = 0
+        for _, who in ipairs(NS.ROLL_SAMPLE) do
+            if s.rolls[who[1]] or s.passed[who[1]] then made = made + 1 end
+        end
+        Check(s.rolls["Bob Stonefist"] and s.rolls["Bob Stonefist"].n == 57 and s.rolls["Alice Dawn"] and s.rolls["Alice Dawn"].n == 80
+            and s.passed["Tessa Quill"] and made == 0, "group test: the group's rolls and passes count, and no made-up player rolls")
+        SAID = {}
+        NS.EndRoll()
+        FlushTimers()
+        Check(NS.RollSession() == nil and Sent():find("\tE\t" .. s.sid, 1, true) and Said():find("TEST ROLL CLOSED: ", 1, true) and Said():find("Highest: Alice Dawn", 1, true)
+            and p.rolls and p.rolls[1].name == "Alice Dawn", "group test: ending it tells the group, with the highest roll")
+        -- naming the winner of a test item is nobody's business
+        SAID = {}
+        local runs, drops = #LootLedgerDB.runs, #run.loot
+        NS.RollAward(p, "Alice Dawn", { pick = p.rolls[1].pick, roll = 80 })
+        FlushTimers()
+        Check(p.winner == "Alice Dawn" and #SAID == 0 and #LootLedgerDB.runs == runs and #run.loot == drops, "group test: its winner is not announced and nothing is recorded")
+        -- from the item's menu, and ended by Remove test items
+        local nextItem
+        for _, x in ipairs(NS.Pending()) do
+            if x.test and not x.winner then nextItem = nextItem or x end
+        end
+        local itemRow
+        for _, r in ipairs(pinList.rows) do
+            if r:IsShown() and r.item == nextItem then itemRow = r end
+        end
+        if itemRow then itemRow:Click("RightButton") end
+        local menu = FindMenu()
+        local has
+        for _, it in ipairs(menu and menu.data or {}) do
+            if it.value == "live" and it.label == "Test roll with the group" then has = true end
+        end
+        SENT = {}
+        if has then menu.onPick("live") end
+        NS.UI.CloseMenu()
+        Check(has and NS.RollSession() and NS.RollSession().live and NS.RollSession().pid == nextItem.id and SENT[#SENT] and SENT[#SENT]:sub(-5) == "\ttest",
+            "group test: a test item's right-click menu starts one too")
+        Check(NS.RollSimulate() == false and NS.RollGroupTest() == false, "group test: not while a roll is open")
+        NS.RollTestClear()
+        FlushTimers()
+        Check(NS.RollSession() == nil and #NS.Pending() == had, "group test: Remove test items ends it and takes the items off")
+        -- /ll test roll
+        SENT = {}
+        SlashCmdList.LOOTLEDGER("test roll")
+        Check(NS.RollSession() and NS.RollSession().live and #SENT >= 2, "group test: /ll test roll starts one")
+        NS.RollTestClear()
+        FlushTimers()
+
+        -- a player's side: the loot master's test roll opens the window, marked
+        SENT = {}
+        Addon("Bob", "T", "77.1", "100=Main spec,99=Off spec")
+        Addon("Bob", "S", "77.1", "16800", "20", boots, "test")
+        local theirs = NS.RollSession()
+        Check(theirs and not theirs.mine and theirs.live and not theirs.test and theirs.by == "Bob Stonefist" and pop:IsShown()
+            and pop.by:GetText() == "Loot master: Bob Stonefist   (test roll: nothing is handed out)", "group test: a player's roll window opens for it and says it is a test")
+        Addon("Bob", "E", "77.1")
+        FlushTimers()
+        Addon("Bob", "S", "77.2", "16800", "20", boots)
+        Check(NS.RollSession() and not NS.RollSession().live and pop.by:GetText() == "Loot master: Bob Stonefist", "group test: a real roll isn't marked")
+        Addon("Bob", "E", "77.2")
+        FlushTimers()
+        Check(NS.RollSession() == nil and NS.rollError == nil, "group test: no errors (" .. tostring(NS.rollError) .. ")")
+
+        LootLedgerDB.rollTime = wasTime
+        RAID, GROUPED = wasRaid, wasGrouped
+        SENT, SAID = wasSent, wasSaid
+        PRINTED = {}
+        NS.ShowHistory("master")
+        FlushTimers()
+    end)()
+
     -- the loot history, popped out of the pinned list
     ;(function()
         local wasSent, wasSaid = SENT, SAID
@@ -4961,7 +5071,7 @@ do
         local keys = {}
         for key in pairs(tests) do keys[#keys + 1] = key end
         table.sort(keys)
-        Check(table.concat(keys, ",") == "items,itemsClear,sample,sampleClear,setup,simulate" and NS.ConfigPage().simulate == tests.simulate
+        Check(table.concat(keys, ",") == "groupRoll,items,itemsClear,sample,sampleClear,setup,simulate" and NS.ConfigPage().simulate == tests.simulate
             and tests.items:GetText() == "Add test items" and tests.setup:GetText() == "Show master loot setup", "testing: the test buttons are one section of the settings")
         TIP = {}
         tests.simulate:GetScript("OnEnter")(tests.simulate)
