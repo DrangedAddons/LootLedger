@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.67.0
+
+/reload is enough.
+
+- **The popout is called Loot history**, not Loot tonight, and it no longer empties in the morning: it goes back seven days.
+- **A header line for each instance:** its name, how many drops it has and when the last one was. It has a lighter back and a line over it, so one instance's loot is set apart from the next. The instance looted in last is on top.
+- **Collapse an instance:** click its header and it shrinks to that one line; click again to open it. Shift-click a header to collapse or open all of them. What you collapsed or opened is remembered.
+- Instances from before tonight start collapsed, with their date in place of the time.
+- A session that went on into a second instance has a header for each.
+
 ## 0.66.0
 
 /reload is enough.

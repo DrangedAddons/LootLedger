@@ -4586,67 +4586,178 @@ do
         FlushTimers()
     end)()
 
-    -- tonight's loot, popped out of the pinned list
+    -- the loot history, popped out of the pinned list
     ;(function()
-        local function Tonight()
-            local n = 0
-            for _, r in ipairs(NS.Runs(NS.ActiveGroup().id)) do
-                for _, e in ipairs(r.loot) do
-                    if NS.Night(e.t) == NS.Night() and NS.Shown(e) then n = n + 1 end
-                end
-            end
-            return n
-        end
         local wasSent, wasSaid = SENT, SAID
         SENT, SAID = {}, {}
+        LootLedgerDB.recentFold = nil
         NS.ShowMasterPin(true)
         FlushTimers()
         Check(pin.history and pin.history:IsShown() and pin.history:GetText() == "Loot history" and pin.compact and pin:GetWidth() < 500,
             "recent: the pinned list has a Loot history button, in its short form too (" .. tostring(pin:GetWidth()) .. ")")
         TIP = {}
         pin.history:GetScript("OnEnter")(pin.history)
-        Check(TIP[1] == "Click to show tonight's loot.", "recent: its tooltip")
+        Check(TIP[1] == "Click to show loot history.", "recent: its tooltip")
         TIP = nil
         pin.history:Click("LeftButton")
         FlushTimers()
         local rw, rl = NS.RecentLoot()
-        local n = Tonight()
-        Check(rw and rw:IsShown() and n >= 2 and #rl.data == n and rl.visible == math.min(14, n) and rw:GetHeight() == 44 + 16 + math.min(14, n) * 20 + 4
-            and rw.nsTitle:GetText() == "Loot tonight (" .. n .. ")" and not rw.empty:IsShown(),
-            "recent: it opens with tonight's drops of this group, as tall as its lines (" .. n .. ")")
-        local newest = true
-        for i = 2, #rl.data do
-            if rl.data[i].e.t > rl.data[i - 1].e.t then newest = false end
+        local function Heads()
+            local t = {}
+            for _, r in ipairs(rl.data) do
+                if r.head then t[#t + 1] = r.head end
+            end
+            return t
         end
-        local top = rl.data[1].e
-        Check(newest and top.item == 16800 and top.to == "Bob Stonefist" and rl.rows[1].who:GetText():find("Bob Stonefist", 1, true)
-            and rl.rows[1].how:GetText():find("Main spec roll 50", 1, true) and rl.rows[1].text:GetText():find("Arcanist Boots", 1, true)
-            and rl.rows[1].when:GetText() == date("%H:%M", top.t), "recent: newest first, with who got it, how and when")
+        local function Drops()
+            local n = 0
+            for _, r in ipairs(rl.data) do
+                if r.e then n = n + 1 end
+            end
+            return n
+        end
+        -- the row of a header, scrolled to
+        local function RowFor(s)
+            for at, r in ipairs(rl.data) do
+                if r.head == s then
+                    rl:ScrollTo(at - 1)
+                    return rl.rows[at - rl.offset]
+                end
+            end
+        end
+        local function Tall() return 44 + 16 + math.min(14, #rl.data) * 20 + 4 end
+        local heads = Heads()
+        local byAge, open = true, 0
+        for _, s in ipairs(heads) do
+            if s.folded ~= (NS.Night(s.last) ~= NS.Night()) then byAge = false end
+            if not s.folded then open = open + #s.rows end
+        end
+        local top = heads[1]
+        Check(rw and rw:IsShown() and rw.nsTitle:GetText() == "Loot history" and top and rl.data[1].head == top and top.run == run and top.inst == run.inst
+            and not top.folded and byAge and Drops() == open and open >= 1 and rl.visible == math.min(14, #rl.data) and rw:GetHeight() == Tall()
+            and not rw.empty:IsShown(), "recent: it opens with the group's drops under their instance, tonight's open (" .. #heads .. " instances, " .. open .. " drops)")
+        local k = #top.rows
+        Check(rl.rows[1].text:GetText() == run.inst and rl.rows[1].how:GetText():find(k .. (k == 1 and " drop" or " drops"), 1, true)
+            and rl.rows[1].when:GetText() == date("%H:%M", top.last) and rl.rows[1].who:GetText() == "" and rl.rows[1].band:IsShown()
+            and rl.rows[1].topline:IsShown() and not rl.rows[2].band:IsShown(), "recent: an instance's header has its name, its drops and when the last was ("
+                .. table.concat({ tostring(rl.rows[1].text:GetText()), tostring(run.inst), tostring(rl.rows[1].how:GetText()), tostring(k), tostring(rl.rows[1].when:GetText()),
+                    tostring(rl.rows[1].who:GetText()), tostring(rl.rows[1].band:IsShown()), tostring(rl.rows[1].topline:IsShown()), tostring(rl.rows[2].band:IsShown()) }, " / ") .. ")")
+        local newest = true
+        for at = 2, #rl.data do
+            local a, b = rl.data[at - 1], rl.data[at]
+            if a.e and b.e and b.e.t > a.e.t then newest = false end
+        end
+        for at = 2, #heads do
+            if heads[at].last > heads[at - 1].last then newest = false end
+        end
+        local first = rl.data[2].e
+        Check(newest and first.item == 16800 and first.to == "Bob Stonefist" and rl.rows[2].who:GetText():find("Bob Stonefist", 1, true)
+            and rl.rows[2].how:GetText():find("Main spec roll 50", 1, true) and rl.rows[2].text:GetText():find("Arcanist Boots", 1, true)
+            and rl.rows[2].when:GetText() == date("%H:%M", first.t), "recent: newest first, with who got it, how and when")
         -- a drop by group loot is on it like any other
         Chat("Alice receives loot: " .. L(4, 16805, "Felheart Gloves") .. ".")
-        Check(#rl.data == n + 1 and rl.data[1].e.item == 16805 and rl.rows[1].who:GetText():find("Alice Dawn", 1, true)
-            and rw.nsTitle:GetText() == "Loot tonight (" .. (n + 1) .. ")", "recent: a drop someone looted themself is added as it happens")
+        Check(rl.data[1].head and #rl.data[1].head.rows == k + 1 and rl.data[2].e.item == 16805 and rl.rows[2].who:GetText():find("Alice Dawn", 1, true)
+            and rl.rows[1].how:GetText():find((k + 1) .. " drops", 1, true), "recent: a drop someone looted themself is added as it happens")
         -- one the loot master still holds, then one with a winner that isn't traded
         MASTER = 0
         Chat("You receive loot: " .. shaker .. ".")
         local p6 = NS.Pending()[1]
-        Check(p6 and rl.data[1].p == p6 and rl.rows[1].who:GetText():find("to hand out", 1, true) and rl.rows[1].how:GetText() == "",
+        Check(p6 and rl.data[2].p == p6 and rl.rows[2].who:GetText():find("to hand out", 1, true) and rl.rows[2].how:GetText() == "",
             "recent: a drop still with the loot master says so")
         NS.RollAward(p6, "Tessa Quill")
         FlushTimers()
-        Check(rl.rows[1].who:GetText():find("Tessa Quill", 1, true) and rl.rows[1].how:GetText():find("(not traded yet)", 1, true),
+        Check(rl.rows[2].who:GetText():find("Tessa Quill", 1, true) and rl.rows[2].how:GetText():find("(not traded yet)", 1, true),
             "recent: one with a winner that hasn't been traded says that")
         TIP = {}
-        rl.rows[1]:GetScript("OnEnter")(rl.rows[1])
+        rl.rows[2]:GetScript("OnEnter")(rl.rows[2])
         Check(NS.EntryTipState():IsShown() and NS.EntryTipState().lines[1][1]:find("Tessa Quill", 1, true), "recent: a line's tooltip is the drop's")
         TIP = nil
         NS.EntryTipState():Hide()
-        rl.rows[1]:Click("RightButton")
+        rl.rows[2]:Click("RightButton")
         local menu = FindMenu()
         Check(menu and menu:IsShown() and #menu.data > 0, "recent: right-click has the drop's menu")
         NS.UI.CloseMenu()
+
+        -- a header collapses its instance
+        TIP = {}
+        rl.rows[1]:GetScript("OnEnter")(rl.rows[1])
+        Check(TIP[1] == run.inst and TIP[2] == "Click to collapse." and TIP[3] == "Shift-click to collapse all.", "recent: a header's tooltip")
+        local before, mine = #rl.data, #rl.data[1].head.rows
+        rl.rows[1]:Click("RightButton")
+        Check(#rl.data == before and (FindMenu() == nil or not FindMenu():IsShown()), "recent: a right-click on a header does nothing")
+        rl.rows[1]:Click("LeftButton")
+        Check(rl.data[1].head.folded and rl.data[1].head.run == run and #rl.data == before - mine and (rl.data[2] == nil or rl.data[2].head ~= nil)
+            and LootLedgerDB.recentFold[rl.data[1].head.key] == true and rw:GetHeight() == Tall() and rl.rows[1].how:GetText():find(mine .. " drops", 1, true),
+            "recent: a click on a header collapses its instance to that line")
+        TIP = {}
+        rl.rows[1]:GetScript("OnEnter")(rl.rows[1])
+        Check(TIP[2] == "Click to expand." and TIP[3] == "Shift-click to expand all.", "recent: and the tooltip says it opens again")
+        TIP = nil
+        rl.rows[1]:Click("LeftButton")
+        Check(not rl.data[1].head.folded and #rl.data == before and rl.data[2].e ~= nil, "recent: a second click opens it")
+
+        -- more instances: another session tonight, one of this session's, one from two days ago, one too old
+        local function Copy(e, t, inst)
+            local c = {}
+            for key, v in pairs(e) do c[key] = v end
+            c.t, c.pid = t, nil
+            if inst then c.src, c.boss, c.inst = "trash", nil, inst end
+            return c
+        end
+        local other = NS.NewRun({ inst = "Other Hall", kind = "party" })
+        other.loot[1] = Copy(first, NOW - 2)
+        other.loot[2] = Copy(first, NOW - 3)
+        local old = NS.NewRun({ inst = "Old Keep", kind = "party" })
+        old.loot[1] = Copy(first, NOW - 2 * 86400)
+        local gone = NS.NewRun({ inst = "Gone Mine", kind = "party" })
+        gone.loot[1] = Copy(first, NOW - 8 * 86400)
+        local side = Copy(first, NOW - 1, "Side Cave")
+        run.loot[#run.loot + 1] = side
+        NS.Changed()
+        FlushTimers()
+        heads = Heads()
+        local named = {}
+        for _, s in ipairs(heads) do named[s.inst] = s end
+        Check(heads[1].run == run and heads[1].inst == run.inst and heads[2].inst == "Side Cave" and heads[2].run == run and #heads[2].rows == 1
+            and heads[3].inst == "Other Hall" and #heads[3].rows == 2 and not heads[2].folded and not heads[3].folded,
+            "recent: each instance has its own header, the one looted in last on top, a session's second instance too")
+        local oldRow = named["Old Keep"] and RowFor(named["Old Keep"])
+        Check(named["Old Keep"] and named["Old Keep"].folded and oldRow and oldRow.when:GetText() == date("%d %b", NOW - 2 * 86400)
+            and oldRow.text:GetText() == "Old Keep" and named["Gone Mine"] == nil, "recent: one from before tonight starts collapsed with its date, one older than a week is left out")
+        rl:ScrollTo(0)
+        local wasShift = IsShiftKeyDown
+        IsShiftKeyDown = function() return true end
+        rl.rows[1]:Click("LeftButton")
+        heads = Heads()
+        local shut = true
+        for _, s in ipairs(heads) do
+            if not s.folded then shut = false end
+        end
+        Check(shut and #heads >= 4 and #rl.data == #heads and rw:GetHeight() == Tall() and rl.visible == math.min(14, #heads),
+            "recent: shift-click on a header collapses all of them (" .. #heads .. " lines)")
+        rl.rows[1]:Click("LeftButton")
+        heads = Heads()
+        local wide, sum = true, 0
+        for _, s in ipairs(heads) do
+            if s.folded then wide = false end
+            sum = sum + #s.rows
+        end
+        Check(wide and Drops() == sum and #rl.data == sum + #heads, "recent: and again opens all of them, the old one too")
+        IsShiftKeyDown = wasShift
+        NS.DeleteRun(other)
+        NS.DeleteRun(old)
+        NS.DeleteRun(gone)
+        for at = #run.loot, 1, -1 do
+            if run.loot[at] == side then table.remove(run.loot, at) end
+        end
+        LootLedgerDB.recentFold = nil
+        NS.Changed()
+        FlushTimers()
+        rl:ScrollTo(0)
+        Check(Heads()[1].run == run and not Heads()[1].folded and LootLedgerDB.recentFold[Heads()[1].key] == nil, "recent: with nothing set by hand they go by their age again")
+
         -- the quality shown: the Loot tab's setting, from here too
-        local wasMin, shownAt2 = LootLedgerDB.minQuality, #rl.data
+        local wasMin, shownAt2 = LootLedgerDB.minQuality, Drops()
         local function Pick(q)
             rw.quality:Click("LeftButton")
             local m = FindMenu()
@@ -4655,20 +4766,22 @@ do
             FlushTimers()
         end
         Chat("Bob receives loot: " .. L(2, 4290, "Dust Bowl") .. ".")
-        local withGreen = #rl.data
+        local withGreen = Drops()
         TIP = {}
         rw.quality:GetScript("OnEnter")(rw.quality)
         Check(rw.quality:IsShown() and TIP[1] == "Lowest item quality shown" and TIP[2] == "The same setting as on the Loot tab.", "recent: a quality dropdown in its title bar")
         TIP = nil
         Pick(4)
-        local epics = 0
-        for _, r in ipairs(rl.data) do
-            if (r.e.q or 0) >= 4 then epics = epics + 1 end
+        local epics, bare = 0, false
+        for at, r in ipairs(rl.data) do
+            if r.e and (r.e.q or 0) >= 4 then epics = epics + 1 end
+            -- a header with nothing under it would be an instance with no epics
+            if r.head and not r.head.folded and not (rl.data[at + 1] and rl.data[at + 1].e) then bare = true end
         end
-        Check(LootLedgerDB.minQuality == 4 and #rl.data < withGreen and epics == #rl.data and rl.data[1].e.item ~= 4290
-            and rw.nsTitle:GetText() == "Loot tonight (" .. #rl.data .. ")", "recent: picking Epic hides the rest, and it is the Loot tab's setting (" .. #rl.data .. " of " .. withGreen .. ")")
+        Check(LootLedgerDB.minQuality == 4 and Drops() < withGreen and epics == Drops() and epics >= 1 and not bare and rl.data[2].e.item ~= 4290,
+            "recent: picking Epic hides the rest, and it is the Loot tab's setting (" .. Drops() .. " of " .. withGreen .. ")")
         Pick(wasMin)
-        Check(LootLedgerDB.minQuality == wasMin and #rl.data == (wasMin <= 2 and withGreen or shownAt2) and rw.quality.text:GetText():find(NS.QUALITY[wasMin], 1, true),
+        Check(LootLedgerDB.minQuality == wasMin and Drops() == (wasMin <= 2 and withGreen or shownAt2) and rw.quality.text:GetText():find(NS.QUALITY[wasMin], 1, true),
             "recent: and back")
         -- closing
         pin.history:Click("LeftButton")
@@ -4678,22 +4791,40 @@ do
         Check(not rw:IsShown(), "recent: it closes with the pinned list")
         SlashCmdList.LOOTLEDGER("loot")
         FlushTimers()
-        Check(rw:IsShown() and #rl.data >= n + 2, "recent: /ll loot opens it without the pinned list")
+        Check(rw:IsShown() and Drops() >= 3 and Heads()[1].run == run, "recent: /ll loot opens it without the pinned list")
         rw:Hide()
-        -- another night
+        -- the night after, and a week on
         local wasNow = NOW
         Wait(86400)
         SlashCmdList.LOOTLEDGER("loot")
         FlushTimers()
-        Check(rw:IsShown() and #rl.data == 0 and rw.empty:IsShown() and rw.empty:GetText() == "Nothing looted tonight."
-            and rw.nsTitle:GetText() == "Loot tonight" and rl.visible == 1, "recent: the night after, it starts empty")
+        local mineNow
+        byAge = true
+        for _, s in ipairs(Heads()) do
+            if s.folded ~= (NS.Night(s.last) ~= NS.Night()) then byAge = false end
+            if s.run == run and s.inst == run.inst then mineNow = s end
+        end
+        local mineRow = mineNow and RowFor(mineNow)
+        Check(rw:IsShown() and byAge and mineNow and mineNow.folded and mineRow and mineRow.when:GetText() == date("%d %b", mineNow.last)
+            and not rw.empty:IsShown(), "recent: the night after, the instance is still there, collapsed, with its date")
+        rw:Hide()
+        Wait(8 * 86400)
+        SlashCmdList.LOOTLEDGER("loot")
+        FlushTimers()
+        mineNow = nil
+        for _, s in ipairs(Heads()) do
+            if s.run == run then mineNow = s end
+        end
+        Check(rw:IsShown() and mineNow == nil and (#rl.data > 0 or (rw.empty:IsShown() and rw.empty:GetText() == "Nothing looted in the last 7 days." and rl.visible == 1)),
+            "recent: after more than a week it is off the list (" .. #rl.data .. " lines left)")
         rw:Hide()
         Wait(wasNow - NOW)
         Check(NS.rollError == nil, "recent: no errors (" .. tostring(NS.rollError) .. ")")
 
-        for i = #NS.Pending(), 1, -1 do
-            if NS.Pending()[i] == p6 then table.remove(NS.Pending(), i) end
+        for at = #NS.Pending(), 1, -1 do
+            if NS.Pending()[at] == p6 then table.remove(NS.Pending(), at) end
         end
+        LootLedgerDB.recentFold = nil
         MASTER = 1
         SENT, SAID = wasSent, wasSaid
         PRINTED = {}
