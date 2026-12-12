@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.62.1
+
+/reload changes the minimap button. The game's own addon list may need a restart of the game.
+
+- **Its own icon:** a leather-bound book, on the minimap button, in the addon list and in the DrangedAddons app. The note it had is GearList's icon.
+
 ## 0.62.0
 
 /reload is enough.

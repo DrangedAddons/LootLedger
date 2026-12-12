@@ -4,7 +4,7 @@
 ---------------------------------------------------------
 local ADDON, NS = ...
 local UI = NS.UI
-local ICON = "Interface\\Icons\\INV_Misc_Note_01"
+local ICON = "Interface\\Icons\\INV_Misc_Book_09"
 NS.ICON = ICON
 
 -- The settings are a tab of the main window (History.lua): this builds its

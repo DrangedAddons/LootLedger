@@ -2,14 +2,14 @@
 ## Title: LootLedger
 ## Notes: Records who got which drop in dungeons and raids, split into boss loot and trash loot, with a history per raid group and a spreadsheet for each night.
 ## Author: Dranged
-## Version: 0.62.0
+## Version: 0.62.1
 ## OptionalDeps: Gargul, EllesmereUI, ForeverDungeonJournal, Questie, ItemTree
 ## X-DrangedAddons-Games: _forever_
 ## X-DrangedHub-Frame: LootLedgerConfig
 ## X-DrangedHub-Open: /lootledger config
 ## X-DrangedHub-Crop: 42
 ## X-DrangedHub-Actions: Loot history=/lootledger
-## IconTexture: Interface\Icons\INV_Misc_Note_01
+## IconTexture: Interface\Icons\INV_Misc_Book_09
 ## AddonCompartmentFunc: LootLedger_OnCompartmentClick
 ## SavedVariables: LootLedgerDB
 ## SavedVariablesPerCharacter: LootLedgerCharDB
