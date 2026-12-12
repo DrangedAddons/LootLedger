@@ -693,14 +693,22 @@ function NS.RollSendToDE(p)
 end
 
 ---------------------------------------------------------
---  SECTION: What a roller has on
+--  SECTION: What a player has on
 ---------------------------------------------------------
 -- Next to a roll, the pinned list shows what that player wears where the item
--- would go, to judge the upgrade. p.gear[name] = the links, in the order of
--- the slots (none = nothing on). Known in three ways, the ones Gargul uses on
--- Forever: the loot master's own gear is read directly; a roller who has
--- LootLedger sends theirs with the roll ("G"); anyone else is inspected, one
--- at a time, which the game allows only for a player close by.
+-- would go, to judge the upgrade; a trade shows it for what is being handed
+-- over. It is known in three ways:
+--   the loot master's own gear is read directly;
+--   a roller who has LootLedger sends theirs with the roll ("G"), and it is
+--     kept on the item: p.gear[name] = the links, in the order of the slots;
+--   anyone else is inspected, and all of what they wear is kept:
+--     db.gear[name] = { t = when, [slot] = link }.
+-- The game only allows an inspect of a player close by, and one at a time, so
+-- it isn't done for every roll. During a raid group's session every player in
+-- the party or raid is inspected once a day (NS.Night), one every few
+-- seconds, out of combat and while this player's own inspect window is shut.
+-- A roller who wasn't seen today is inspected for the roll, and the player a
+-- trade is opened with is inspected again when a worn item goes in the window.
 local SLOTS = {
     INVTYPE_HEAD = { 1 }, INVTYPE_NECK = { 2 }, INVTYPE_SHOULDER = { 3 }, INVTYPE_CHEST = { 5 }, INVTYPE_ROBE = { 5 },
     INVTYPE_WAIST = { 6 }, INVTYPE_LEGS = { 7 }, INVTYPE_FEET = { 8 }, INVTYPE_WRIST = { 9 }, INVTYPE_HAND = { 10 },
@@ -709,6 +717,11 @@ local SLOTS = {
     INVTYPE_WEAPONOFFHAND = { 17 }, INVTYPE_SHIELD = { 17 }, INVTYPE_HOLDABLE = { 17 },
     INVTYPE_RANGED = { 18 }, INVTYPE_RANGEDRIGHT = { 18 }, INVTYPE_THROWN = { 18 }, INVTYPE_RELIC = { 18 },
 }
+-- what an inspect keeps: every slot but the shirt and the tabard
+local SCAN_SLOTS = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 }
+-- seconds: between two of the daily inspects, before a player who gave no
+-- answer is tried again, and how long what a player wore is kept
+local SCAN_EVERY, SCAN_RETRY, SCAN_KEEP = 3, 60, 30 * 86400
 
 -- The inventory slots an item goes in; nil for one that isn't worn.
 local function SlotsOf(itemID)
@@ -719,58 +732,13 @@ local function SlotsOf(itemID)
     return type(loc) == "string" and SLOTS[loc] or nil
 end
 
-local gearState = {} -- [item id, name] = "wait" (asked) or "none" (couldn't be read)
-local gearIn = {}    -- "G" messages that are still short of their n
-local function GearKey(p, name) return p.id .. "\0" .. name end
-
-local function Worn(unit, slots)
-    local out = {}
-    if type(GetInventoryItemLink) ~= "function" then return out end
-    for _, slot in ipairs(slots) do
-        local ok, link = pcall(GetInventoryItemLink, unit, slot)
-        link = ok and Plain(link)
-        if type(link) == "string" and NS.ItemID(link) then out[#out + 1] = link end
-    end
-    return out
-end
-
-local function StoreGear(p, name, links)
-    p.gear = type(p.gear) == "table" and p.gear or {}
-    p.gear[name] = links
-    gearState[GearKey(p, name)] = nil
-    Refresh()
-end
-
-local function ForgetGear(p)
-    p.gear = nil
-    local prefix = p.id .. "\0"
-    for key in pairs(gearState) do
-        if key:sub(1, #prefix) == prefix then gearState[key] = nil end
-    end
-end
-
--- For a roll's line: the links; "wait" or "none" when there are none to show;
--- nil when the item isn't one that is worn.
-local function GearOf(p, name)
-    if not SlotsOf(p.item) then return nil end
-    return (type(p.gear) == "table" and p.gear[name]) or gearState[GearKey(p, name)] or "none"
-end
-
-local inspectQueue, inspecting = {}, nil
-local NextInspect
-
-local function InspectDone(job, links)
-    if inspecting ~= job then return end
-    inspecting = nil
-    if ClearInspectPlayer then pcall(ClearInspectPlayer) end
-    if links then
-        StoreGear(job.p, job.name, links)
-    else
-        gearState[GearKey(job.p, job.name)] = "none"
-        Refresh()
-    end
-    NextInspect()
-end
+local gearIn = {} -- "G" messages that are still short of their n
+-- The inspects. queue: the names to inspect next, asked for by a roll or a
+-- trade; asked[name]: in that queue; soon[name]: a roll is giving their own
+-- LootLedger a moment first; job: the inspect in progress { name, unit, guid,
+-- reads }; tried[name]: when (Clock) an inspect of them last got nothing.
+local looks = { queue = {}, asked = {}, soon = {}, tried = {} }
+local NextLook
 
 local function Yes(fn, ...)
     if type(fn) ~= "function" then return false end
@@ -778,48 +746,228 @@ local function Yes(fn, ...)
     return (ok and Plain(v)) and true or false
 end
 
-function NextInspect()
-    if inspecting then return end
-    local job = table.remove(inspectQueue, 1)
-    if not job then return end
-    local p, name = job.p, job.name
-    if type(p.gear) == "table" and p.gear[name] then return NextInspect() end
-    local unit = UnitOf(name)
-    if not (unit and NotifyInspect and Yes(UnitIsVisible, unit) and Yes(CanInspect, unit)) then
-        gearState[GearKey(p, name)] = "none"
-        Refresh()
-        return NextInspect()
+-- A time of today as the hour, an older one as the day.
+local function When(t)
+    if NS.Night(t) == NS.Night() then return date("%H:%M", t) end
+    return date("%d %b", t)
+end
+
+-- One slot of a unit: its link. For an item the game knows but has no link
+-- for yet: "item:ID" and true.
+local function SlotLink(unit, slot)
+    if type(GetInventoryItemLink) == "function" then
+        local ok, link = pcall(GetInventoryItemLink, unit, slot)
+        link = ok and Plain(link) or nil
+        if type(link) == "string" and NS.ItemID(link) then return link end
     end
+    if type(GetInventoryItemID) == "function" then
+        local ok, id = pcall(GetInventoryItemID, unit, slot)
+        id = ok and Plain(id) or nil
+        if type(id) == "number" and id > 0 then return "item:" .. id, true end
+    end
+    return nil
+end
+
+-- What a unit has on in these slots: { [slot] = link }, and whether a link is
+-- still to come.
+local function ReadSlots(unit, slots)
+    local got, short = {}, false
+    for _, slot in ipairs(slots) do
+        local link, bare = SlotLink(unit, slot)
+        got[slot] = link
+        if bare then short = true end
+    end
+    return got, short
+end
+
+-- The same as a list, in the order of the slots.
+local function Worn(unit, slots)
+    local got = ReadSlots(unit, slots)
+    local list = {}
+    for _, slot in ipairs(slots) do
+        if got[slot] then list[#list + 1] = got[slot] end
+    end
+    return list
+end
+
+local function Scans()
+    if type(db.gear) ~= "table" then db.gear = {} end
+    return db.gear
+end
+
+-- What an inspect of name last read, or nil.
+local function ScanOf(name)
+    local scan = name and Scans()[name]
+    return (type(scan) == "table" and type(scan.t) == "number") and scan or nil
+end
+
+local function SeenToday(name)
+    local scan = ScanOf(name)
+    return (scan and NS.Night(scan.t) == NS.Night()) and true or false
+end
+
+local function GearChanged()
+    Refresh()
+    if NS.TradeGearRefresh then NS.TradeGearRefresh() end
+end
+
+-- Sent with a roll, or the loot master's own: kept on the item.
+local function StoreGear(p, name, links)
+    p.gear = type(p.gear) == "table" and p.gear or {}
+    p.gear[name] = links
+    Refresh()
+end
+
+local function ForgetGear(p)
+    p.gear = nil
+end
+
+-- "wait" while an inspect of name is on its way, else "none".
+local function LookState(name)
+    if looks.asked[name] or looks.soon[name] or (looks.job and looks.job.name == name) then return "wait" end
+    return "none"
+end
+
+-- What name has on where the item goes: the links (none = nothing on) and
+-- when they were read (nil for sent ones); "wait" or "none" when there is
+-- nothing to show; nil when the item isn't one that is worn.
+-- sent: the links their own LootLedger gave, when it did.
+local function GearFor(itemID, name, sent)
+    local slots = SlotsOf(itemID)
+    if not slots then return nil end
+    if sent then return sent end
+    local scan = ScanOf(name)
+    if not scan then return LookState(name) end
+    local list = {}
+    for _, slot in ipairs(slots) do
+        if type(scan[slot]) == "string" then list[#list + 1] = scan[slot] end
+    end
+    return list, scan.t
+end
+
+-- For a roll's line.
+local function GearOf(p, name)
+    return GearFor(p.item, name, type(p.gear) == "table" and p.gear[name] or nil)
+end
+
+-- The unit to inspect name by: in the group, the other side of a trade, or the target.
+local function LookUnit(name)
+    local unit = UnitOf(name)
+    if unit then return unit end
+    if NS.UnitFull("NPC") == name then return "NPC" end
+    if NS.UnitFull("target") == name then return "target" end
+    return nil
+end
+
+local function CanLook(unit)
+    return (unit and type(NotifyInspect) == "function" and Yes(UnitIsVisible, unit) and Yes(CanInspect, unit)) and true or false
+end
+
+-- Within inspect range, as far as the game says. When it doesn't say, the
+-- inspect is tried.
+local function Near(unit)
+    if type(CheckInteractDistance) ~= "function" then return true end
+    local ok, v = pcall(CheckInteractDistance, unit, 1)
+    if not ok or (issecretvalue and issecretvalue(v)) then return true end
+    return v and true or false
+end
+
+-- No inspect is started in combat, or while this player has the game's own
+-- inspect window open: that one is theirs.
+local function LookBlocked()
+    if InCombatLockdown and InCombatLockdown() then return true end
+    local f = rawget(_G, "InspectFrame")
+    if type(f) ~= "table" or type(f.IsShown) ~= "function" then return false end
+    local ok, shown = pcall(f.IsShown, f)
+    return (ok and shown) and true or false
+end
+
+-- got: { [slot] = link }, or nil for an inspect that came to nothing.
+local function LookDone(job, got)
+    if looks.job ~= job then return end
+    looks.job = nil
+    if ClearInspectPlayer and not LookBlocked() then pcall(ClearInspectPlayer) end
+    if got then
+        got.t = NS.Now()
+        Scans()[job.name] = got
+        looks.tried[job.name] = nil
+    else
+        looks.tried[job.name] = Clock()
+    end
+    GearChanged()
+    NextLook()
+end
+
+-- The game has answered. A link it doesn't have yet (or nothing at all) is
+-- read again a few times before what there is gets kept.
+local function ReadLook(job)
+    if looks.job ~= job then return end
+    if NS.UnitFull(job.unit) ~= job.name then return LookDone(job, nil) end
+    local got, short = ReadSlots(job.unit, SCAN_SLOTS)
+    job.reads = (job.reads or 0) + 1
+    if (short or next(got) == nil) and job.reads < 4 then
+        return After(0.4, function() ReadLook(job) end)
+    end
+    LookDone(job, got)
+end
+
+local function StartLook(name, unit)
     local ok, guid = pcall(UnitGUID, unit)
-    job.unit, job.guid = unit, ok and Plain(guid) or nil
-    inspecting = job
+    local job = { name = name, unit = unit, guid = ok and Plain(guid) or nil }
+    looks.job = job
     pcall(NotifyInspect, unit)
-    -- no answer: out of range after all
-    After(3, function() InspectDone(job, nil) end)
+    -- no answer: out of range after all. Once it has answered, ReadLook ends it.
+    After(3, function()
+        if not job.reads then LookDone(job, nil) end
+    end)
 end
 
 local function OnInspectReady(guid)
-    local job = inspecting
-    if not job then return end
+    local job = looks.job
+    if not job or job.reads then return end
     guid = Plain(guid)
     if job.guid and guid and guid ~= job.guid then return end
-    InspectDone(job, Worn(job.unit, job.slots))
+    ReadLook(job)
 end
 
--- Asks for what name has on where p goes, unless it is known or being asked.
+-- The next inspect that was asked for.
+function NextLook()
+    if looks.job or LookBlocked() then return end
+    local name = table.remove(looks.queue, 1)
+    if not name then return end
+    looks.asked[name] = nil
+    local unit = LookUnit(name)
+    if not CanLook(unit) then
+        looks.tried[name] = Clock()
+        GearChanged()
+        return NextLook()
+    end
+    StartLook(name, unit)
+end
+
+-- Asks for an inspect of name, ahead of the daily ones.
+-- fresh: even when they were inspected today.
+local function WantLook(name, fresh)
+    if not name or name == NS.Me() or looks.asked[name] or (looks.job and looks.job.name == name) then return end
+    if not fresh and SeenToday(name) then return end
+    looks.asked[name] = true
+    looks.queue[#looks.queue + 1] = name
+    NextLook()
+end
+
+-- A roll came in: what name has on where p goes, unless it is known.
 -- test: a made-up player, who wears what this character does.
 local function WantGear(p, name, test)
     local slots = SlotsOf(p.item)
     if not slots or (type(p.gear) == "table" and p.gear[name]) then return end
-    local key = GearKey(p, name)
-    if gearState[key] == "wait" then return end
     if test or name == NS.Me() then return StoreGear(p, name, Worn("player", slots)) end
-    gearState[key] = "wait"
-    -- a moment for their own LootLedger to say; then a look at them
+    if SeenToday(name) or looks.soon[name] then return end
+    -- a moment for their own LootLedger to say; then an inspect
+    looks.soon[name] = true
     After(2, function()
-        if (type(p.gear) == "table" and p.gear[name]) or gearState[key] ~= "wait" then return end
-        inspectQueue[#inspectQueue + 1] = { p = p, name = name, slots = slots }
-        NextInspect()
+        looks.soon[name] = nil
+        if not (type(p.gear) == "table" and p.gear[name]) then WantLook(name) end
+        Refresh()
     end)
 end
 
@@ -831,6 +979,39 @@ local function SendGear(s)
     if #links == 0 then return Send("G", s.sid, "0", "0") end
     for i, link in ipairs(links) do Send("G", s.sid, tostring(i), tostring(#links), link) end
 end
+
+-- The raid group whose session is on, when its players are to be inspected.
+local function ScanGroup()
+    if db.gearScan == false then return nil end
+    local g = NS.GroupRun()
+    local run = g and NS.CurrentRun and NS.CurrentRun()
+    return (run and run.group == g.id) and g or nil
+end
+
+-- Every few seconds: the inspects asked for first; then, in a raid group's
+-- session, one player of the party or raid who wasn't inspected today.
+function NS.GearScanTick()
+    if looks.job then return end
+    if #looks.queue > 0 then return NextLook() end
+    if LookBlocked() or not Grouped() or not ScanGroup() then return end
+    local now, me = Clock(), NS.Me()
+    local function Try(unit)
+        local name = NS.UnitFull(unit)
+        if not name or name == me or SeenToday(name) then return false end
+        if looks.tried[name] and now - looks.tried[name] < SCAN_RETRY then return false end
+        -- one who can't be reached now isn't counted as tried: they may walk up
+        if not (CanLook(unit) and Near(unit)) then return false end
+        StartLook(name, unit)
+        return true
+    end
+    local raid = InRaid()
+    for i = 1, raid and 40 or 4 do
+        if Try((raid and "raid" or "party") .. i) then return end
+    end
+end
+
+-- For the tests: what an inspect of name last read.
+function NS.GearScan(name) return ScanOf(name) end
 
 ---------------------------------------------------------
 --  SECTION: A roll
@@ -1099,7 +1280,7 @@ local function OnAddon(prefix, text, _, sender)
         if not (p and i and n and n >= 0 and n <= 2 and i <= n) then return end
         if n == 0 then return StoreGear(p, from, {}) end
         if not (i >= 1 and type(link) == "string" and link:find("|Hitem:", 1, true) and NS.ItemID(link)) then return end
-        local key = GearKey(p, from)
+        local key = p.id .. "\0" .. from
         gearIn[key] = gearIn[key] or {}
         gearIn[key][i] = link
         for k = 1, n do
@@ -1156,7 +1337,9 @@ end
 ---------------------------------------------------------
 --  SECTION: Trading it out
 ---------------------------------------------------------
-local trade = { items = {} } -- partner, and the item IDs in this side of the window
+-- partner; items, links: what is in this side of the window; open: the window
+-- is up; looked: the partner that was inspected for this trade
+local trade = { items = {}, links = {} }
 
 -- Opens a trade with the item's winner; the item is put in when the window opens.
 function NS.RollTrade(p)
@@ -1178,7 +1361,8 @@ function NS.RollTrade(p)
 end
 
 local function OnTradeShow()
-    trade.partner, trade.items = NS.UnitFull("NPC"), {}
+    trade.partner, trade.items, trade.links = NS.UnitFull("NPC"), {}, {}
+    trade.open, trade.looked = true, nil
     if not trade.partner then return end
     local use = (C_Container and C_Container.UseContainerItem) or UseContainerItem
     if type(use) ~= "function" then return end
@@ -1197,13 +1381,14 @@ end
 
 local function ReadTrade()
     if not GetTradePlayerItemLink then return end
-    local items = {}
+    local items, links = {}, {}
     for i = 1, 6 do
         local ok, link = pcall(GetTradePlayerItemLink, i)
-        local id = ok and NS.ItemID(Plain(link))
-        if id then items[#items + 1] = id end
+        link = ok and Plain(link) or nil
+        local id = NS.ItemID(link)
+        if id then items[#items + 1], links[#links + 1] = id, link end
     end
-    trade.items = items
+    trade.items, trade.links = items, links
 end
 
 local function OnTradeDone()
@@ -1483,8 +1668,9 @@ local function IconButton(parent, size, onClick)
     return b
 end
 
--- What a player has on, at the right end of their roll's line: its icon and
--- name, with the item's tooltip. Shift-click puts its link in chat.
+-- What a player has on, at the right end of their roll's line and next to a
+-- trade: its icon and name, with the item's tooltip. Shift-click puts its link
+-- in chat.
 local function GearButton(row)
     local b = CreateFrame("Button", nil, row)
     b:SetHeight(20)
@@ -1502,16 +1688,137 @@ local function GearButton(row)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         if not pcall(GameTooltip.SetHyperlink, GameTooltip, self.link) then GameTooltip:AddLine(self.link) end
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(("Worn by %s"):format(self.who or "?"), 0.6, 0.6, 0.6)
+        GameTooltip:AddLine(("Worn by %s"):format(self.who or "?") .. (self.seen and (", read " .. When(self.seen)) or ""), 0.6, 0.6, 0.6)
         GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     b:SetScript("OnClick", function(self)
-        if self.link and IsShiftKeyDown and IsShiftKeyDown() then NS.InsertLink({ link = self.link }) end
+        if self.link and IsShiftKeyDown and IsShiftKeyDown() then NS.InsertLink({ item = NS.ItemID(self.link), link = self.link }) end
     end)
     b:Hide()
     return b
 end
+
+-- link: nil hides it. seen: when it was read, for the tooltip.
+local function SetGear(b, link, who, seen)
+    b.link, b.who, b.seen = link, who, seen
+    b:SetShown(link ~= nil)
+    if not link then return end
+    b.icon:SetTexture(NS.ItemIcon(NS.ItemID(link)) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    -- one the game had no link for is "item:ID"
+    b.text:SetText(link:find("|H", 1, true) and link or NS.ItemLink({ item = NS.ItemID(link) }))
+end
+
+---------------------------------------------------------
+--  SECTION: What the other side of a trade has on
+---------------------------------------------------------
+-- A panel at the trade window's right, shown while a worn item is on this
+-- side of it: for each such item, what the other player wears where it would
+-- go. They are inspected once for the trade, when the first such item goes in.
+local tradeGear
+local TRADE_GEAR_W = 300
+
+local function BuildTradeGear()
+    local host = rawget(_G, "TradeFrame")
+    host = (type(host) == "table" and host.GetObjectType) and host or nil
+    local f = CreateFrame("Frame", nil, host or UIParent, "BackdropTemplate")
+    UI.Backdrop(f)
+    f:SetWidth(TRADE_GEAR_W)
+    if host then
+        f:SetPoint("TOPLEFT", host, "TOPRIGHT", 4, 0)
+    else
+        f:SetPoint("CENTER", UIParent, "CENTER", 420, 120)
+    end
+    f.title = UI.Text(f, "", "GameFontNormal")
+    f.title:SetPoint("TOPLEFT", 10, -10)
+    f.when = UI.Text(f, "", "GameFontDisableSmall")
+    f.when:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -3)
+    f.lines = {}
+    f:Hide()
+    tradeGear = f
+end
+
+local function TradeLine(f, i)
+    local line = f.lines[i]
+    if line then return line end
+    line = { item = UI.Text(f, "", "GameFontHighlightSmall"), note = UI.Text(f, "", "GameFontDisableSmall"),
+        gear = { GearButton(f), GearButton(f) } }
+    line.item:SetWidth(TRADE_GEAR_W - 20)
+    line.item:SetJustifyH("LEFT")
+    line.item:SetWordWrap(false)
+    f.lines[i] = line
+    return line
+end
+
+function NS.TradeGearRefresh()
+    local partner = trade.open and trade.partner or nil
+    local shown = {}
+    if partner and partner ~= NS.Me() then
+        for i, id in ipairs(trade.items) do
+            if SlotsOf(id) then shown[#shown + 1] = { item = id, link = trade.links[i] } end
+        end
+    end
+    if #shown == 0 then
+        if tradeGear then tradeGear:Hide() end
+        return
+    end
+    if trade.looked ~= partner then
+        trade.looked = partner
+        WantLook(partner, true)
+    end
+    if not tradeGear then BuildTradeGear() end
+    local f = tradeGear
+    local scan = ScanOf(partner)
+    f.title:SetText(Colored(partner) .. " has on")
+    f.when:SetText(LookState(partner) == "wait" and "Inspecting..."
+        or (scan and ("Read " .. When(scan.t)) or "Couldn't be inspected: not close enough."))
+    local y = -46
+    for i, x in ipairs(shown) do
+        local line = TradeLine(f, i)
+        line.item:ClearAllPoints()
+        line.item:SetPoint("TOPLEFT", 10, y)
+        line.item:SetText("For " .. NS.ItemLink(x))
+        line.item:Show()
+        y = y - 18
+        local got, seen = GearFor(x.item, partner)
+        local links = type(got) == "table" and got or nil
+        for k, b in ipairs(line.gear) do
+            local link = links and links[k]
+            SetGear(b, link, partner, seen)
+            if link then
+                b:ClearAllPoints()
+                b:SetPoint("TOPLEFT", 18, y)
+                b:SetWidth(TRADE_GEAR_W - 28)
+                y = y - 22
+            end
+        end
+        local word = ""
+        if links and #links == 0 then
+            word = "nothing on"
+        elseif got == "wait" then
+            word = "..."
+        elseif not links then
+            word = "not seen"
+        end
+        line.note:ClearAllPoints()
+        line.note:SetPoint("TOPLEFT", 18, y - 2)
+        line.note:SetText(word)
+        line.note:SetShown(word ~= "")
+        if word ~= "" then y = y - 18 end
+        y = y - 6
+    end
+    for i = #shown + 1, #f.lines do
+        local line = f.lines[i]
+        line.item:Hide()
+        line.note:Hide()
+        for _, b in ipairs(line.gear) do b:Hide() end
+    end
+    f:SetHeight(-y + 4)
+    f:Show()
+end
+
+-- For the tests: the panel, once it has been shown.
+function NS.TradeGear() return tradeGear end
 
 local function RowParts(row)
     if row.parts then return row.parts end
@@ -1612,7 +1919,7 @@ local function RenderRoll(row, parts, x)
     parts.time:SetText("")
     parts.state:SetPoint("RIGHT", row, "RIGHT", -GEAR_W - 8, 0)
     local r = x.r
-    local links, word
+    local links, word, seen
     if r then
         local c = x.color or NO_TYPE
         local g = NS.ActiveGroup()
@@ -1621,7 +1928,8 @@ local function RenderRoll(row, parts, x)
         parts.state:SetText(("%s%s|r   |cffffffff%d|r%s"):format(Hex(c), r.pick, r.n, x.of.winner == r.name and "   |cff40ff40winner|r" or ""))
         parts.glow:SetColorTexture(c.r, c.g, c.b, 0.13)
         parts.glow:SetShown(x.best and true or false)
-        local got = GearOf(x.of, r.name)
+        local got
+        got, seen = GearOf(x.of, r.name)
         if type(got) == "table" then
             links = got
             if #links == 0 then links, word = nil, "|cff888888nothing on|r" end
@@ -1638,14 +1946,11 @@ local function RenderRoll(row, parts, x)
     if parts.gear then
         for i, b in ipairs(parts.gear) do
             local link = links and links[i]
-            b:SetShown(link ~= nil)
-            b.link, b.who = link, r and r.name
+            SetGear(b, link, r and r.name, seen)
             if link then
                 b:ClearAllPoints()
                 b:SetPoint("LEFT", row, "RIGHT", -GEAR_W + (i - 1) * (GEAR_W / 2), 0)
                 b:SetWidth((#links > 1 and GEAR_W / 2 or GEAR_W) - 6)
-                b.icon:SetTexture(NS.ItemIcon(NS.ItemID(link)) or "Interface\\Icons\\INV_Misc_QuestionMark")
-                b.text:SetText(link)
             end
         end
         parts.gearNote:SetText(word or "")
@@ -1839,6 +2144,9 @@ local function Build(parent)
     local auto = UI.Check(page, "Open the pinned list when loot arrives", function() return db.masterPinAuto end,
         function(v) db.masterPinAuto = v end)
     auto:SetPoint("TOPLEFT", 790, -28)
+    local scan = UI.Check(page, "Inspect the group once a day", function() return db.gearScan ~= false end,
+        function(v) db.gearScan = v end)
+    scan:SetPoint("TOPLEFT", 1080, -28)
 
     list = MakeList(page, LIST_W, ROW_H, ROWS, 280, BTN)
     list:SetPoint("TOPLEFT", 0, -58)
@@ -2203,9 +2511,19 @@ local handlers = {
     CHAT_MSG_ADDON = function(...) OnAddon(...) end,
     INSPECT_READY = function(guid) OnInspectReady(guid) end,
     LOOT_OPENED = function() TakeAll() end,
-    TRADE_SHOW = function() OnTradeShow() end,
-    TRADE_PLAYER_ITEM_CHANGED = function() ReadTrade() end,
+    TRADE_SHOW = function()
+        OnTradeShow()
+        NS.TradeGearRefresh()
+    end,
+    TRADE_PLAYER_ITEM_CHANGED = function()
+        ReadTrade()
+        NS.TradeGearRefresh()
+    end,
     TRADE_ACCEPT_UPDATE = function() ReadTrade() end,
+    TRADE_CLOSED = function()
+        trade.open = nil
+        NS.TradeGearRefresh()
+    end,
     UI_INFO_MESSAGE = function(_, msg)
         local done = rawget(_G, "ERR_TRADE_COMPLETE")
         if done and Plain(msg) == done then OnTradeDone() end
@@ -2219,6 +2537,7 @@ local handlers = {
         CheckMaster()
     end,
     PLAYER_REGEN_ENABLED = function()
+        NextLook()
         if setupWaiting then
             setupWaiting = nil
             if NS.IAmLootMaster() then NS.ShowMasterSetup() end
@@ -2233,6 +2552,15 @@ ev:SetScript("OnEvent", function(_, event, ...)
     local ok, err = pcall(fn, ...)
     if not ok then NS.rollError = event .. ": " .. tostring(err) end
 end)
+-- the inspects, a few seconds apart
+ev:SetScript("OnUpdate", function(self, elapsed)
+    self.tick = (self.tick or 0) + (elapsed or 0)
+    if self.tick < SCAN_EVERY then return end
+    self.tick = 0
+    if not db then return end
+    local ok, err = pcall(NS.GearScanTick)
+    if not ok then NS.rollError = "inspect: " .. tostring(err) end
+end)
 
 NS.onLoad[#NS.onLoad + 1] = function()
     db = NS.db
@@ -2244,6 +2572,11 @@ NS.onLoad[#NS.onLoad + 1] = function()
             if old then r.pick, r.hi = old[1], old[2] end
             r.hi, r.pick = r.hi or 0, r.pick or "roll"
         end
+    end
+    -- what a player wore a month ago says nothing
+    local now = NS.Now()
+    for name, scan in pairs(Scans()) do
+        if type(scan) ~= "table" or type(scan.t) ~= "number" or now - scan.t > SCAN_KEEP then db.gear[name] = nil end
     end
     for event in pairs(handlers) do pcall(ev.RegisterEvent, ev, event) end
     -- how things stand at login is not a change

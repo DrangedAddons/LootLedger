@@ -14,6 +14,7 @@
 --   entry   { t, item, link, q, n, to, cls, how, roll, src = "boss" | "trash", boss = index,
 --             mob, tag = "de" | "bank", guess, wait, note, gl = Gargul checksum, from }
 -- LootLedgerDB.pickup is the built-in group for pick-up runs (id 0): { id, name, de, bank }.
+-- LootLedgerDB.gear is what players were last seen wearing: { [name] = { t, [slot] = link } } (Rolls.lua).
 -- A group: { id, name, de, bank, members = { [name] = class }, kind = "dungeon" (a raid
 -- when left out), size = raid size, slots = { [slot] = name } }.
 -- LootLedgerCharDB.run is the raid group whose run this character has on (nil =
@@ -53,6 +54,7 @@ local DEFAULTS = {
     rollTakeAll = true, -- as master looter, every item of a corpse goes to this character first
     masterPinAuto = true, -- the pinned list of loot to hand out opens when an item lands on it
     masterAsk = true, -- the setup window opens when this character becomes the master looter
+    gearScan = true,  -- in a raid group's session, each player of the group is inspected once a day (Rolls.lua)
     view = "grid",      -- history window: "grid" (players by bosses) or "list" (drops by boss)
 }
 

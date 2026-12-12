@@ -4255,6 +4255,171 @@ do
     Addon("Bob-Stonefist", "E", "77.6")
     FlushTimers()
 
+    -- what the group has on: one inspect a day of each player, in a raid group's session
+    ;(function()
+        local hood, sabatons, slippers = L(3, 4001, "Grey Hood"), L(3, 4002, "Iron Sabatons"), L(2, 4003, "Worn Slippers")
+        local scanned = NS.GearScan("Bob Stonefist")
+        Check(scanned and scanned[16] == axe and scanned[17] == plank and type(scanned.t) == "number" and NS.GearScan("Tessa Quill") == nil,
+            "scan: the inspect for a roll kept everything that player wears")
+        local cur = NS.CurrentRun()
+        local gid = NS.Groups()[1].id
+        local wasGroup, wasOn, wasCombat, wasNotify = cur.group, LootLedgerCharDB.run, InCombatLockdown, NotifyInspect
+        local wasSent, wasSaid = SENT, SAID
+        SENT, SAID = {}, {}
+        local function Tick()
+            NS.GearScanTick()
+            FlushTimers()
+        end
+        local function Age(name) NS.GearScan(name).t = NOW - 86400 end
+        INSPECTED = {}
+        LootLedgerDB.gear = {}
+        WORN.raid2[8], WORN.raid3 = sabatons, { [1] = hood, [8] = slippers, [16] = staff }
+        LootLedgerCharDB.run, cur.group = nil, 0
+        Tick()
+        Check(#INSPECTED == 0, "scan: nobody is inspected in a pick-up run")
+        LootLedgerCharDB.run = gid
+        Tick()
+        Check(#INSPECTED == 0, "scan: nor when the session isn't the raid group's")
+        cur.group = gid
+        LootLedgerDB.gearScan = false
+        Tick()
+        Check(#INSPECTED == 0, "scan: nor with the setting off")
+        LootLedgerDB.gearScan = true
+        InCombatLockdown = function() return true end
+        Tick()
+        Check(#INSPECTED == 0, "scan: nor in combat")
+        InCombatLockdown = wasCombat
+        Tick()
+        scanned = NS.GearScan("Bob Stonefist")
+        Check(#INSPECTED == 1 and INSPECTED[1] == "raid2" and scanned and scanned[8] == sabatons and scanned[16] == axe and scanned.t == NOW
+            and NS.GearScan("Alice Dawn") == nil, "scan: in a raid group's session one player is inspected at a time, and all they wear is kept")
+        Tick()
+        Check(#INSPECTED == 2 and INSPECTED[2] == "raid3" and NS.GearScan("Alice Dawn")[1] == hood, "scan: then the next one")
+        Tick()
+        Tick()
+        Check(#INSPECTED == 2 and NS.GearScan("Tessa Quill") == nil and NS.GearScan(me) == nil,
+            "scan: a player seen today isn't inspected again; one who can't be, and I myself, are left alone")
+        Age("Bob Stonefist")
+        Tick()
+        Check(#INSPECTED == 3 and INSPECTED[3] == "raid2" and NS.GearScan("Bob Stonefist").t == NOW, "scan: the day after, once more")
+        -- out of range, and no answer
+        Age("Alice Dawn")
+        CheckInteractDistance = function(unit) return unit ~= "raid3" end
+        Tick()
+        Check(#INSPECTED == 3, "scan: a player out of inspect range waits")
+        CheckInteractDistance = nil
+        NotifyInspect = function(unit) INSPECTED[#INSPECTED + 1] = unit end
+        Tick()
+        Check(#INSPECTED == 4 and INSPECTED[4] == "raid3" and NS.GearScan("Alice Dawn")[1] == hood and NS.GearScan("Alice Dawn").t ~= NOW,
+            "scan: an inspect that gets no answer leaves the older read")
+        Tick()
+        Check(#INSPECTED == 4, "scan: and isn't tried again straight away")
+        NotifyInspect = wasNotify
+        Wait(61)
+        Tick()
+        Check(#INSPECTED == 5 and INSPECTED[5] == "raid3" and NS.GearScan("Alice Dawn").t == NOW, "scan: a minute later it is")
+        -- a link the game doesn't have yet
+        local reads = 0
+        Age("Bob Stonefist")
+        GetInventoryItemID = function(unit, slot)
+            if unit == "raid2" and slot == 5 then
+                reads = reads + 1
+                if reads == 2 then WORN.raid2[5] = hood end
+                return 4001
+            end
+        end
+        Tick()
+        Check(NS.GearScan("Bob Stonefist")[5] == hood and reads == 2, "scan: an item whose link isn't there yet is read again (" .. reads .. ")")
+        Age("Bob Stonefist")
+        WORN.raid2[5] = nil
+        Tick()
+        Check(NS.GearScan("Bob Stonefist")[5] == "item:4001" and NS.GearScan("Bob Stonefist")[8] == sabatons, "scan: one that never comes is kept by its id")
+        GetInventoryItemID = nil
+        -- this player's own inspect window
+        Age("Bob Stonefist")
+        InspectFrame = { IsShown = function() return true end }
+        local n = #INSPECTED
+        Tick()
+        Check(#INSPECTED == n, "scan: not while the game's inspect window is open")
+        InspectFrame = nil
+        Tick()
+        Check(#INSPECTED == n + 1 and NS.GearScan("Bob Stonefist")[5] == nil, "scan: and again once it is shut")
+
+        -- a roll: a player seen today isn't inspected for it, one seen before today is
+        MASTER = 0
+        Chat("You receive loot: " .. boots .. ".")
+        local p5 = NS.Pending()[1]
+        Age("Alice Dawn")
+        n = #INSPECTED
+        Check(p5 and p5.item == 16800 and NS.StartRoll(p5), "scan: a roll for boots")
+        Sys("Bob rolls 50 (1-100)")
+        Sys("Tessa rolls 40 (1-100)")
+        Sys("Alice rolls 30 (1-100)")
+        local rb, rt, ra = pinList.rows[2].parts, pinList.rows[3].parts, pinList.rows[4].parts
+        Check(#pinList.data == 4 and rb.gear[1]:IsShown() and rb.gear[1].link == sabatons and rb.gear[1].seen == NS.GearScan("Bob Stonefist").t
+            and not rb.gear[2]:IsShown() and rb.gearNote:GetText() == "", "roll: a player inspected today has their gear next to the roll at once")
+        Check(rt.gearNote:GetText():find("...", 1, true) and ra.gear[1].link == slippers and #INSPECTED == n,
+            "roll: one never seen is waited for; one seen before today shows that read meanwhile")
+        TIP = {}
+        rb.gear[1]:GetScript("OnEnter")(rb.gear[1])
+        Check(table.concat(TIP, " | "):find("Worn by Bob Stonefist, read " .. date("%H:%M", rb.gear[1].seen), 1, true), "roll: the tooltip says when it was read")
+        TIP = nil
+        FlushTimers()
+        Check(#INSPECTED == n + 1 and INSPECTED[n + 1] == "raid3" and NS.GearScan("Alice Dawn").t == NOW
+            and pinList.rows[3].parts.gearNote:GetText():find("not seen", 1, true), "roll: only the player not seen today is inspected for it")
+        NS.EndRoll()
+        FlushTimers()
+
+        -- a trade: the other player is inspected again, and what they have on is next to the trade window
+        NS.RollAward(p5, "Bob Stonefist", { pick = "Main spec", roll = 50 })
+        FlushTimers()
+        n = #INSPECTED
+        WORN.raid2[8] = slippers
+        UNITS.NPC = UNITS.raid2
+        TRADE_SLOTS[1] = nil
+        FireEvent("TRADE_SHOW")
+        Check(#INSPECTED == n and (NS.TradeGear() == nil or not NS.TradeGear():IsShown()), "trade: nothing worn in the window, no inspect and no panel")
+        TRADE_SLOTS[1] = boots
+        FireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+        FlushTimers()
+        local tg = NS.TradeGear()
+        Check(tg and tg:IsShown() and #INSPECTED == n + 1 and INSPECTED[n + 1] == "raid2" and tg.title:GetText():find("Bob Stonefist", 1, true)
+            and tg.title:GetText():find("has on", 1, true) and tg.when:GetText() == "Read " .. date("%H:%M", NOW)
+            and tg.lines[1].item:GetText() == "For " .. boots and tg.lines[1].gear[1]:IsShown() and tg.lines[1].gear[1].link == slippers
+            and not tg.lines[1].gear[2]:IsShown() and not tg.lines[1].note:IsShown(),
+            "trade: a worn item in the window inspects the other player and shows what they have on there")
+        FireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 0)
+        FlushTimers()
+        Check(#INSPECTED == n + 1, "trade: once for a trade")
+        FireEvent("TRADE_CLOSED")
+        Check(not tg:IsShown(), "trade: the panel goes with the trade window")
+        -- one who can't be inspected
+        UNITS.NPC = UNITS.raid4
+        FireEvent("TRADE_SHOW")
+        FireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+        FlushTimers()
+        Check(tg:IsShown() and tg.title:GetText():find("Tessa Quill", 1, true) and tg.lines[1].note:IsShown() and tg.lines[1].note:GetText() == "not seen"
+            and not tg.lines[1].gear[1]:IsShown() and tg.when:GetText():find("Couldn't be inspected", 1, true), "trade: one who can't be inspected says so")
+        FireEvent("TRADE_CLOSED")
+        -- handed over
+        UNITS.NPC = UNITS.raid2
+        FireEvent("TRADE_SHOW")
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+        FireEvent("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+        FireEvent("TRADE_CLOSED")
+        FlushTimers()
+        Check(#NS.Pending() == 0 and not tg:IsShown() and NS.rollError == nil, "trade: and the item is off the list (" .. tostring(NS.rollError) .. ")")
+
+        MASTER = 1
+        TRADE_SLOTS[1] = nil
+        WORN.raid2[8], WORN.raid3 = nil, nil
+        LootLedgerCharDB.run, cur.group = wasOn, wasGroup
+        SENT, SAID = wasSent, wasSaid
+        NS.ShowMasterPin(false)
+        FlushTimers()
+    end)()
+
     Enter(nil)
     NS.DeleteRun(run)
     UNITS.NPC = nil

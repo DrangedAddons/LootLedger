@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.63.0
+
+/reload is enough.
+
+- **Players are inspected once a day, not on every roll.** While a raid group's session is on, LootLedger inspects each player in the party or raid once a day: one every few seconds, when they are close enough, out of combat, and not while you have the game's inspect window open. Everything they wear is kept, so a roll's line in the pinned list shows what that player has on without inspecting them again. Its tooltip says when it was read.
+- A roller who wasn't seen today is still inspected for the roll, once. A roller with LootLedger still sends theirs with the roll.
+- **Trade:** when a worn item goes in your side of the trade window, the other player is inspected again and a panel at the trade window's right shows what they have on in that slot, for each such item.
+- Nobody is inspected in a pick-up run or outside a session, apart from that roll and that trade. "Inspect the group once a day" on the Loot master tab switches the daily ones off.
+- An item the game has no link for yet when the inspect answers is read again a few times, where it used to count as nothing on.
+- What a player wore is dropped after 30 days.
+
 ## 0.62.1
 
 First release.
