@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.65.0
+
+The game has to be restarted: there is a new file.
+
+- **Loot history** button on the pinned list. It opens a small window under it with tonight's loot for the group being recorded for, newest first: the item, who got it, how it was won and when. It grows with the list, up to fourteen lines.
+- It reads the session's log, so it is the same with master loot and with group loot or need before greed. A drop still with the loot master says "to hand out", and one that has a winner but hasn't been traded says so.
+- Hover a line for the drop's tooltip with its rolls, right-click for the same menu as on the Loot tab, shift-click to link the item. **Full history** opens the Loot tab.
+- `/ll loot` opens it without the pinned list. Click the button again, X or Esc closes it, and it closes with the pinned list.
+
 ## 0.64.0
 
 /reload is enough.

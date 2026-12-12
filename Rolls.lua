@@ -2322,7 +2322,7 @@ end
 -- the main window open: it stays where it is put, through /reload too, and
 -- Esc doesn't close it (it has no name for the game to close it by). As tall
 -- as its lines, up to fourteen; more scroll. With nothing to hand out it is
--- its title bar alone: the two buttons, a line that says so and the X
+-- its title bar alone: the three buttons, a line that says so and the X
 -- (pin.compact). An item's rolls open under it
 -- when a roll is started: a line for each player who rolled, with what they
 -- rolled for, the number and what they have on, best first. Players who passed or didn't roll
@@ -2384,6 +2384,18 @@ local function BuildPin()
     end)
     death:SetScript("OnLeave", function() GameTooltip:Hide() end)
     pin.death = death
+    -- tonight's loot in a small window under this one (Recent.lua)
+    local history = UI.Button(pin, "Loot history", 90, 20, function()
+        if NS.ToggleRecentLoot then NS.ToggleRecentLoot(pin) end
+    end)
+    history:SetPoint("LEFT", death, "RIGHT", 6, 0)
+    history:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Click to show tonight's loot.")
+        GameTooltip:Show()
+    end)
+    history:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    pin.history = history
     -- Who the Disenchant button sends an item to: the disenchanter of the
     -- group being recorded for. Changed here as on the Loot history tab.
     local de = UI.Dropdown(pin, 170, function() return NS.RoleItems(NS.ActiveGroup(), "de") end,
@@ -2405,7 +2417,7 @@ local function BuildPin()
     pinList:SetPoint("TOPLEFT", 0, 0)
     -- instead of the list while there is nothing on it: in the title bar, after the buttons
     pin.empty = UI.Text(pin, "Nothing to hand out.", "GameFontDisable")
-    pin.empty:SetPoint("LEFT", death, "RIGHT", 10, 0)
+    pin.empty:SetPoint("LEFT", history, "RIGHT", 10, 0)
     pin.empty:Hide()
     pin:SetScript("OnUpdate", function(self, elapsed)
         self.tick = (self.tick or 0) + (elapsed or 0)
@@ -2416,6 +2428,10 @@ local function BuildPin()
     pin:SetScript("OnShow", function(self)
         NS.ApplyTheme(self)
         NS.RefreshMasterPin()
+    end)
+    -- what popped out of it goes with it
+    pin:SetScript("OnHide", function()
+        if NS.HideRecentLoot then NS.HideRecentLoot() end
     end)
 end
 
@@ -2433,7 +2449,7 @@ function NS.RefreshMasterPin()
     pin.compact = none
     if none then
         local text = math.max(120, math.ceil(pin.empty:GetStringWidth() or 0))
-        pin:SetSize(14 + 80 + 6 + 90 + 10 + text + 10 + 38, PIN_BAR_H)
+        pin:SetSize(14 + 80 + 6 + 90 + 6 + 90 + 10 + text + 10 + 38, PIN_BAR_H)
     else
         pin:SetSize(PIN_W + 36, PinHeight(n))
     end

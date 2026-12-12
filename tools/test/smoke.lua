@@ -150,7 +150,7 @@ LootLedgerDB = { runs = {
 } }
 local NS = LoadAddon(ADDON_DIR, "LootLedger", { "Theme.lua", "Widgets.lua", "Window.lua", "Core.lua",
     "Plan.lua", "Lookup.lua", "Portrait.lua", "Encounters.lua", "Order.lua", "ArtData.lua", "Buffs.lua", "Capture.lua", "Gargul.lua", "Export.lua", "Grid.lua", "Members.lua", "Calendar.lua",
-    "Summary.lua", "Rolls.lua", "Gear.lua", "DeathRoll.lua", "History.lua", "Config.lua" })
+    "Summary.lua", "Rolls.lua", "Gear.lua", "DeathRoll.lua", "History.lua", "Recent.lua", "Config.lua" })
 -- The checks up to "the instance's own boss order" lay sessions out the way an
 -- instance the game's table doesn't have is: bosses in kill order, nothing listed
 -- as not killed. The table is put back there.
@@ -4583,6 +4583,95 @@ do
         WORN.raid3 = nil
         PRINTED = {}
         NS.ShowHistory("master")
+        FlushTimers()
+    end)()
+
+    -- tonight's loot, popped out of the pinned list
+    ;(function()
+        local function Tonight()
+            local n = 0
+            for _, r in ipairs(NS.Runs(NS.ActiveGroup().id)) do
+                for _, e in ipairs(r.loot) do
+                    if NS.Night(e.t) == NS.Night() and NS.Shown(e) then n = n + 1 end
+                end
+            end
+            return n
+        end
+        local wasSent, wasSaid = SENT, SAID
+        SENT, SAID = {}, {}
+        NS.ShowMasterPin(true)
+        FlushTimers()
+        Check(pin.history and pin.history:IsShown() and pin.history:GetText() == "Loot history" and pin.compact and pin:GetWidth() < 500,
+            "recent: the pinned list has a Loot history button, in its short form too (" .. tostring(pin:GetWidth()) .. ")")
+        TIP = {}
+        pin.history:GetScript("OnEnter")(pin.history)
+        Check(TIP[1] == "Click to show tonight's loot.", "recent: its tooltip")
+        TIP = nil
+        pin.history:Click("LeftButton")
+        FlushTimers()
+        local rw, rl = NS.RecentLoot()
+        local n = Tonight()
+        Check(rw and rw:IsShown() and n >= 2 and #rl.data == n and rl.visible == math.min(14, n) and rw:GetHeight() == 44 + 16 + math.min(14, n) * 20 + 4
+            and rw.nsTitle:GetText() == "Loot tonight (" .. n .. ")" and not rw.empty:IsShown(),
+            "recent: it opens with tonight's drops of this group, as tall as its lines (" .. n .. ")")
+        local newest = true
+        for i = 2, #rl.data do
+            if rl.data[i].e.t > rl.data[i - 1].e.t then newest = false end
+        end
+        local top = rl.data[1].e
+        Check(newest and top.item == 16800 and top.to == "Bob Stonefist" and rl.rows[1].who:GetText():find("Bob Stonefist", 1, true)
+            and rl.rows[1].how:GetText():find("Main spec roll 50", 1, true) and rl.rows[1].text:GetText():find("Arcanist Boots", 1, true)
+            and rl.rows[1].when:GetText() == date("%H:%M", top.t), "recent: newest first, with who got it, how and when")
+        -- a drop by group loot is on it like any other
+        Chat("Alice receives loot: " .. L(4, 16805, "Felheart Gloves") .. ".")
+        Check(#rl.data == n + 1 and rl.data[1].e.item == 16805 and rl.rows[1].who:GetText():find("Alice Dawn", 1, true)
+            and rw.nsTitle:GetText() == "Loot tonight (" .. (n + 1) .. ")", "recent: a drop someone looted themself is added as it happens")
+        -- one the loot master still holds, then one with a winner that isn't traded
+        MASTER = 0
+        Chat("You receive loot: " .. shaker .. ".")
+        local p6 = NS.Pending()[1]
+        Check(p6 and rl.data[1].p == p6 and rl.rows[1].who:GetText():find("to hand out", 1, true) and rl.rows[1].how:GetText() == "",
+            "recent: a drop still with the loot master says so")
+        NS.RollAward(p6, "Tessa Quill")
+        FlushTimers()
+        Check(rl.rows[1].who:GetText():find("Tessa Quill", 1, true) and rl.rows[1].how:GetText():find("(not traded yet)", 1, true),
+            "recent: one with a winner that hasn't been traded says that")
+        TIP = {}
+        rl.rows[1]:GetScript("OnEnter")(rl.rows[1])
+        Check(NS.EntryTipState():IsShown() and NS.EntryTipState().lines[1][1]:find("Tessa Quill", 1, true), "recent: a line's tooltip is the drop's")
+        TIP = nil
+        NS.EntryTipState():Hide()
+        rl.rows[1]:Click("RightButton")
+        local menu = FindMenu()
+        Check(menu and menu:IsShown() and #menu.data > 0, "recent: right-click has the drop's menu")
+        NS.UI.CloseMenu()
+        -- closing
+        pin.history:Click("LeftButton")
+        Check(not rw:IsShown(), "recent: the button closes it again")
+        pin.history:Click("LeftButton")
+        NS.ShowMasterPin(false)
+        Check(not rw:IsShown(), "recent: it closes with the pinned list")
+        SlashCmdList.LOOTLEDGER("loot")
+        FlushTimers()
+        Check(rw:IsShown() and #rl.data == n + 2, "recent: /ll loot opens it without the pinned list")
+        rw:Hide()
+        -- another night
+        local wasNow = NOW
+        Wait(86400)
+        SlashCmdList.LOOTLEDGER("loot")
+        FlushTimers()
+        Check(rw:IsShown() and #rl.data == 0 and rw.empty:IsShown() and rw.nsTitle:GetText() == "Loot tonight" and rl.visible == 1,
+            "recent: the night after, it starts empty")
+        rw:Hide()
+        Wait(wasNow - NOW)
+        Check(NS.rollError == nil, "recent: no errors (" .. tostring(NS.rollError) .. ")")
+
+        for i = #NS.Pending(), 1, -1 do
+            if NS.Pending()[i] == p6 then table.remove(NS.Pending(), i) end
+        end
+        MASTER = 1
+        SENT, SAID = wasSent, wasSaid
+        PRINTED = {}
         FlushTimers()
     end)()
 

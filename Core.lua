@@ -1334,6 +1334,8 @@ SlashCmdList.LOOTLEDGER = function(msg)
         NS.ShowExport()
     elseif cmd == "pin" or cmd == "master" then
         NS.ShowMasterPin()
+    elseif cmd == "loot" or cmd == "tonight" then
+        if NS.ToggleRecentLoot then NS.ToggleRecentLoot() end
     elseif cmd == "deathroll" or cmd == "dr" then
         if NS.ShowDeathRoll then NS.ShowDeathRoll() end
     elseif cmd == "calendar" or cmd == "cal" then
@@ -1368,7 +1370,7 @@ SlashCmdList.LOOTLEDGER = function(msg)
         NS.Print("|cffffd100/ll|r history window   |cffffd100/ll config|r settings   "
             .. "|cffffd100/ll start [group]|r that raid group's run   |cffffd100/ll stop|r back to pick-up runs   "
             .. "|cffffd100/ll invite [group]|r invite its members   |cffffd100/ll members [group]|r   "
-            .. "|cffffd100/ll calendar|r planned raids   "
+            .. "|cffffd100/ll calendar|r planned raids   |cffffd100/ll loot|r tonight's loot   "
             .. "|cffffd100/ll de [name]|r disenchanter   |cffffd100/ll bank [name]|r trash holder   "
             .. "|cffffd100/ll export|r copy as a table   |cffffd100/ll status|r   |cffffd100/ll test|r sample run")
     end
