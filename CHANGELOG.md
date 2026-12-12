@@ -2,7 +2,12 @@
 
 ## 0.62.1
 
-/reload changes the minimap button. The game's own addon list may need a restart of the game.
+First release.
+
+- **Loot log:** who got which drop in dungeons and raids, by boss and trash, as a players-by-bosses grid or a list.
+- **Raid groups:** a group editor with invite-all, a summary per group and phase, and a raid calendar.
+- **Loot master:** rolls for main spec and off spec, a pinned list of what is left to hand out, and a death roll. Works next to Gargul.
+- **Spreadsheets:** one file per raid night, made by `Make spreadsheets.bat` in the addon's `tools` folder.
 
 - **Its own icon:** a leather-bound book, on the minimap button, in the addon list and in the DrangedAddons app. The note it had is GearList's icon.
 
