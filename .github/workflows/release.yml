@@ -31,7 +31,7 @@ jobs:
       - name: Build zip
         run: |
           mkdir -p build/LootLedger
-          rsync -a --exclude='.git*' --exclude='.github' --exclude='build' --exclude='screenshots' --exclude='tools/test' --exclude='tools/build_*.py' --exclude='__pycache__' ./ build/LootLedger/
+          rsync -a --exclude='.git*' --exclude='.github' --exclude='build' --exclude='screenshots' --exclude='tools/test' --exclude='tools/build_*.py' --exclude='tools/make_icon.py' --exclude='__pycache__' ./ build/LootLedger/
           cd build && zip -qr "../LootLedger-${GITHUB_REF_NAME}.zip" LootLedger
 
       # Every CHANGELOG section since the previous release, so versions that were never tagged on
