@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.68.0
+
+/reload is enough.
+
+- **Loot history popout, grid view:** a View dropdown switches it between the list of drops and the players by bosses grid from the Loot tab. As a grid, the window is as wide as the pinned list, with one line per session over the grid; click a line to show that session. A dungeon group gets a short grid, a raid a taller one that scrolls.
+- **Show all tick box:** unticked, which is how it starts, the popout has today's loot only. Ticked, it has every session of the group. This replaces the seven days of 0.67.0.
+- **Days, months and years:** with Show all ticked the sessions are under date lines, as in the main window's sessions list. A night with two or more sessions has a day line, everything before this month a month line, everything before this year a year line. Click a line to open or close it, shift-click for all of them. Today's starts open, the rest closed.
+- A session that ran over several nights is listed under each night with that night's drops.
+
 ## 0.67.0
 
 /reload is enough.

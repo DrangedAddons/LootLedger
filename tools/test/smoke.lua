@@ -4590,7 +4590,7 @@ do
     ;(function()
         local wasSent, wasSaid = SENT, SAID
         SENT, SAID = {}, {}
-        LootLedgerDB.recentFold = nil
+        LootLedgerDB.recentFold, LootLedgerDB.recentAll, LootLedgerDB.recentView = nil, nil, nil
         NS.ShowMasterPin(true)
         FlushTimers()
         Check(pin.history and pin.history:IsShown() and pin.history:GetText() == "Loot history" and pin.compact and pin:GetWidth() < 500,
@@ -4602,6 +4602,7 @@ do
         pin.history:Click("LeftButton")
         FlushTimers()
         local rw, rl = NS.RecentLoot()
+        local today = NS.Night()
         local function Heads()
             local t = {}
             for _, r in ipairs(rl.data) do
@@ -4616,32 +4617,51 @@ do
             end
             return n
         end
-        -- the row of a header, scrolled to
-        local function RowFor(s)
+        -- the line of a header (by its section) or of a date (by its key), scrolled to
+        local function RowFor(what)
             for at, r in ipairs(rl.data) do
-                if r.head == s then
+                if r.head == what or (r.date and r.date.key == what) then
                     rl:ScrollTo(at - 1)
-                    return rl.rows[at - rl.offset]
+                    return rl.rows[at - rl.offset], r
                 end
             end
         end
-        local function Tall() return 44 + 16 + math.min(14, #rl.data) * 20 + 4 end
+        local function HeadOf(inst)
+            for _, s in ipairs(Heads()) do
+                if s.inst == inst then return s end
+            end
+        end
+        local function Tall() return 44 + 16 + 28 + math.min(14, #rl.data) * 20 + 4 end
+        local function Pick(dd, v)
+            dd:Click("LeftButton")
+            local m = FindMenu()
+            m.onPick(v)
+            NS.UI.CloseMenu()
+            FlushTimers()
+        end
+        local function All(on)
+            rw.all:SetChecked(on)
+            rw.all:Click("LeftButton")
+            FlushTimers()
+        end
         local heads = Heads()
-        local byAge, open = true, 0
+        local tonight, open, dates = true, 0, 0
         for _, s in ipairs(heads) do
-            if s.folded ~= (NS.Night(s.last) ~= NS.Night()) then byAge = false end
-            if not s.folded then open = open + #s.rows end
+            if not s.tonight or s.folded or s.night ~= today then tonight = false end
+            open = open + #s.rows
+        end
+        for _, r in ipairs(rl.data) do
+            if r.date then dates = dates + 1 end
         end
         local top = heads[1]
         Check(rw and rw:IsShown() and rw.nsTitle:GetText() == "Loot history" and top and rl.data[1].head == top and top.run == run and top.inst == run.inst
-            and not top.folded and byAge and Drops() == open and open >= 1 and rl.visible == math.min(14, #rl.data) and rw:GetHeight() == Tall()
-            and not rw.empty:IsShown(), "recent: it opens with the group's drops under their instance, tonight's open (" .. #heads .. " instances, " .. open .. " drops)")
+            and tonight and dates == 0 and Drops() == open and open >= 1 and rl.visible == math.min(14, #rl.data) and rw:GetHeight() == Tall()
+            and rw:GetWidth() == 600 and not rw.empty:IsShown() and rw.grid == nil and not rw.all:GetChecked()
+            and rw.view.text:GetText() == "Drops, newest first (list)", "recent: it opens as a list of today's drops under their instance (" .. #heads .. " instances, " .. open .. " drops)")
         local k = #top.rows
         Check(rl.rows[1].text:GetText() == run.inst and rl.rows[1].how:GetText():find(k .. (k == 1 and " drop" or " drops"), 1, true)
             and rl.rows[1].when:GetText() == date("%H:%M", top.last) and rl.rows[1].who:GetText() == "" and rl.rows[1].band:IsShown()
-            and rl.rows[1].topline:IsShown() and not rl.rows[2].band:IsShown(), "recent: an instance's header has its name, its drops and when the last was ("
-                .. table.concat({ tostring(rl.rows[1].text:GetText()), tostring(run.inst), tostring(rl.rows[1].how:GetText()), tostring(k), tostring(rl.rows[1].when:GetText()),
-                    tostring(rl.rows[1].who:GetText()), tostring(rl.rows[1].band:IsShown()), tostring(rl.rows[1].topline:IsShown()), tostring(rl.rows[2].band:IsShown()) }, " / ") .. ")")
+            and rl.rows[1].topline:IsShown() and not rl.rows[2].band:IsShown(), "recent: an instance's header has its name, its drops and when the last was")
         local newest = true
         for at = 2, #rl.data do
             local a, b = rl.data[at - 1], rl.data[at]
@@ -4696,7 +4716,7 @@ do
         rl.rows[1]:Click("LeftButton")
         Check(not rl.data[1].head.folded and #rl.data == before and rl.data[2].e ~= nil, "recent: a second click opens it")
 
-        -- more instances: another session tonight, one of this session's, one from two days ago, one too old
+        -- more sessions: another one tonight, a second instance of this one, one from two days ago, one from last year
         local function Copy(e, t, inst)
             local c = {}
             for key, v in pairs(e) do c[key] = v end
@@ -4704,46 +4724,160 @@ do
             if inst then c.src, c.boss, c.inst = "trash", nil, inst end
             return c
         end
+        local tOld, tGone = NOW - 2 * 86400, NOW - 400 * 86400
         local other = NS.NewRun({ inst = "Other Hall", kind = "party" })
         other.loot[1] = Copy(first, NOW - 2)
         other.loot[2] = Copy(first, NOW - 3)
         local old = NS.NewRun({ inst = "Old Keep", kind = "party" })
-        old.loot[1] = Copy(first, NOW - 2 * 86400)
+        old.loot[1] = Copy(first, tOld)
         local gone = NS.NewRun({ inst = "Gone Mine", kind = "party" })
-        gone.loot[1] = Copy(first, NOW - 8 * 86400)
+        gone.loot[1] = Copy(first, tGone)
         local side = Copy(first, NOW - 1, "Side Cave")
         run.loot[#run.loot + 1] = side
         NS.Changed()
         FlushTimers()
         heads = Heads()
-        local named = {}
-        for _, s in ipairs(heads) do named[s.inst] = s end
         Check(heads[1].run == run and heads[1].inst == run.inst and heads[2].inst == "Side Cave" and heads[2].run == run and #heads[2].rows == 1
-            and heads[3].inst == "Other Hall" and #heads[3].rows == 2 and not heads[2].folded and not heads[3].folded,
-            "recent: each instance has its own header, the one looted in last on top, a session's second instance too")
-        local oldRow = named["Old Keep"] and RowFor(named["Old Keep"])
-        Check(named["Old Keep"] and named["Old Keep"].folded and oldRow and oldRow.when:GetText() == date("%d %b", NOW - 2 * 86400)
-            and oldRow.text:GetText() == "Old Keep" and named["Gone Mine"] == nil, "recent: one from before tonight starts collapsed with its date, one older than a week is left out")
-        rl:ScrollTo(0)
+            and heads[3].inst == "Other Hall" and #heads[3].rows == 2 and not heads[2].folded and not heads[3].folded
+            and HeadOf("Old Keep") == nil and HeadOf("Gone Mine") == nil,
+            "recent: each instance of today has its own header, the one looted in last on top; earlier days are not on it")
+
+        -- Show all: every session, under its day, month and year
+        TIP = {}
+        rw.all:GetScript("OnEnter")(rw.all)
+        Check(TIP[1] == "Show all" and TIP[3] == "Unticked: today's only." and rw.all.label:GetText() == "Show all", "recent: a Show all tick box")
+        TIP = nil
+        All(true)
+        local dayKey, monthOld = "d:" .. today, NS.Night(tOld):sub(1, 7)
+        local goneNight = NS.Night(tGone)
+        local dayRow, dayLine = RowFor(dayKey)
+        Check(LootLedgerDB.recentAll == true and dayLine and dayLine.date.open and dayLine.date.level == "day" and dayLine.date.n >= 3
+            and dayRow.text:GetText() == date("%A %d %B", NOW - 6 * 3600) and dayRow.how:GetText():find(dayLine.date.n .. " sessions, " .. dayLine.date.drops .. " drops", 1, true)
+            and dayRow.when:GetText() == "" and dayRow.band:IsShown() and HeadOf("Other Hall") and HeadOf("Side Cave"),
+            "recent: ticked, a night with several sessions has a day line, today's open")
+        local hallLine, hallDrop
+        for at, r in ipairs(rl.data) do
+            if r.head and r.head.inst == "Other Hall" then hallLine, hallDrop = r, rl.data[at + 1] end
+        end
+        Check(hallLine and hallLine.depth == 1 and hallDrop and hallDrop.e and hallDrop.depth == 1, "recent: what is under a date line is set in")
+        if monthOld == today:sub(1, 7) then
+            local keep = HeadOf("Old Keep")
+            local keepRow = keep and RowFor(keep)
+            Check(keep and keep.folded and keepRow.when:GetText() == date("%d %b", tOld), "recent: a single session of another day this month is one collapsed line with its date")
+        else
+            local _, line = RowFor("m:" .. monthOld)
+            Check(line and not line.date.open and HeadOf("Old Keep") == nil, "recent: a session of last month is under its month's line, closed")
+        end
+        local yearKey = "y:" .. goneNight:sub(1, 4)
+        local yearRow, yearLine = RowFor(yearKey)
+        Check(yearLine and yearLine.date.level == "year" and not yearLine.date.open and yearLine.depth == 0 and yearRow.text:GetText() == goneNight:sub(1, 4)
+            and HeadOf("Gone Mine") == nil and RowFor("m:" .. goneNight:sub(1, 7)) == nil, "recent: an earlier year is one closed line")
+        TIP = {}
+        yearRow:GetScript("OnEnter")(yearRow)
+        Check(TIP[1] == goneNight:sub(1, 4) and TIP[2] == "Click to expand." and TIP[3] == "Shift-click to expand all.", "recent: a date line's tooltip")
+        TIP = nil
+        yearRow:Click("LeftButton")
+        local monthRow, monthLine = RowFor("m:" .. goneNight:sub(1, 7))
+        Check(LootLedgerDB.recentFold[yearKey] == false and monthLine and monthLine.date.level == "month" and not monthLine.date.open and monthLine.depth == 1
+            and monthRow.text:GetText() == date("%B %Y", tGone - 6 * 3600) and HeadOf("Gone Mine") == nil, "recent: a click opens the year: its months, closed")
+        monthRow:Click("LeftButton")
+        local mineHead = HeadOf("Gone Mine")
+        local mineRow, mineLine = RowFor(mineHead)
+        Check(mineHead and mineHead.folded and mineLine.depth == 2 and mineRow.when:GetText() == date("%d %b", tGone), "recent: and the month: its sessions, collapsed")
+        mineRow:Click("LeftButton")
+        mineHead = HeadOf("Gone Mine")
+        local under
+        for at, r in ipairs(rl.data) do
+            if r.head == mineHead then under = rl.data[at + 1] end
+        end
+        Check(mineHead and not mineHead.folded and under and under.e and under.e.t == tGone and under.depth == 2, "recent: and the session: its drops")
+        dayRow = RowFor(dayKey)
+        dayRow:Click("LeftButton")
+        Check(LootLedgerDB.recentFold[dayKey] == true and HeadOf("Other Hall") == nil and HeadOf(run.inst) == nil and select(2, RowFor(dayKey)).date.open == false,
+            "recent: closing today's line hides its sessions")
         local wasShift = IsShiftKeyDown
         IsShiftKeyDown = function() return true end
-        rl.rows[1]:Click("LeftButton")
+        RowFor(dayKey):Click("LeftButton")
+        local allOpen = true
+        for _, r in ipairs(rl.data) do
+            if r.date and not r.date.open then allOpen = false end
+        end
+        Check(allOpen and HeadOf("Other Hall") and HeadOf("Gone Mine") and HeadOf("Old Keep"), "recent: shift-click on a date line opens all of them")
+        RowFor(dayKey):Click("LeftButton")
+        local shutDates, lines = true, 0
+        for _, r in ipairs(rl.data) do
+            if r.date then
+                lines = lines + 1
+                if r.date.open or r.depth ~= 0 then shutDates = false end
+            end
+        end
+        Check(shutDates and lines >= 2 and Drops() == 0 and HeadOf("Other Hall") == nil, "recent: and again closes all of them")
+        RowFor(dayKey):Click("LeftButton")
+        -- every session's header at once
+        rl:ScrollTo(0)
+        local someHead = RowFor(HeadOf("Other Hall"))
+        someHead:Click("LeftButton")
         heads = Heads()
         local shut = true
         for _, s in ipairs(heads) do
             if not s.folded then shut = false end
         end
-        Check(shut and #heads >= 4 and #rl.data == #heads and rw:GetHeight() == Tall() and rl.visible == math.min(14, #heads),
-            "recent: shift-click on a header collapses all of them (" .. #heads .. " lines)")
-        rl.rows[1]:Click("LeftButton")
+        Check(shut and #heads >= 5 and Drops() == 0 and rw:GetHeight() == Tall(), "recent: shift-click on a header collapses every session (" .. #heads .. ")")
+        RowFor(HeadOf("Other Hall")):Click("LeftButton")
         heads = Heads()
         local wide, sum = true, 0
         for _, s in ipairs(heads) do
             if s.folded then wide = false end
             sum = sum + #s.rows
         end
-        Check(wide and Drops() == sum and #rl.data == sum + #heads, "recent: and again opens all of them, the old one too")
+        Check(wide and Drops() == sum, "recent: and again opens every one")
         IsShiftKeyDown = wasShift
+        LootLedgerDB.recentFold = nil
+        All(false)
+        rl:ScrollTo(0)
+        Check(LootLedgerDB.recentAll == nil and HeadOf("Old Keep") == nil and HeadOf("Gone Mine") == nil and Heads()[1].run == run and RowFor(dayKey) == nil,
+            "recent: unticked, it is today's only again")
+
+        -- the grid
+        TIP = {}
+        rw.view:GetScript("OnEnter")(rw.view)
+        Check(TIP[1] == "View", "recent: a View dropdown")
+        TIP = nil
+        Pick(rw.view, "grid")
+        heads = Heads()
+        local runLines = 0
+        for _, s in ipairs(heads) do
+            if s.run == run then runLines = runLines + 1 end
+        end
+        Check(LootLedgerDB.recentView == "grid" and rw:GetWidth() == 796 and rl:GetWidth() == 760 and rw.grid and rw.grid:IsShown() and rw.grid.run == run
+            and Drops() == 0 and #heads == 2 and runLines == 1 and heads[1].run == run and heads[2].run == other and rl.selected and rl.selected.head == heads[1]
+            and rl.visible == 2 and rw:GetHeight() == 44 + 16 + 28 + 2 * 20 + 4 + 22 + rw.grid:GetHeight() and rw.grid:GetWidth() == 760
+            and rw.view.text:GetText() == "Players by boss (grid)",
+            "recent: as a grid it has a line per session and the newest one's grid under them (" .. tostring(rw:GetWidth()) .. " x " .. tostring(rw:GetHeight()) .. ")")
+        local bobLine
+        for _, prow in ipairs(rw.grid.rows) do
+            if prow:IsShown() and prow.who.name == "Bob Stonefist" then bobLine = prow end
+        end
+        Check(rw.grid.rowCount == 6 and bobLine ~= nil and #rw.grid.people >= 2, "recent: a small group gets the short grid, with its players")
+        TIP = {}
+        rl.rows[2]:GetScript("OnEnter")(rl.rows[2])
+        Check(TIP[1] == "Other Hall" and TIP[2] == "Click to show in the grid." and TIP[3] == nil, "recent: a session line's tooltip over the grid")
+        TIP = nil
+        local small = rw.grid
+        for at = 1, 9 do other.roster["Extra Player" .. at] = "MAGE" end
+        rl.rows[2]:Click("LeftButton")
+        Check(rw.grid ~= small and rw.grid.run == other and rw.grid.rowCount == 12 and rw.grid:IsShown() and not small:IsShown() and rl.selected.head.run == other
+            and #rw.grid.people == 10 and rw:GetHeight() == 44 + 16 + 28 + 2 * 20 + 4 + 22 + rw.grid:GetHeight(),
+            "recent: a click on a line shows that session; a big group gets the tall grid")
+        Chat("Alice receives loot: " .. L(4, 16806, "Felheart Belt") .. ".")
+        Check(rw.grid.run == other and Heads()[1].run == run, "recent: the session picked stays when another one gets a drop")
+        All(true)
+        Check(RowFor(yearKey) ~= nil and rw.grid.run == other and Drops() == 0 and rl.visible <= 4, "recent: Show all has the date lines over the grid too, four lines at most")
+        All(false)
+        rl:ScrollTo(0)
+        Pick(rw.view, "list")
+        Check(LootLedgerDB.recentView == "list" and rw:GetWidth() == 600 and rl:GetWidth() == 564 and rw.grid == nil and not small:IsShown() and Drops() >= 3
+            and rl.selected == nil and rw:GetHeight() == Tall(), "recent: and back to the list")
         NS.DeleteRun(other)
         NS.DeleteRun(old)
         NS.DeleteRun(gone)
@@ -4754,24 +4888,17 @@ do
         NS.Changed()
         FlushTimers()
         rl:ScrollTo(0)
-        Check(Heads()[1].run == run and not Heads()[1].folded and LootLedgerDB.recentFold[Heads()[1].key] == nil, "recent: with nothing set by hand they go by their age again")
+        Check(Heads()[1].run == run and not Heads()[1].folded and HeadOf("Other Hall") == nil and HeadOf("Side Cave") == nil, "recent: the made-up sessions are gone again")
 
         -- the quality shown: the Loot tab's setting, from here too
         local wasMin, shownAt2 = LootLedgerDB.minQuality, Drops()
-        local function Pick(q)
-            rw.quality:Click("LeftButton")
-            local m = FindMenu()
-            m.onPick(q)
-            NS.UI.CloseMenu()
-            FlushTimers()
-        end
         Chat("Bob receives loot: " .. L(2, 4290, "Dust Bowl") .. ".")
         local withGreen = Drops()
         TIP = {}
         rw.quality:GetScript("OnEnter")(rw.quality)
         Check(rw.quality:IsShown() and TIP[1] == "Lowest item quality shown" and TIP[2] == "The same setting as on the Loot tab.", "recent: a quality dropdown in its title bar")
         TIP = nil
-        Pick(4)
+        Pick(rw.quality, 4)
         local epics, bare = 0, false
         for at, r in ipairs(rl.data) do
             if r.e and (r.e.q or 0) >= 4 then epics = epics + 1 end
@@ -4780,7 +4907,7 @@ do
         end
         Check(LootLedgerDB.minQuality == 4 and Drops() < withGreen and epics == Drops() and epics >= 1 and not bare and rl.data[2].e.item ~= 4290,
             "recent: picking Epic hides the rest, and it is the Loot tab's setting (" .. Drops() .. " of " .. withGreen .. ")")
-        Pick(wasMin)
+        Pick(rw.quality, wasMin)
         Check(LootLedgerDB.minQuality == wasMin and Drops() == (wasMin <= 2 and withGreen or shownAt2) and rw.quality.text:GetText():find(NS.QUALITY[wasMin], 1, true),
             "recent: and back")
         -- closing
@@ -4793,30 +4920,24 @@ do
         FlushTimers()
         Check(rw:IsShown() and Drops() >= 3 and Heads()[1].run == run, "recent: /ll loot opens it without the pinned list")
         rw:Hide()
-        -- the night after, and a week on
+        -- the night after
         local wasNow = NOW
         Wait(86400)
         SlashCmdList.LOOTLEDGER("loot")
         FlushTimers()
         local mineNow
-        byAge = true
-        for _, s in ipairs(Heads()) do
-            if s.folded ~= (NS.Night(s.last) ~= NS.Night()) then byAge = false end
-            if s.run == run and s.inst == run.inst then mineNow = s end
-        end
-        local mineRow = mineNow and RowFor(mineNow)
-        Check(rw:IsShown() and byAge and mineNow and mineNow.folded and mineRow and mineRow.when:GetText() == date("%d %b", mineNow.last)
-            and not rw.empty:IsShown(), "recent: the night after, the instance is still there, collapsed, with its date")
-        rw:Hide()
-        Wait(8 * 86400)
-        SlashCmdList.LOOTLEDGER("loot")
-        FlushTimers()
-        mineNow = nil
-        for _, s in ipairs(Heads()) do
+        for _, s in ipairs(rw.secs) do
             if s.run == run then mineNow = s end
         end
-        Check(rw:IsShown() and mineNow == nil and (#rl.data > 0 or (rw.empty:IsShown() and rw.empty:GetText() == "Nothing looted in the last 7 days." and rl.visible == 1)),
-            "recent: after more than a week it is off the list (" .. #rl.data .. " lines left)")
+        Check(rw:IsShown() and mineNow == nil and (#rl.data > 0 or (rw.empty:IsShown() and rw.empty:GetText() == "Nothing looted today." and rl.visible == 1)),
+            "recent: the night after it starts empty (" .. #rl.data .. " lines)")
+        All(true)
+        mineNow = nil
+        for _, s in ipairs(rw.secs) do
+            if s.run == run and s.inst == run.inst then mineNow = s end
+        end
+        Check(mineNow and not mineNow.tonight and mineNow.folded and not rw.empty:IsShown() and #rl.data >= 1, "recent: and Show all still has the session, collapsed")
+        All(false)
         rw:Hide()
         Wait(wasNow - NOW)
         Check(NS.rollError == nil, "recent: no errors (" .. tostring(NS.rollError) .. ")")
@@ -4824,7 +4945,7 @@ do
         for at = #NS.Pending(), 1, -1 do
             if NS.Pending()[at] == p6 then table.remove(NS.Pending(), at) end
         end
-        LootLedgerDB.recentFold = nil
+        LootLedgerDB.recentFold, LootLedgerDB.recentAll, LootLedgerDB.recentView = nil, nil, nil
         MASTER = 1
         SENT, SAID = wasSent, wasSaid
         PRINTED = {}
