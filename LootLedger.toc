@@ -1,0 +1,42 @@
+## Interface: 16001
+## Title: LootLedger
+## Notes: Records who got which drop in dungeons and raids, split into boss loot and trash loot, with a history per raid group and a spreadsheet for each night.
+## Author: Dranged
+## Version: 0.62.0
+## OptionalDeps: Gargul, EllesmereUI, ForeverDungeonJournal, Questie, ItemTree
+## X-DrangedAddons-Games: _forever_
+## X-DrangedHub-Frame: LootLedgerConfig
+## X-DrangedHub-Open: /lootledger config
+## X-DrangedHub-Crop: 42
+## X-DrangedHub-Actions: Loot history=/lootledger
+## IconTexture: Interface\Icons\INV_Misc_Note_01
+## AddonCompartmentFunc: LootLedger_OnCompartmentClick
+## SavedVariables: LootLedgerDB
+## SavedVariablesPerCharacter: LootLedgerCharDB
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
+Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
+Theme.lua
+Widgets.lua
+Window.lua
+Core.lua
+Plan.lua
+Lookup.lua
+Portrait.lua
+Encounters.lua
+Order.lua
+ArtData.lua
+Buffs.lua
+Capture.lua
+Gargul.lua
+Export.lua
+Grid.lua
+Members.lua
+Calendar.lua
+Summary.lua
+Rolls.lua
+DeathRoll.lua
+History.lua
+Config.lua

@@ -1,0 +1,5023 @@
+-- Runs LootLedger against the mock. Globals in: ADDON_DIR, MOCK, LOOK, OUT_DIR
+dofile(MOCK)
+
+local fails = 0
+local function Check(cond, what)
+    if cond then Say("  ok   " .. what) else fails = fails + 1; Say("  FAIL " .. what) end
+end
+Say("== look: " .. LOOK .. " ==")
+
+---------------------------------------------------------
+--  The parts of the client LootLedger reads
+---------------------------------------------------------
+local NOW = os.time({ year = 2026, month = 12, day = 5, hour = 19, min = 0, sec = 0 })
+local CLOCK = 1000
+function GetServerTime() return NOW end
+function GetTime() return CLOCK end
+local function Wait(s) NOW, CLOCK = NOW + s, CLOCK + s end
+function GetRealmName() return "Forever PvP" end
+
+local INSTANCE
+function IsInInstance()
+    if INSTANCE then return true, INSTANCE.kind end
+    return false, "none"
+end
+function GetInstanceInfo() return INSTANCE.name, INSTANCE.kind, 1, "Normal", 5, 0, false, INSTANCE.map end
+TIP = nil -- when a table, the lines the tooltip is given
+GameTooltip.AddLine = function(_, text) if TIP then TIP[#TIP + 1] = tostring(text) end end
+GameTooltip.AddDoubleLine = function(_, left, right) if TIP then TIP[#TIP + 1] = tostring(left) .. " = " .. tostring(right) end end
+local RAID, GROUPED = false, true
+function IsInRaid() return RAID end
+function IsInGroup() return GROUPED end
+function GetNumGroupMembers() return GROUPED and 4 or 0 end
+function UnitIsGroupLeader() return true end
+function UnitIsGroupAssistant() return false end
+function UnitIsPlayer() return true end
+local INVITED, CONVERTED = {}, 0
+function InviteUnit(name) INVITED[#INVITED + 1] = name end
+function ConvertToRaid() CONVERTED = CONVERTED + 1; RAID = true end
+-- friends list, guild and /who
+LOCALIZED_CLASS_NAMES_MALE = { MAGE = "Mage", WARRIOR = "Warrior", ROGUE = "Rogue", PRIEST = "Priest" }
+local FRIENDS = { { name = "Mira Ashgrove", className = "Mage", connected = true, level = 58, area = "Ironforge" },
+    { name = "Dunmar Vale", connected = false } }
+local GUILD = { { "Kargan-Holt", true, "WARRIOR" }, { "Mira Ashgrove", true, "MAGE" }, { "Ivo Brandt", false, "ROGUE" } }
+local WHO, WHOQ = {}, nil
+C_FriendList = {
+    GetNumFriends = function() return #FRIENDS end,
+    GetFriendInfoByIndex = function(i) return FRIENDS[i] end,
+    ShowFriends = function() end,
+    SetWhoToUi = function() end,
+    SendWho = function(q) WHOQ = q end,
+    GetNumWhoResults = function() return #WHO end,
+    GetWhoInfo = function(i) return WHO[i] end,
+}
+function IsInGuild() return true end
+function GetNumGuildMembers() return #GUILD end
+function GetGuildRosterInfo(i)
+    local g = GUILD[i]
+    return g[1], "Member", 1, 60, "Class", "Zone", "", "", g[2], 0, g[3]
+end
+function GuildRoster() end
+
+local PEOPLE = { { "Tester", "Mock", "HUNTER" }, { "Bob", "Stonefist", "WARRIOR" }, { "Alice", "Dawn", "MAGE" },
+    { "Tessa", "Quill", "PRIEST" } }
+local UNITS = { player = PEOPLE[1] }
+for i = 2, 4 do UNITS["party" .. (i - 1)] = PEOPLE[i] end
+for i = 1, 4 do UNITS["raid" .. i] = PEOPLE[i] end
+local TARGET, BOSS1
+function UnitExists(unit) return UNITS[unit] ~= nil end
+-- like Forever: the surname comes back where the realm normally goes
+function UnitFullName(unit) local u = UNITS[unit]; if u then return u[1], u[2] end end
+function UnitName(unit)
+    if unit == "target" and TARGET then return TARGET.name end
+    local u = UNITS[unit]
+    return u and u[1]
+end
+function UnitClass(unit) local u = UNITS[unit]; if u then return u[3], u[3] end end
+function UnitGUID(unit)
+    if unit == "target" and TARGET then return TARGET.guid end
+    if unit == "boss1" then return BOSS1 end
+end
+
+local LOOT, ROLLS, LOOT_METHOD, SAVED = {}, {}, "group", {}
+RECIPES = {}
+function GetItemInfoInstant(id) return id, "Type", "Sub", "", "icon", RECIPES[id] and 9 or 4, 0 end
+function GetNumLootItems() return #LOOT end
+function GetLootSlotLink(i) return LOOT[i].link end
+function GetLootSlotInfo(i) return "icon", "name", 1, nil, LOOT[i].q end
+function GetLootSourceInfo(i) return LOOT[i].guid, 1 end
+function GetLootRollItemLink(id) return ROLLS[id] end
+function GetLootMethod() return LOOT_METHOD end
+function GetLootThreshold() return 2 end
+function GetNumSavedInstances() return #SAVED end
+function GetSavedInstanceInfo(i) return SAVED[i][1], SAVED[i][2], SAVED[i][3], 1, true end
+function RequestRaidInfo() end
+function GetItemInfo() return nil end
+function GetItemIcon() return "icon" end
+
+YOU = "You"
+LOOT_ITEM = "%s receives loot: %s."
+LOOT_ITEM_MULTIPLE = "%s receives loot: %sx%d."
+LOOT_ITEM_SELF = "You receive loot: %s."
+LOOT_ITEM_SELF_MULTIPLE = "You receive loot: %sx%d."
+LOOT_ITEM_PUSHED_SELF = "You receive item: %s."
+LOOT_ROLL_WON = "%s won: %s"
+LOOT_ROLL_YOU_WON = "You won: %s"
+LOOT_ROLL_ROLLED_NEED = "Need Roll - %d for %s by %s"
+-- the newer clients' spelling, with the loot history link in front
+LOOT_ROLL_ROLLED_GREED = "|HlootHistory:%d|h[Loot]|h: Greed Roll - %d for %s by %s"
+LOOT_ROLL_WON_NO_SPAM_NEED = "%1$s won: %3$s |cff818181(Need - %2$d)|r"
+LOOT_ROLL_YOU_WON_NO_SPAM_NEED = "You won: %2$s |cff818181(Need - %1$d)|r"
+LOOT_ROLL_WON_NO_SPAM_GREED = "%1$s won: %3$s |cff818181(Greed - %2$d)|r"
+INSTANCE_RESET_SUCCESS = "%s has been reset."
+
+local function G(map, zone, npc, n)
+    return ("Creature-0-1-%d-%d-%d-%010d"):format(map, zone, npc, n)
+end
+local function Look(guid, name)
+    TARGET = guid and { guid = guid, name = name } or nil
+    FireEvent("PLAYER_TARGET_CHANGED")
+    FlushTimers()
+end
+
+local HEX = { [1] = "ffffff", [2] = "1eff00", [3] = "0070dd", [4] = "a335ee" }
+local function L(q, id, name)
+    return ("|cff%s|Hitem:%d::::::::60:::::|h[%s]|h|r"):format(HEX[q], id, name)
+end
+
+-- A stand-in for Gargul's public side
+local GLISTEN, GSET = {}, 0
+Gargul = {
+    Events = { register = function(_, id, event, fn) GLISTEN[event] = fn; return true end },
+    PackMule = {
+        setDisenchanter = function(self, name) self.disenchanter = name; GSET = GSET + 1 end,
+        clearDisenchanter = function(self) self.disenchanter = nil end,
+    },
+    Exporter = { disenchantedItemIdentifier = "||de||" },
+}
+local function GFire(event, entry)
+    GLISTEN[event](event, entry)
+    FlushTimers()
+end
+
+---------------------------------------------------------
+--  Load
+---------------------------------------------------------
+-- saved data from 0.2.0: one session in the first group (where everything went), one put in the second
+LootLedgerDB = { runs = {
+    { id = 1, group = 1, inst = "Old Dungeon", map = 1, kind = "party", start = 1, last = 1, bosses = {}, loot = {}, roster = {} },
+    { id = 2, group = 2, inst = "Old Raid", map = 2, kind = "raid", start = 1, last = 1, bosses = {}, loot = {}, roster = {} },
+} }
+local NS = LoadAddon(ADDON_DIR, "LootLedger", { "Theme.lua", "Widgets.lua", "Window.lua", "Core.lua",
+    "Plan.lua", "Lookup.lua", "Portrait.lua", "Encounters.lua", "Order.lua", "ArtData.lua", "Buffs.lua", "Capture.lua", "Gargul.lua", "Export.lua", "Grid.lua", "Members.lua", "Calendar.lua",
+    "Summary.lua", "Rolls.lua", "DeathRoll.lua", "History.lua", "Config.lua" })
+-- The checks up to "the instance's own boss order" lay sessions out the way an
+-- instance the game's table doesn't have is: bosses in kill order, nothing listed
+-- as not killed. The table is put back there.
+REAL_ENCOUNTERS = NS.ENCOUNTERS
+NS.ENCOUNTERS = {}
+FireEvent("ADDON_LOADED", "LootLedger")
+FireEvent("PLAYER_LOGIN")
+FlushTimers()
+local db = LootLedgerDB
+-- what follows was written for the sessions list one line per session; its
+-- day, month and year lines have their own checks near the end
+Check(db.groupDays == true, "the sessions list folds into days, months and years to begin with")
+db.groupDays = false
+Check(NS.ViewAll() and LootLedgerCharDB.viewAll == nil, "a character new to the addon has Show on All")
+NS.SetViewAll(false) -- what follows was written for one group at a time
+Check(not NS.ViewAll() and LootLedgerCharDB.viewAll == false, "and a group picked instead is remembered")
+Check(#db.groups == 2 and db.groups[1].name == "Group 1", "starts with Group 1 and Group 2")
+Check(NS.ActiveGroup().pickup and NS.ViewGroup().pickup and NS.GroupRun() == nil and #NS.AllGroups() == 3,
+    "with no raid group's run started, sessions are pick-up runs")
+Check(db.runs[1].group == NS.PICKUP and db.runs[2].group == 2 and db.refiled,
+    "sessions an older version put in the first group are refiled as pick-up runs, once")
+NS.DeleteRun(db.runs[2])
+NS.DeleteRun(db.runs[1])
+Check(NS.HasGargul() and GLISTEN["GL.ITEM_AWARDED"] ~= nil, "listens for Gargul awards")
+Check(NS.Name("Cline-Gloomhaunt-ForeverPvP") == "Cline Gloomhaunt" and NS.Name("Cline Gloomhaunt") == "Cline Gloomhaunt",
+    "names are stored as First Last")
+
+local function Enter(inst)
+    INSTANCE = inst
+    TARGET = nil -- zoning drops the target
+    FireEvent("PLAYER_ENTERING_WORLD")
+    FlushTimers()
+end
+local function Chat(msg)
+    FireEvent("CHAT_MSG_LOOT", msg)
+    FlushTimers()
+end
+local function Window(items)
+    LOOT = items
+    FireEvent("LOOT_READY")
+    FireEvent("LOOT_OPENED")
+end
+local function Kill(id, name, guid)
+    BOSS1 = guid
+    FireEvent("ENCOUNTER_START", id, name, 1, 5)
+    if guid then FireEvent("UNIT_DIED", guid) end
+    FireEvent("ENCOUNTER_END", id, name, 1, 5, 1)
+    FireEvent("BOSS_KILL", id, name)
+    BOSS1 = nil
+    FlushTimers()
+end
+
+---------------------------------------------------------
+--  A dungeon on group loot
+---------------------------------------------------------
+local DM = { name = "The Deadmines", kind = "party", map = 36 }
+local draft = NS.DraftRun()
+local function Count(t) local n = 0; for _ in pairs(t) do n = n + 1 end return n end
+Check(draft and draft.draft and Count(draft.roster) == 4 and #db.runs == 0, "in a group outside: the group is known, nothing is saved")
+Enter(DM)
+local run = NS.CurrentRun()
+Check(run and #db.runs == 1 and run.prov and run.inst == "The Deadmines" and Count(run.roster) == 4 and run.roster["Bob Stonefist"] == "WARRIOR",
+    "zoning in opens a session at once, with the group")
+Check(run.group == NS.PICKUP and NS.StatusText():find("as a pick%-up run"), "filed as a pick-up run")
+Check(NS.DraftRun() == nil and NS.StatusText():find("not locked in"), "inside, the session replaces the group preview")
+Enter(nil)
+Check(#db.runs == 0, "zoning out again with nothing seen leaves no session behind")
+Enter(DM)
+Chat("You receive loot: " .. L(1, 2589, "Linen Cloth") .. "x3.")
+run = NS.CurrentRun()
+Check(#db.runs == 1 and #run.loot == 1 and run.loot[1].n == 3 and NS.ShownCount(run) == 0 and #NS.Sections(run) == 0,
+    "a white item is recorded, but below the quality shown it isn't listed")
+db.minQuality = 1
+Check(NS.ShownCount(run) == 1 and #NS.Sections(run) == 1, "lowering the quality shown brings it back")
+db.minQuality = 2
+local plans = L(1, 12682, "Plans: Thorium Armor")
+RECIPES[12682] = true
+Chat("Bob-Stonefist receives loot: " .. plans .. ".")
+Check(db.recipeFollow == true and #run.loot == 2 and run.loot[2].recipe and not NS.Shown(run.loot[2]) and NS.ShownCount(run) == 0,
+    "a recipe goes by the quality shown, like any drop")
+db.minQuality = 1
+Check(NS.Shown(run.loot[2]) and NS.ShownCount(run) == 2, "and shows once the quality shown reaches it")
+db.minQuality = 2
+db.recipeFollow = false
+Check(db.recipeQuality == 0 and NS.Shown(run.loot[2]) and NS.ShownCount(run) == 1, "set apart, recipes have a quality of their own: any of them, to begin with")
+db.recipeQuality = 2
+Check(not NS.Shown(run.loot[2]) and NS.ShownCount(run) == 0, "the recipes' own quality hides the ones under it")
+db.minQuality, db.recipeQuality = 4, 1
+Check(NS.Shown(run.loot[2]) and NS.ShownCount(run) == 1, "and it can be lower than the quality shown for everything else")
+db.minQuality, db.recipeQuality = 2, 0
+NS.SetIgnored(12682, true, "Plans: Thorium Armor")
+Check(not NS.Shown(run.loot[2]) and NS.ShownCount(run) == 0 and NS.Ignored()[12682] == "Plans: Thorium Armor",
+    "an item flagged to be ignored isn't shown, recipe or not")
+NS.SetIgnored(12682, false)
+Check(NS.Shown(run.loot[2]) and next(NS.Ignored()) == nil, "and shows again once the flag is taken off")
+db.recipeFollow = true
+table.remove(run.loot, 2)
+table.remove(run.loot, 1) -- so the drops below count from one
+run.prov = true
+
+local trash1 = G(36, 111, 634, 1)
+Look(trash1, "Defias Overseer")
+Check(run.iid == nil and run.prov and NS.CurrentRun() == run, "a mob seen decides nothing: its GUID doesn't name the copy on Forever")
+local green = L(2, 4290, "Dust Bowl")
+ROLLS[1] = green
+Window({ { link = green, q = 2, guid = trash1 }, { link = L(1, 2589, "Linen Cloth"), q = 1, guid = trash1 } })
+FireEvent("START_LOOT_ROLL", 1)
+Chat("|HlootHistory:1|h[Loot]|h: Greed Roll - 55 for " .. green .. " by Bob-Stonefist")
+Chat("|HlootHistory:1|h[Loot]|h: Greed Roll - 12 for " .. green .. " by Tester")
+Chat("Bob-Stonefist won: " .. green)
+local e = run.loot[1]
+Check(NS.CurrentRun() == run and #run.loot == 1 and run.kind == "party", "a roll win is written to the session")
+Check(e and e.to == "Bob Stonefist" and e.how == "greed" and e.roll == 55 and e.wait, "winner, roll type and roll number")
+Check(e and e.src == "trash" and e.mob == "Defias Overseer" and e.cls == "WARRIOR", "trash drop with its mob and the winner's class")
+Chat("Bob-Stonefist receives loot: " .. green .. ".")
+Check(#run.loot == 1 and not e.wait, "the pick-up line completes the win instead of adding a drop")
+Window({ { link = green, q = 2, guid = trash1 } })
+Chat("You receive item: " .. L(3, 872, "Rockslicer") .. ".")
+Check(#run.loot == 1, "reopening a corpse and receiving a traded item add nothing")
+TARGET = nil
+
+Wait(120)
+local boss1 = G(36, 111, 644, 2)
+Kill(1144, "Rhahk'Zor", boss1)
+Check(#run.bosses == 1 and run.bosses[1].name == "Rhahk'Zor", "ENCOUNTER_END and BOSS_KILL make one kill")
+local blue = L(3, 872, "Rockslicer")
+ROLLS[2] = blue
+FireEvent("START_LOOT_ROLL", 2) -- the roll is seen before the loot window this time
+Window({ { link = blue, q = 3, guid = boss1 } })
+Chat("You won: " .. blue .. " |cff818181(Need - 87)|r")
+Chat("You receive loot: " .. blue .. ".")
+e = run.loot[2]
+Check(#run.loot == 2 and e.to == "Tester Mock" and e.how == "need" and e.roll == 87 and not e.wait, "my own need win")
+Check(e.src == "boss" and e.boss == 1 and not e.guess, "boss loot by the corpse it was on")
+
+Wait(200)
+Kill(1145, "Sneed", nil) -- no death reported, and somebody else loots it
+Wait(20)
+local blue2 = L(3, 1937, "Buzz Saw")
+ROLLS[3] = blue2
+FireEvent("START_LOOT_ROLL", 3)
+Chat("Need Roll - 91 for " .. blue2 .. " by Alice")
+Chat("Alice won: " .. blue2)
+Chat("Alice receives loot: " .. blue2 .. ".")
+e = run.loot[3]
+Check(#run.loot == 3 and e.to == "Alice Dawn" and e.how == "need" and e.roll == 91, "a first name is matched to the group member")
+Check(e.src == "boss" and e.boss == 2 and e.guess, "an unseen rare right after a kill is the boss's, marked as a guess")
+
+Wait(600)
+local green2 = L(2, 4291, "Silken Thread")
+ROLLS[4] = green2
+FireEvent("START_LOOT_ROLL", 4)
+Chat("Alice-Dawn won: " .. green2 .. " |cff818181(Greed - 30)|r")
+Chat("Tessa-Quill receives loot: " .. L(2, 4292, "Pattern") .. ".")
+Check(#run.loot == 5 and run.loot[4].src == "trash" and run.loot[4].roll == 30 and not run.loot[4].guess, "an unseen drop long after a kill is trash")
+Check(run.loot[5].how == "loot" and run.loot[5].to == "Tessa Quill", "a pick-up with no roll is 'looted'")
+
+-- leaving and coming back
+Enter(nil)
+Check(NS.CurrentRun() == nil, "no run outside")
+Wait(300)
+Enter(DM)
+Chat("Tessa-Quill receives loot: " .. L(2, 4293, "Belt") .. ".")
+Check(#db.runs == 1 and #run.loot == 6, "back inside within half an hour continues the session")
+Look(G(36, 111, 634, 5), "Defias Miner")
+Check(#db.runs == 1 and NS.CurrentRun() == run, "and it stays that session whatever mobs are seen")
+Enter(nil)
+FireEvent("CHAT_MSG_SYSTEM", "The Deadmines has been reset.")
+Enter(DM)
+Check(#db.runs == 2 and run.closed and NS.CurrentRun().prov, "an instance reset starts a new session")
+Look(G(36, 222, 634, 6), "Defias Miner")
+Chat("Tessa-Quill receives loot: " .. L(2, 4293, "Belt") .. ".")
+Check(db.runs[2].iid == nil and not db.runs[2].prov and #db.runs[2].loot == 1, "a drop written down locks the new session in")
+-- somebody else reset it: no message reaches this character, and a mob's GUID
+-- says nothing about the copy (on Forever its fields differ from mob to mob)
+Enter(nil)
+Wait(60)
+Enter(DM)
+Look(G(36, 333, 634, 7), "Defias Miner")
+Check(#db.runs == 2 and NS.CurrentRun() == db.runs[2] and db.runs[2].iid == nil,
+    "back in soon after: the last session carries on, whatever a mob's GUID says")
+Kill(1144, "Rhahk'Zor", G(36, 333, 644, 9))
+Check(#db.runs == 2 and #db.runs[2].bosses == 1, "a boss in the session that carried on")
+-- out, reset by somebody else, back in: trash, a boss skipped before, then the first boss again
+Enter(nil)
+Wait(120)
+Enter(DM)
+Chat("Tessa-Quill receives loot: " .. L(2, 4294, "Second Copy Trash") .. ".")
+Kill(1146, "Gilnid", G(36, 334, 1763, 10))
+Chat("Tessa-Quill receives loot: " .. L(3, 1156, "Lavishly Jeweled Ring") .. ".")
+Check(#db.runs == 2 and #db.runs[2].loot == 3 and #db.runs[2].bosses == 2, "until a boss repeats, the new copy's drops land in the old session")
+Kill(1144, "Rhahk'Zor", G(36, 334, 644, 11))
+do
+    local old, new = db.runs[2], db.runs[3]
+    Check(#db.runs == 3 and old.closed and NS.CurrentRun() == new and #old.bosses == 1 and #old.loot == 1,
+        "the same boss again: the old session closes and gets back to what it was before this visit")
+    Check(#new.bosses == 2 and new.bosses[1].name == "Gilnid" and new.bosses[2].name == "Rhahk'Zor" and #new.loot == 2
+        and new.loot[1].src == "trash" and new.loot[2].boss == 1 and new.start > old.last - 1 and not new.prov,
+        "and everything since zoning back in moves to the new session, drops still on their boss")
+end
+Wait(900)
+Kill(1144, "Rhahk'Zor", nil)
+Check(#db.runs == 4 and #db.runs[4].bosses == 1 and db.runs[3].closed and #db.runs[3].bosses == 2 and #db.runs[4].loot == 0,
+    "the same boss dying again without leaving starts a new session and moves nothing")
+-- two sessions made one by hand
+do
+    local a, b = db.runs[3], db.runs[4]
+    local drops = #a.loot + #b.loot
+    ACCEPT_POPUPS = true
+    local kept = NS.CombineRuns(b, a)
+    Check(kept == a and #db.runs == 3 and db.runs[3] == a and #a.bosses == 2 and #a.loot == drops and NS.CurrentRun() == a and not a.closed,
+        "combine: the later session folds into the earlier one, a boss both have is one, and recording carries on in it")
+    Check(NS.CombineRuns(a, a) == nil and NS.CombineRuns(a, nil) == nil, "combine: needs two sessions")
+    -- put a fourth session back for what follows
+    Kill(1144, "Rhahk'Zor", nil)
+    Check(#db.runs == 4 and NS.CurrentRun() == db.runs[4], "after combining, a repeated boss still starts a new session")
+end
+
+db.dungeons = false
+NS.CheckInstance()
+Chat("Tessa-Quill receives loot: " .. L(2, 4293, "Belt") .. ".")
+Check(#db.runs[4].loot == 0 and NS.StatusText():find("switched off"), "nothing is written with dungeons switched off")
+db.dungeons = true
+NS.CheckInstance()
+
+---------------------------------------------------------
+--  A raid on master loot, for a second group, with Gargul
+---------------------------------------------------------
+Enter(nil)
+-- the party breaks up: what was set for it goes with it
+NS.SetRole("bank", "Bob Stonefist")
+Check(NS.Group(NS.PICKUP).bank == "Bob Stonefist", "a pick-up group can have its roles too")
+GROUPED = false
+FireEvent("GROUP_ROSTER_UPDATE")
+FlushTimers()
+Check(NS.Group(NS.PICKUP).bank == nil and NS.DraftRun() == nil, "they are dropped when the group is gone")
+
+-- building the raid group in the editor
+local g2 = NS.Groups()[2]
+NS.ShowMembers(g2)
+FlushTimers()
+local mframe, mgroup, mrows, sug, box = NS.MembersState()
+local function Names(list)
+    local out = {}
+    for i, x in ipairs(list) do out[i] = x.name end
+    return table.concat(out, ",")
+end
+local function Type(text)
+    box:SetText(text)
+    box:GetScript("OnTextChanged")(box)
+    mframe, mgroup, mrows, sug = NS.MembersState()
+end
+local function Press()
+    box:GetScript("OnEnterPressed")(box)
+    FlushTimers()
+    mframe, mgroup, mrows, sug = NS.MembersState()
+end
+Check(mframe:IsShown() and mgroup == g2 and #mrows == 0 and Names(sug) == "Tester Mock,Kargan Holt,Mira Ashgrove,Dunmar Vale,Ivo Brandt",
+    "the editor lists me, then friends and guild, online first (" .. Names(sug) .. ")")
+Check(sug[1].source == "you" and sug[1].cls == "HUNTER" and g2.members["Tester Mock"] == nil, "I am offered, not put on the list unasked")
+Check((function()
+    -- every name in its class's colour, the offline ones too
+    local rows, offline = select(6, NS.MembersState()).sugList.rows, 0
+    for i, c in ipairs(sug) do
+        if rows[i].text:GetText() ~= "|c" .. NS.ClassColor(c.cls) .. c.name .. "|r" then return false end
+        local says = rows[i].state:GetText():find(", offline", 1, true) ~= nil
+        if says ~= (not c.online) then return false end
+        if not c.online and c.cls then offline = offline + 1 end
+    end
+    return offline > 0
+end)(), "a suggestion is in its class's colour whether online or not; offline is said next to it")
+Check(not select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.MembersState()).list.maxRows == 21
+    and select(6, NS.MembersState()).sugList:GetParent() == select(6, NS.MembersState()).sugPop,
+    "the page has no box of suggestions: 21 lines of members, and nothing drops down until a name is typed")
+Type("mi")
+Check(Names(sug) == "Mira Ashgrove" and sug[1].cls == "MAGE" and sug[1].source == "friend", "typing narrows the suggestions")
+Check(select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.MembersState()).sugCatcher:IsShown()
+    and select(6, NS.MembersState()).sugList.visible == 1 and select(6, NS.MembersState()).sugPop:GetHeight() == 24
+    and not select(6, NS.MembersState()).sugPop.note:IsShown(), "typing drops the matches down under the box, as many lines as there are")
+Check(sug[1].level == 58 and sug[1].zone == "Ironforge" and sug[1].guild and sug[1].friend and sug[1].guildRank == "Member",
+    "a suggestion carries level, place and guild rank for its tooltip")
+local sugFrame
+for _, f in ipairs(ALL_FRAMES()) do
+    if rawget(f, "data") == sug then sugFrame = f end
+end
+TIP = {}
+sugFrame.rows[1]:GetScript("OnEnter")(sugFrame.rows[1])
+Check(table.concat(TIP, " | "):find("Level 58 Mage", 1, true) and table.concat(TIP, " | "):find("Online, in Ironforge", 1, true)
+    and table.concat(TIP, " | "):find("Guild: Member, Friend", 1, true),
+    "hovering a name says level, class and where they are (" .. table.concat(TIP, " | ") .. ")")
+sugFrame.rows[1]:Click("LeftButton")
+FlushTimers()
+mframe, mgroup, mrows, sug = NS.MembersState()
+Check(g2.members["Mira Ashgrove"] == "MAGE" and box:GetText() == "" and #mrows == 1 and #sug == 4, "a click on a suggestion adds it")
+Check(not select(6, NS.MembersState()).sugPop:IsShown() and not select(6, NS.MembersState()).sugCatcher:IsShown(), "and the matches go away")
+Type("holt")
+Check(Names(sug) == "Kargan Holt", "a surname finds them too")
+Press()
+Check(g2.members["Kargan Holt"] == "WARRIOR" and not (g2.unsure and g2.unsure["Kargan Holt"]), "Enter adds the one suggestion left")
+-- not a friend, not in the guild: /who
+WHO = { { fullName = "Alice-Dawn", filename = "MAGE", classStr = "Mage", level = 60 },
+    { fullName = "Malice-Dawn", filename = "ROGUE", classStr = "Rogue", level = 12 } }
+Type("alice")
+Check(#sug == 0, "no suggestion for a stranger")
+Check(select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.MembersState()).sugPop.note:IsShown()
+    and not select(6, NS.MembersState()).sugList:IsShown(), "what drops down then says Enter looks the name up")
+box:GetScript("OnEnterPressed")(box)
+Check(WHOQ == "Alice" and g2.unsure["Alice"] and g2.members["Alice"] == false, "a stranger's name is added as typed and looked up with /who")
+FireEvent("WHO_LIST_UPDATE")
+Check(g2.members["Alice Dawn"] == "MAGE" and g2.members["Alice"] == nil and not g2.unsure["Alice Dawn"], "/who gives the full name and class")
+WHO = {}
+Type("bob")
+box:GetScript("OnEnterPressed")(box)
+FireEvent("WHO_LIST_UPDATE")
+Check(g2.members["Bob"] == false and g2.unsure["Bob"], "a name /who doesn't find is kept as typed")
+Type("tessa quill")
+Press() -- no answer at all this time
+mframe, mgroup, mrows, sug = NS.MembersState()
+Check(g2.unsure["Tessa Quill"] and #mrows == 5 and mrows[5].unsure, "and so is one that gets no answer")
+Type("BOB")
+Press()
+Check(Count(g2.members) == 5, "a name already on the list isn't added twice")
+Type("moc")
+Check(Names(sug) == "Tester Mock", "my own name is found by typing")
+Press()
+mframe, mgroup, mrows, sug = NS.MembersState()
+Check(g2.members["Tester Mock"] == "HUNTER" and #mrows == 6 and mrows[6].me and not g2.unsure["Tester Mock"], "and I can add myself")
+Check(not select(6, NS.MembersState()).sugPop:IsShown(), "Enter puts the matches away")
+-- the matches: put away by a click elsewhere or Escape, back when the text changes
+Type("d")
+Check(select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.MembersState()).sugList.visible == math.min(#sug, 10) and #sug > 0,
+    "matches: one letter is enough (" .. #sug .. ")")
+select(6, NS.MembersState()).sugCatcher:GetScript("OnClick")(select(6, NS.MembersState()).sugCatcher)
+NS.RefreshMembers()
+Check(not select(6, NS.MembersState()).sugPop:IsShown() and box:GetText() == "d", "matches: a click anywhere else puts them away, and they stay away")
+box:GetScript("OnEditFocusGained")(box)
+Check(select(6, NS.MembersState()).sugPop:IsShown(), "matches: back in the box, they are back")
+box:GetScript("OnEscapePressed")(box)
+Check(not select(6, NS.MembersState()).sugPop:IsShown() and box:GetText() == "", "matches: Escape clears the box and puts them away")
+Type("i")
+Check(select(6, NS.MembersState()).sugPop:IsShown(), "matches: typing again brings them back")
+Type("")
+Check(not select(6, NS.MembersState()).sugPop:IsShown(), "matches: an empty box has none")
+
+-- inviting them
+Check(NS.GroupRun() == nil, "no raid group's run yet")
+local sent = NS.InviteGroup(g2)
+Check(sent == 5 and #INVITED == 5 and INVITED[1] == "Alice Dawn" and CONVERTED == 0, "everyone on the list is invited")
+Check(NS.GroupRun() == g2 and NS.ViewGroup() == g2, "inviting a raid group starts its run")
+GROUPED = true
+FireEvent("GROUP_ROSTER_UPDATE")
+FlushTimers()
+Check(CONVERTED == 1 and RAID, "more than five: it becomes a raid when the first one joins")
+Check(g2.members["Bob Stonefist"] == "WARRIOR" and g2.members["Bob"] == nil and g2.members["Tessa Quill"] == "PRIEST"
+    and Count(g2.unsure) == 0, "typed names are matched to the players who joined")
+Check(#NS.MissingMembers(g2) == 2 and NS.InviteGroup(g2) == 2 and #INVITED == 7, "inviting again only asks who is missing")
+NS.RenameGroup(g2.id, "Raid Team")
+FireEvent("GROUP_ROSTER_UPDATE")
+NS.SetRole("de", "Tessa Quill")
+NS.SetRole("bank", "Bob Stonefist")
+FlushTimers()
+Check(g2.name == "Raid Team" and g2.de == "Tessa Quill" and g2.bank == "Bob Stonefist", "group renamed, roles set")
+Check(Gargul.PackMule.disenchanter == "Tessa Quill" and GSET == 1, "Gargul is told the disenchanter once")
+
+local MC = { name = "Molten Core", kind = "raid", map = 409 }
+LOOT_METHOD = "master"
+Wait(600)
+Enter(MC)
+run = NS.CurrentRun()
+Check(#db.runs == 5 and run.group == g2.id and run.kind == "raid" and run.prov and run.roster["Tessa Quill"] == "PRIEST",
+    "the raid session opens on zoning in, for the group picked")
+local trash2 = G(409, 500, 11658, 20)
+local belt = L(4, 16802, "Arcanist Belt")
+Window({ { link = belt, q = 4, guid = trash2 } })
+Chat("Bob-Stonefist receives loot: " .. belt .. ".")
+e = run.loot[1]
+Check(NS.CurrentRun() == run and run.iid == nil and not run.prov, "a drop written down locks the raid session in")
+Check(e.how == "ml" and e.src == "trash" and e.tag == "bank", "trash handed to the trash holder is marked")
+
+Wait(300)
+local luci = G(409, 500, 12118, 21)
+Kill(663, "Lucifron", luci)
+local boots, gloves, helm = L(4, 16800, "Arcanist Boots"), L(4, 16805, "Felheart Gloves"), L(4, 18870, "Helm of the Lifegiver")
+Window({ { link = boots, q = 4, guid = luci }, { link = gloves, q = 4, guid = luci }, { link = helm, q = 4, guid = luci } })
+Chat("Alice-Dawn receives loot: " .. boots .. ".")
+Chat("Tessa-Quill receives loot: " .. helm .. ".")
+Check(run.loot[2].how == "ml" and run.loot[2].boss == 1 and not run.loot[2].tag, "master looted boss loot")
+Check(run.loot[3].tag == "de" and run.loot[3].to == "Tessa Quill", "loot handed to the disenchanter is marked")
+
+-- I pick the gloves up, then award them through Gargul
+Chat("You receive loot: " .. gloves .. ".")
+GFire("GL.ITEM_AWARDED", { checksum = "c1", itemID = 16805, itemLink = gloves, awardedTo = "Alice-Dawn",
+    awardedBy = "Tester-Mock", OS = true,
+    Rolls = { { player = "Alice-Dawn", amount = 77 }, { player = "Bob-Stonefist", amount = 40 } } })
+e = run.loot[4]
+Check(#run.loot == 4 and e.to == "Alice Dawn" and e.how == "gargul" and e.roll == 77 and e.from == "Tester Mock",
+    "a Gargul award moves my pick-up to its winner, with the winning roll")
+Check(e.note == "off spec" and e.cls == "MAGE" and e.boss == 1, "the award keeps the source and notes off spec")
+GFire("GL.ITEM_UNAWARDED", { checksum = "c1" })
+Check(e.to == "Tester Mock" and e.how == "ml" and not e.gl and not e.from, "undoing the award puts it back")
+GFire("GL.ITEM_AWARDED", { checksum = "c2", itemID = 16805, itemLink = gloves, awardedTo = "Alice-Dawn",
+    awardedBy = "Tester-Mock", Rolls = { { player = "Alice-Dawn", amount = 77 } } })
+GFire("GL.ITEM_UNAWARDED", nil) -- Gargul fires this bare when its history is cleared
+Check(e.to == "Alice Dawn" and #run.loot == 4, "awarded again; a bare un-award event changes nothing")
+
+-- Gargul awards first, then hands the item over
+local ring = L(4, 18879, "Heavy Dark Iron Ring")
+Window({ { link = gloves, q = 4, guid = luci }, { link = ring, q = 4, guid = luci } })
+GFire("GL.ITEM_AWARDED", { checksum = "c3", itemID = 18879, itemLink = ring, awardedTo = "Bob-Stonefist",
+    awardedBy = "Tester-Mock", Rolls = {} })
+e = run.loot[5]
+Check(#run.loot == 5 and e.wait and e.how == "gargul" and e.src == "boss" and e.boss == 1, "an award before the hand-over waits for it")
+Chat("Bob-Stonefist receives loot: " .. ring .. ".")
+Check(#run.loot == 5 and not e.wait and not e.tag, "the hand-over completes the award; boss loot to the trash holder isn't marked")
+
+-- Gargul's disenchant award for something I hold
+local choker = L(4, 17109, "Choker of Enlightenment")
+Window({ { link = choker, q = 4, guid = luci } })
+Chat("You receive loot: " .. choker .. ".")
+GFire("GL.ITEM_AWARDED", { checksum = "c4", itemID = 17109, itemLink = choker, awardedTo = "||de||", awardedBy = "Tester-Mock" })
+e = run.loot[6]
+Check(#run.loot == 6 and e.to == "Tessa Quill" and e.tag == "de" and e.how == "gargul", "Gargul's disenchant award goes to the disenchanter")
+
+-- the disenchanter changed inside Gargul
+Gargul.PackMule.disenchanter = "Alice-Dawn"
+FireEvent("GROUP_ROSTER_UPDATE")
+FlushTimers()
+Check(g2.de == "Alice Dawn", "a disenchanter set in Gargul is taken over")
+NS.SetRole("de", "Tessa Quill")
+Check(Gargul.PackMule.disenchanter == "Tessa Quill", "and set back from here")
+
+-- lockout: the same raid ID the next evening continues the run, a new one doesn't
+SAVED = { { "Molten Core", 555, 3 * 86400 } }
+FireEvent("UPDATE_INSTANCE_INFO")
+Check(run.lock == 555 and run.reset > NOW, "the run learns its lockout")
+Enter(nil)
+Wait(22 * 3600)
+Enter(MC)
+Look(G(409, 501, 11658, 30), "Molten Giant")
+Chat("Bob-Stonefist receives loot: " .. belt .. ".")
+Check(#db.runs == 5 and #run.loot == 7, "next evening, a new copy but the same lockout: same session")
+Enter(nil)
+Wait(7 * 86400)
+SAVED = {}
+Enter(MC)
+Chat("Bob-Stonefist receives loot: " .. belt .. ".")
+Check(#db.runs == 6 and db.runs[6].group == g2.id, "after the reset: a new session")
+Enter(nil)
+Look(nil)
+Check(NS.captureError == nil and NS.gargulError == nil, "no errors swallowed along the way ("
+    .. tostring(NS.captureError or NS.gargulError) .. ")")
+
+---------------------------------------------------------
+--  Windows
+---------------------------------------------------------
+Check(NS.TabShown("groups"), "the group editor was a tab of the main window all along")
+LootLedgerFrame:Hide()
+NS.ShowHistory("loot")
+Check(NS.TabShown("loot") and not (NS.MembersState()):IsVisible(), "opened afresh, the window is on the loot history")
+FlushTimers()
+local frame, sel, rows, runs, grid, _, summary = NS.HistoryState()
+Check(frame:IsShown() and #runs == 4 and runs[1].summary and runs[2].draft and sel == runs[1],
+    "a raid group's list: its summary first, then the current group, then the sessions")
+Check(summary:IsShown() and not grid:IsShown(), "a raid group opens on its summary")
+local function FindMenu()
+    for _, f in ipairs(ALL_FRAMES()) do
+        if rawget(f, "onPick") then return f end
+    end
+end
+local runList, lootList
+for _, f in ipairs(ALL_FRAMES()) do
+    if rawget(f, "data") == runs then runList = f end
+end
+runList.rows[2]:Click("LeftButton")
+FlushTimers()
+frame, sel, rows, runs, grid = NS.HistoryState()
+Check(sel.draft and not sel.summary and grid:IsShown() and not summary:IsShown() and #grid.people == 4 and #grid.cols == 1,
+    "the grid shows the group before anything has dropped")
+-- pick the first raid session
+runList.rows[4]:Click("LeftButton")
+FlushTimers()
+frame, sel, rows, runs, grid = NS.HistoryState()
+Check(sel == run and #grid.people == 5 and grid.people[5].de and grid.people[5].name == "Disenchanted" and #grid.cols == 2
+    and grid.cols[1].name == "Lucifron" and not grid.cols[2].boss,
+    "grid: players down the side, then the line of what was disenchanted; bosses then trash across the top")
+local at = {}
+for i, p in ipairs(grid.people) do at[p.name] = i end
+local cell = grid.rows[at["Alice Dawn"]].cells[1]
+Check(cell.icons[1]:IsShown() and cell.icons[2]:IsShown() and not cell.icons[3] and cell.icons[1].e.item == 16800,
+    "grid: a cell holds the icons of what that player got from that boss")
+Check(grid.people[at["Alice Dawn"]].kept == 2 and grid.people[at["Tessa Quill"]].kept == 0 and grid.people[at["Tester Mock"]].kept == 0,
+    "grid: kept counts leave out disenchant and held loot")
+Check(grid.rows[at["Tessa Quill"]].name:GetText():find("DE") and grid.rows[at["Bob Stonefist"]].name:GetText():find("trash"),
+    "grid: the disenchanter and the trash holder are labelled")
+Check(grid.rows[at["Bob Stonefist"]].cells[2].icons[1]:IsShown() and not grid.rows[at["Tester Mock"]].cells[1].icons[1],
+    "grid: trash column filled, empty cells empty")
+Check(grid.bands[1]:IsShown() and not grid.bands[2]:IsShown() and not grid.bands[3]:IsShown(),
+    "grid: every other boss column has a band behind it")
+cell.icons[1]:GetScript("OnEnter")(cell.icons[1])
+grid.heads[1]:GetScript("OnEnter")(grid.heads[1])
+cell.icons[1]:Click("RightButton")
+Check(FindMenu() and FindMenu():IsShown(), "grid: right-click on an icon opens the drop's menu")
+grid:GetScript("OnMouseWheel")(grid, -1)
+
+-- columns as wide as what is in them; cells four to a line; a scroll bar when they don't all fit
+do
+    local function Run(bosses, each)
+        local r = { group = 0, inst = "Test", bosses = {}, roster = { Ann = "MAGE" }, loot = {} }
+        for i = 1, bosses do
+            r.bosses[i] = { name = "Boss " .. i, t = 0 }
+            for k = 1, each do
+                r.loot[#r.loot + 1] = { item = 80000 + #r.loot, name = "Thing", q = 4, to = "Ann", src = "boss", boss = i, t = 0 }
+            end
+        end
+        return r
+    end
+    grid:SetRun(Run(3, 1))
+    Check(grid.avail == 720 and grid.cols[1].w == 64 and grid.cols[1].x == 210 and grid.cols[2].x == 274 and grid.cols[4].w == 36
+        and grid.colCount == 4 and grid.heads[4]:IsShown() and not grid.heads[5]:IsShown(),
+        "fit: a column is as wide as its name or its one icon needs, and the next starts where it ends")
+    Check(select(4, grid.heads[2]:GetPoint()) == 274 and grid.heads[2]:GetWidth() == 62 and grid.bands[1]:GetWidth() == 64
+        and select(4, grid.rows[1].cells[2].icons[1]:GetPoint()) == 274 + 32 - 3, "fit: headings, bands and icons follow the column")
+    grid:SetRun(Run(12, 1))
+    Check(grid.cols[1].w == 36 and grid.colCount == 13 and #grid.cols == 13 and grid.heads[13]:IsShown() and not grid.hbar:IsShown(),
+        "fit: twelve bosses with names go as narrow as portrait columns rather than scroll")
+    grid:SetRun(Run(6, 4))
+    Check(grid.cols[1].per == 4 and grid.cols[1].w == 87 and grid.colCount == 7 and grid.rows[1]:GetHeight() == 24 and not grid.hbar:IsShown(),
+        "fit: four to a line, and no scroll bar while every column fits")
+    -- eight full columns and the trash: 732 wide in 720
+    grid:SetRun(Run(8, 4))
+    local bar = grid.hbar
+    Check(grid.cols[1].per == 4 and grid.cols[1].w == 87 and grid.rows[1]:GetHeight() == 24 and grid.colCount == 8 and #grid.cols == 9,
+        "fit: a full cell stays four to a line when the columns don't all fit")
+    Check(bar:IsShown() and bar:GetWidth() == 720 and bar.thumbW == 708 and bar.thumbX == 0 and bar.thumb:GetWidth() == 708
+        and select(2, bar:GetPoint()) == grid and select(1, bar:GetPoint()) == "BOTTOMLEFT" and select(4, bar:GetPoint()) == 210,
+        "bar: then a scroll bar is along the grid's bottom, under the bosses, its thumb the share there is room for")
+    bar.Seek(12)
+    Check(grid.colOffset == 1 and grid.heads[1].col == grid.cols[2] and grid.heads[8].col == grid.cols[9] and bar.thumbX == 12 and bar.thumbW == 708,
+        "bar: the thumb at its right end shows the last column")
+    bar.Seek(3)
+    Check(grid.colOffset == 0 and bar.thumbX == 0, "bar: it moves by whole columns")
+    grid:SetRun(Run(25, 1))
+    Check(grid.maxCols == 20 and grid.colCount == 20 and #grid.cols == 26 and grid.colOffset == 0 and bar:IsShown() and bar.thumbW == 553,
+        "fit: past twenty columns the rest are scrolled to")
+    grid:ScrollCols(100)
+    Check(grid.colOffset == 6 and grid.heads[20].col == grid.cols[26] and grid.heads[1].col == grid.cols[7] and bar.thumbX == 167,
+        "fit: and scrolling stops at the last column, the thumb at the bar's end")
+    -- the mock's cursor is at 0,0: left of the thumb
+    bar:GetScript("OnMouseDown")(bar, "RightButton")
+    Check(grid.colOffset == 6 and bar:GetScript("OnUpdate") == nil, "bar: only the left button moves it")
+    bar:GetScript("OnMouseDown")(bar, "LeftButton")
+    Check(grid.colOffset == 0 and bar:GetScript("OnUpdate") ~= nil and bar.grab == 553 / 2, "bar: a click beside the thumb brings the thumb to it")
+    bar:GetScript("OnUpdate")(bar, 0.1)
+    bar:GetScript("OnMouseUp")(bar, "LeftButton")
+    Check(grid.colOffset == 0 and bar:GetScript("OnUpdate") == nil and bar.grab == nil, "bar: letting go ends the drag")
+    grid:GetScript("OnMouseWheel")(grid, -1)
+    Check(grid.colOffset == 1 and grid.rowOffset == 0, "bar: with every player on screen the mouse wheel scrolls the bosses")
+    bar:GetScript("OnMouseWheel")(bar, 1)
+    Check(grid.colOffset == 0, "bar: and so does the wheel over the bar")
+    -- the bar takes its strip from the rows: twenty players, eighteen rows
+    local function Crowd(run)
+        for i = 1, 19 do run.roster["Player" .. string.char(64 + i)] = "MAGE" end
+        return run
+    end
+    grid:SetRun(Crowd(Run(3, 1)))
+    Check(not bar:IsShown() and grid.rows[18]:IsShown(), "bar: without it the grid has all its rows")
+    grid:SetRun(Crowd(Run(25, 1)))
+    Check(bar:IsShown() and grid.rows[17]:IsShown() and not grid.rows[18]:IsShown(), "bar: with it, one row fewer, nothing drawn under it")
+    grid:GetScript("OnMouseWheel")(grid, -1)
+    Check(grid.rowOffset == 3 and grid.colOffset == 0, "bar: with players to scroll to, the wheel scrolls the players")
+    grid:ScrollRows(-100)
+    -- the border of an icon: how the player got the drop
+    local how = Run(6, 1)
+    for i, kind in ipairs({ "need", "greed", "ml", "gargul", "loot" }) do how.loot[i].how = kind end
+    grid:SetRun(how)
+    local got = {}
+    for c = 1, 6 do got[c] = tostring(grid.rows[1].cells[c].icons[1].how) end
+    Check(table.concat(got, " ") == "need greed ml gargul nil nil", "badge: need, greed and master loot each get one; plain looting gets none (" .. table.concat(got, " ") .. ")")
+    local function Icon(c) return grid.rows[1].cells[c].icons[1] end
+    Check(Icon(1).badge:IsShown() and Icon(1).badgeOf == NS.HOW_ICON.need and Icon(2).badgeOf == NS.HOW_ICON.greed
+        and Icon(3).badgeOf == NS.HOW_ICON.ml and Icon(4).badgeOf == NS.HOW_ICON.ml and not Icon(5).badge:IsShown()
+        and NS.HOW_ICON.need ~= NS.HOW_ICON.greed and NS.HOW_ICON.dis ~= NS.HOW_ICON.ml and NS.HOW_ICON.need:find("Dice", 1, true),
+        "badge: the game's roll buttons, in the icon's corner")
+    how.loot[1].q, how.loot[2].q, how.loot[3].q, how.loot[5].q = 4, 2, 3, 1
+    local keepQ = db.minQuality
+    db.minQuality = 0 -- so the common one is on screen too
+    grid:SetRun(how)
+    db.minQuality = keepQ
+    Check(Icon(1).q == 4 and Icon(2).q == 2 and Icon(3).q == 3 and Icon(5).q == nil and Icon(1).how == "need",
+        "border: the item's quality colour for uncommon and better, whatever the roll was")
+    Check(grid.legend and grid.legend:IsShown() and #grid.legend.icons == 4 and grid.legend.icons[1].iconOf == NS.HOW_ICON.need
+        and grid.legend.icons[4].iconOf == NS.HOW_ICON.dis and grid.legend.mode == "icon", "legend: the grid names the badges")
+    -- the same as squares of colour, by the setting
+    Check(db.howMark == "icon" and Icon(1).mark == "icon" and not Icon(1).dot:IsShown() and Icon(5).mark == nil, "mark: icons unless the setting says colours")
+    db.howMark = "color"
+    grid:SetRun(how)
+    Check(Icon(1).mark == "color" and Icon(1).dot:IsShown() and Icon(1).dotFill:IsShown() and not Icon(1).badge:IsShown()
+        and Icon(1).rgb == NS.HOW_RGB.need and Icon(2).rgb == NS.HOW_RGB.greed and Icon(3).rgb == NS.HOW_RGB.ml and Icon(4).rgb == NS.HOW_RGB.gargul and NS.HOW_RGB.gargul[3] == NS.HOW_RGB.ml[3]
+        and NS.HOW_RGB.need[2] == 1 and NS.HOW_RGB.need ~= NS.HOW_RGB.greed and Icon(1).q == 4,
+        "mark: set to colours, a square of the roll's colour is in the corner and the quality border stays")
+    Check(Icon(5).mark == nil and not Icon(5).dot:IsShown() and not Icon(5).dotFill:IsShown() and not Icon(5).badge:IsShown(),
+        "mark: a drop that was simply looted has neither")
+    Check(Icon(1).dot:GetWidth() == 9 and Icon(1).dotFill:GetWidth() == 7 and select(1, Icon(1).dot:GetPoint()) == "BOTTOMRIGHT",
+        "mark: the square is in the bottom right corner, with a black edge")
+    Check(grid.legend.mode == "color" and grid.legend.icons[1].rgb == NS.HOW_RGB.need and grid.legend.icons[4].rgb == NS.HOW_RGB.dis
+        and grid.legend.icons[1].iconOf == nil, "mark: the legend shows the colours")
+    db.howMark = "icon"
+    grid:SetRun(how)
+    Check(Icon(1).mark == "icon" and Icon(1).badge:IsShown() and not Icon(1).dot:IsShown() and grid.legend.icons[1].iconOf == NS.HOW_ICON.need,
+        "mark: and back to icons")
+    grid:SetRun(run)
+end
+
+-- cells: icons centred under the boss, four to a line, rows growing to fit
+do
+    local function X(b) return (select(4, b:GetPoint())) end
+    local function Y(b) return (select(5, b:GetPoint())) end
+    -- the middle of a column, as the icons are placed
+    local function CX(i) return grid.cols[i].x + grid.cols[i].w / 2 - 3 end
+    Check(X(cell.icons[1]) == CX(1) - 10.5 and X(cell.icons[2]) == CX(1) + 10.5 and Y(cell.icons[1]) == 0,
+        "grid: two icons sit either side of the column's middle")
+    local fake = { group = 0, inst = "Test", bosses = { { name = "One", t = 0 }, { name = "Two", t = 0 } }, roster = { Ann = "MAGE", Bea = "PRIEST" }, loot = {} }
+    local function Give(to, boss, n)
+        for i = 1, n do
+            fake.loot[#fake.loot + 1] = { item = 90000 + #fake.loot, name = "Thing", q = 4, to = to, src = boss and "boss" or "trash", boss = boss, t = 0 }
+        end
+    end
+    Give("Ann", 1, 1)
+    Give("Ann", 2, 6)
+    Give("Bea", 1, 4)
+    grid:SetRun(fake)
+    local ann, bea = grid.rows[1], grid.rows[2]
+    local one, six, four = ann.cells[1].icons, ann.cells[2].icons, bea.cells[1].icons
+    Check(X(one[1]) == CX(1), "grid: a single icon is in the middle of its column")
+    Check(ann:GetHeight() == 24 + 21 and bea:GetHeight() == 24,
+        "grid: a row with more than four drops in a cell grows by a line, the others stay")
+    Check(#six == 6 and Y(six[1]) == 10.5 and Y(six[4]) == 10.5 and Y(six[5]) == -10.5 and Y(six[6]) == -10.5,
+        "grid: the fifth drop starts a second line")
+    Check(X(six[1]) == CX(2) - 31.5 and X(six[4]) == CX(2) + 31.5 and X(six[5]) == CX(2) - 10.5 and X(six[6]) == CX(2) + 10.5,
+        "grid: every line is centred, the short last line too")
+    -- the single icon of a two-line row sits level with the row's middle
+    Check(Y(one[1]) == 0 and X(four[1]) == CX(1) - 31.5 and X(four[4]) == CX(1) + 31.5 and Y(four[1]) == 0,
+        "grid: four drops fill one line, centred")
+    Check(select(5, bea:GetPoint(1)) == -32 - 2 - 45, "grid: the next row starts below the taller one")
+    Check(grid.bands[1]:GetHeight() == 32 + 45 + 24, "grid: the band runs down to the last row")
+    -- far more than fits: the cell stops at the grid's height and counts the rest
+    Give("Bea", nil, 100)
+    grid:SetRun(fake)
+    local trash = grid.rows[2].cells[3]
+    Check(grid.maxSlots == 72 and #trash.icons == 71 and trash.more:IsShown() and trash.more.text:GetText() == "+29",
+        "grid: a cell bigger than the grid ends in a +N")
+    Check(grid.rows[2]:IsShown() and grid.rows[2]:GetHeight() == 24 + 17 * 21 and grid.shown == 2,
+        "grid: the tall row still fits on the page")
+    grid:GetScript("OnMouseWheel")(grid, -1)
+    Check(grid.rowOffset == 0, "grid: nothing to scroll when every row fits")
+    for i = 1, 6 do fake.roster["Zed" .. i] = "ROGUE" end
+    grid:SetRun(fake)
+    Check(grid.shown == 2 and grid.rows[3]:IsShown() == false, "grid: rows are shown whole, the page ends before one that doesn't fit")
+    grid:GetScript("OnMouseWheel")(grid, -1)
+    Check(grid.rowOffset == 2 and grid.shown == 6 and grid.rows[1].name:GetText():find("Zed1"),
+        "grid: scrolling stops where the last rows fill the page")
+    grid:SetRun(sel)
+    Check(not cell.icons[3] or not cell.icons[3]:IsShown(), "grid: back on the real session, spare icons are hidden")
+end
+
+-- several of the same item in a cell: one icon with a count
+;(function()
+    local fake = { group = 0, inst = "Test", bosses = { { name = "One", t = 0 } }, roster = { Ann = "MAGE", Bea = "PRIEST" }, loot = {} }
+    local function Give(to, item, more)
+        local e = { item = item, name = "Thing", q = 2, to = to, src = "trash", t = 3600 * #fake.loot }
+        for k, v in pairs(more or {}) do e[k] = v end
+        fake.loot[#fake.loot + 1] = e
+        return e
+    end
+    Give("Ann", 91001)
+    Give("Ann", 91002)
+    Give("Ann", 91001)
+    Give("Ann", 91001, { how = "need" })
+    local last = Give("Ann", 91001)
+    Give("Bea", 91001, { n = 3 })
+    Give("Bea", 91001, { tag = "bank" })
+    Give("Bea", 91001, { link = "|cff1eff00|Hitem:91001::::::::60|h[Thing of the Bear]|h|r" })
+    grid:SetRun(fake)
+    local ann, bea
+    for i, p in ipairs(grid.people) do
+        if p.name == "Ann" then ann = grid.rows[i].cells[2] end
+        if p.name == "Bea" then bea = grid.rows[i].cells[2] end
+    end
+    local function Live(cell)
+        local n = 0
+        for _, b in ipairs(cell.icons) do if b:IsShown() then n = n + 1 end end
+        return n
+    end
+    Check(Live(ann) == 3 and ann.icons[1].e == last and ann.icons[1].n == 3 and ann.icons[1].count:GetText() == "3"
+        and ann.icons[1].countBg:IsShown(), "stack: three of one item are one icon with a 3 (" .. tostring(Live(ann)) .. ")")
+    Check(ann.icons[2].e.item == 91002 and ann.icons[2].count:GetText() == "" and not ann.icons[2].countBg:IsShown(),
+        "stack: a single drop has no count, and keeps its place in the order")
+    Check(ann.icons[3].how == "need" and ann.icons[3].n == 1, "stack: the same item won another way is its own icon")
+    local annP, beaP
+    for _, p in ipairs(grid.people) do
+        if p.name == "Ann" then annP = p end
+        if p.name == "Bea" then beaP = p end
+    end
+    Check(annP.kept == 5 and grid.cols[2].n == 8 and grid.cols[2].most == 3 and annP.lines == 1,
+        "stack: the loot count is still every drop; the column is as wide as its icons")
+    Check(Live(bea) == 3 and bea.icons[1].count:GetText() == "3" and bea.icons[2].grey and bea.icons[2].n == 1
+        and bea.icons[3].n == 1, "stack: a drop of three shows 3; a held one and one of another name stay apart")
+    ann.icons[1]:GetScript("OnEnter")(ann.icons[1])
+    local lines, text = NS.EntryTipState().lines, ""
+    for _, line in ipairs(lines) do text = text .. tostring(line[1]) .. "\n" end
+    Check(text:find("3 drops, ", 1, true) and text:find(date("%H:%M", 0) .. " to " .. date("%H:%M", last.t), 1, true)
+        and text:find("Options apply to the latest drop.", 1, true), "stack: the tooltip says how many drops and from when to when")
+    ann.icons[2]:GetScript("OnEnter")(ann.icons[2])
+    text = ""
+    for _, line in ipairs(NS.EntryTipState().lines) do text = text .. tostring(line[1]) .. "\n" end
+    Check(not text:find("drops", 1, true) and not text:find("latest", 1, true), "stack: a single drop's tooltip is as it was")
+    bea.icons[1]:GetScript("OnEnter")(bea.icons[1])
+    text = ""
+    for _, line in ipairs(NS.EntryTipState().lines) do text = text .. tostring(line[1]) .. "\n" end
+    Check(not text:find("drops", 1, true), "stack: one drop of three is still one drop in the tooltip")
+    NS.UI.CloseMenu()
+    ann.icons[1]:Click("RightButton")
+    Check(FindMenu() and FindMenu():IsShown(), "stack: right-click opens the menu, for the latest drop")
+    NS.UI.CloseMenu()
+    -- more stacks than the grid has room for: the +N counts drops, not icons
+    for i = 1, 80 do
+        Give("Bea", 92000 + i)
+        if i > 75 then Give("Bea", 92000 + i) end
+    end
+    grid:SetRun(fake)
+    for i, p in ipairs(grid.people) do
+        if p.name == "Bea" then bea = grid.rows[i].cells[2] end
+    end
+    Check(bea.more and bea.more:IsShown() and bea.more.text:GetText() == "+17",
+        "stack: the +N is the drops left out (" .. tostring(bea.more and bea.more.text:GetText()) .. ")")
+    local was = TIP
+    TIP = {}
+    bea.more:GetScript("OnEnter")(bea.more)
+    Check(tostring(TIP[1]):find("Bea: 88 drops", 1, true), "stack: the +N tooltip counts every drop (" .. tostring(TIP[1]) .. ")")
+    TIP = was
+    GameTooltip:Hide()
+    grid:SetRun(sel)
+end)()
+
+-- the same session as a list
+LootLedgerDB.view = "list"
+NS.RefreshHistory()
+frame, sel, rows, runs, grid = NS.HistoryState()
+for _, f in ipairs(ALL_FRAMES()) do
+    if rawget(f, "data") == rows then lootList = f end
+end
+Check(not grid:IsShown() and lootList:IsShown() and rows[1].head and rows[1].head.boss.name == "Lucifron", "list view: the session opens with its first boss")
+local heads, drops, trashAt = 0, 0, nil
+for i, r in ipairs(rows) do
+    if r.head then
+        heads = heads + 1
+        if not r.head.boss then trashAt = i end
+    elseif r.e then
+        drops = drops + 1
+    end
+end
+Check(heads == 2 and drops == 7 and trashAt == 7, "one boss section, then trash, every drop listed")
+Check(lootList.rows[2].who:GetText():find("Alice Dawn") and lootList.rows[2].how:GetText() == "Master loot",
+    "a drop row shows who and how")
+lootList.rows[2]:GetScript("OnEnter")(lootList.rows[2])
+-- right-click a boss drop: marks, ignore, delete; no moving it to another boss
+lootList.rows[2]:Click("RightButton")
+local menu = FindMenu()
+local moves = 0
+for _, item in ipairs(menu.data) do
+    if tostring(item.label):find("Move to", 1, true) or item.value == "trash" or type(item.value) == "number" then moves = moves + 1 end
+end
+Check(menu and menu:IsShown() and #menu.data == 4 and menu.data[1].value == "de" and menu.data[2].value == "bank" and menu.data[3].value == "ignore"
+    and menu.data[4].value == "delete" and moves == 0, "right-click opens the drop's menu, with nothing in it that moves the drop")
+local moved = rows[2].e
+menu.onPick("ignore")
+FlushTimers()
+Check(NS.Ignored()[moved.item] ~= nil and NS.ShownCount(run) == 6 and #run.loot == 7, "the drop's menu can flag its item to be ignored")
+NS.SetIgnored(moved.item, false)
+FlushTimers()
+menu.onPick("trash")
+menu.onPick(2)
+FlushTimers()
+Check(moved.src == "boss" and moved.boss == 1, "a drop stays under its boss")
+menu.onPick("de")
+Check(moved.tag == "de", "and marked as disenchanted")
+moved.tag = nil
+ACCEPT_POPUPS = false
+menu.onPick("delete")
+Check(#run.loot == 7 and #POPUPS == 1, "deleting a drop asks first")
+ACCEPT_POPUPS = true
+
+local text, n = NS.TableText({ run })
+Check(n == 7 and text:find("Night\tTime\tGroup", 1, true) and text:find("\tRaid Team\tMolten Core\tBoss\tLucifron\tArcanist Boots\t16800\t", 1, true),
+    "the table text has a header and a row per drop")
+Check(text:find("\tAlice Dawn\tMage\tGargul\t77\t\t", 1, true) and text:find("\tDisenchant\t", 1, true), "with the roll and the marks")
+local _, nightOnly = NS.TableText({ run }, NS.Night(run.start))
+Check(nightOnly == 6, "a night's table leaves out the next evening's drop")
+NS.ShowExport({ run }, nil, "Molten Core")
+FlushTimers()
+Check(LootLedgerExport:IsShown(), "copy window opens")
+NS.ShowConfig()
+FlushTimers()
+Check(LootLedgerConfig == nil and LootLedgerFrame:IsShown() and NS.TabShown("settings") and not NS.TabShown("loot"),
+    "settings: they are a tab of the main window, not a window of their own")
+do
+    local page = NS.ConfigPage()
+    local tabs, hasButton = {}, false
+    for _, f in ipairs(ALL_FRAMES()) do
+        local key, t = rawget(f, "key"), rawget(f, "text")
+        if type(key) == "string" and rawget(f, "line") and t and t.GetText then tabs[key] = t:GetText() end
+        if t and t.GetText and t:GetText() == "Settings" and not rawget(f, "key") then hasButton = true end
+    end
+    Check(tabs.settings == "Settings" and tabs.loot == "Loot history" and page:IsVisible() and page:GetParent() == LootLedgerFrame.body
+        and not hasButton, "settings: the tab is next to the others, and the Settings button is gone from the loot history")
+    SlashCmdList.LOOTLEDGER("")
+    Check(LootLedgerFrame:IsShown() and NS.TabShown("loot") and not page:IsVisible(), "settings: /ll from there goes to the loot history")
+    SlashCmdList.LOOTLEDGER("config")
+    Check(NS.TabShown("settings") and page:IsVisible(), "settings: /ll config opens the tab")
+    local markDD
+    for _, f in ipairs(ALL_FRAMES()) do
+        local t = rawget(f, "text")
+        if t and rawget(f, "Refresh") and t.GetText and t:GetText() == "Icons: dice, coin, bag" then markDD = f end
+    end
+    Check(markDD ~= nil, "settings: there is a choice of how a loot icon shows the roll")
+    if markDD then
+        markDD:Click("LeftButton")
+        Check(#FindMenu().data == 2 and FindMenu().data[2].value == "color", "settings: icons or colours")
+        FindMenu().onPick("color")
+        FlushTimers()
+        Check(LootLedgerDB.howMark == "color" and markDD.text:GetText() == "Colours: a small square", "settings: the pick is saved")
+        LootLedgerDB.howMark = "icon"
+        markDD:Refresh()
+    end
+    NS.ShowHistory("loot")
+end
+
+-- groups
+NS.SetViewGroup(NS.PICKUP)
+FlushTimers()
+frame, sel, rows, runs = NS.HistoryState()
+Check(#runs == 4 and runs[1] == db.runs[4], "switching to the pick-up runs shows the dungeon sessions")
+local g3 = NS.NewGroup()
+NS.MoveRun(db.runs[4], g3.id)
+Check(g3.name == "Group 3" and NS.RunCount(g3.id) == 1 and NS.RunCount(NS.PICKUP) == 3, "a session can be moved to a raid group")
+NS.DeleteGroup(g3.id)
+Check(#db.groups == 2 and #db.runs == 5, "deleting a group deletes its sessions")
+
+-- the quality threshold sits in the main window
+local qualityDD
+for _, f in ipairs(ALL_FRAMES()) do
+    local t = rawget(f, "text")
+    if t and rawget(f, "Refresh") and t.GetText and t:GetText() == "|cff1eff00Uncommon|r" then qualityDD = f end
+end
+Check(qualityDD ~= nil, "the quality dropdown is in the main window")
+if qualityDD then
+    local grid6 = select(5, NS.HistoryState())
+    NS.SetViewGroup(g2.id)
+    FlushTimers()
+    runList.rows[4]:Click("LeftButton") -- below the summary and the current group
+    FlushTimers()
+    Check(select(2, NS.HistoryState()) == run, "the raid session is picked again")
+    local shownBefore = NS.ShownCount(run)
+    qualityDD:Click()
+    FindMenu().onPick(5)
+    FlushTimers()
+    LootLedgerDB.view = "grid"
+    NS.RefreshHistory()
+    local kept = 0
+    for _, p in ipairs(grid6.people) do kept = kept + p.kept end
+    Check(db.minQuality == 5 and shownBefore == 7 and NS.ShownCount(run) == 0 and #run.loot == 7 and kept == 0 and #grid6.people == 4,
+        "raising it hides the drops in the table at once and keeps them in the log")
+    db.minQuality = 2
+    LootLedgerDB.view = "list"
+    NS.SetViewGroup(NS.PICKUP)
+    NS.UI.RefreshAll()
+    NS.RefreshHistory()
+    FlushTimers()
+end
+
+-- group names: the name box follows the group on screen, and no two groups
+-- share a name. In a function of its own: the main chunk is at its limit of locals.
+;(function()
+    local wasShown, wasLoot = LootLedgerFrame:IsShown(), NS.TabShown("loot")
+    local was = select(2, NS.MembersState())
+    local a, b = NS.NewGroup("Name A"), NS.NewGroup("Name B")
+    local said = #PRINTED
+    Check(NS.RenameGroup(b.id, "  name a ") == false and b.name == "Name B" and #PRINTED == said + 1
+        and tostring(PRINTED[#PRINTED]):find('already a group named "Name A"', 1, true), "names: a group can't take the name another group has")
+    Check(NS.RenameGroup(b.id, "name b") == true and b.name == "name b" and NS.RenameGroup(b.id, "Name B") == true and b.name == "Name B",
+        "names: a group can change the capitals of its own name")
+    local c = NS.NewGroup("Name A")
+    local d = NS.NewGroup()
+    Check(c.name == "Name A 2" and NS.GroupNamed("NAME A 2") == c and NS.GroupNamed("Name A 2", c.id) == nil and d.name == "Group " .. d.id,
+        "names: a new group with a name that is taken gets a number after it (" .. c.name .. ")")
+    NS.ShowMembers(a)
+    FlushTimers()
+    local box = select(6, NS.MembersState()).name
+    Check(box and box:GetText() == "Name A" and box.of == a, "names: the name box holds the name of the group on screen")
+    -- another group picked while a name was being typed
+    rawset(box, "HasFocus", function() return true end)
+    box:SetText("Half typed")
+    NS.ShowMembers(b)
+    FlushTimers()
+    rawset(box, "HasFocus", nil)
+    Check(box:GetText() == "Name B" and box.of == b and a.name == "Name A" and b.name == "Name B" and not box.cancelled,
+        "names: another group picked, the box is that group's name; what was typed is dropped and no group is renamed")
+    -- Enter on a name another group has
+    said = #PRINTED
+    box:SetText("Name A")
+    box:GetScript("OnEnterPressed")(box)
+    box:GetScript("OnEditFocusLost")(box)
+    FlushTimers()
+    Check(b.name == "Name B" and box:GetText() == "Name B" and #PRINTED == said + 1, "names: typed into the box, a taken name is refused once and the box goes back")
+    box:SetText("Name B2")
+    box:GetScript("OnEnterPressed")(box)
+    FlushTimers()
+    Check(b.name == "Name B2" and box:GetText() == "Name B2", "names: a free name is taken")
+    for _, g in ipairs({ a, b, c, d }) do NS.DeleteGroup(g.id) end
+    FlushTimers()
+    if was and NS.Group(was.id) == was then NS.ShowMembers(was) end
+    NS.ShowHistory(wasLoot and "loot" or "groups")
+    FlushTimers()
+    if not wasShown then LootLedgerFrame:Hide() end
+end)()
+
+-- the tabs: Groups first; the loot history has no group buttons
+do
+    local names = {}
+    for i, b in ipairs(NS.TabButtons()) do names[i] = b.key end
+    Check(table.concat(names, ",") == "groups,loot,master,calendar,settings", "tabs: Groups first, Loot master before Raid calendar (" .. table.concat(names, ",") .. ")")
+    Check(NS.TabButtons()[5]:GetPoint(1) == "TOPRIGHT" and NS.TabButtons()[4]:GetPoint(1) == "TOPLEFT"
+        and select(4, NS.TabButtons()[4]:GetPoint(1)) == 3 * 154, "tabs: Settings is at the right end of the row, the others from the left")
+    local found = {}
+    local function Walk(f)
+        for _, c in ipairs({ f:GetChildren() }) do
+            local text = c.GetText and c:GetText()
+            if type(text) == "string" then found[text] = true end
+            Walk(c)
+        end
+    end
+    Walk(NS.HistoryPage())
+    Check(not found["New group"] and not found["Edit group"] and not found["Invite group"] and not found["Start group run"] and not found["End group run"]
+        and found["Copy run"], "tabs: the loot history has no buttons for groups")
+    found = {}
+    Walk(NS.MembersPage())
+    Check(found["New group"] and found["Invite all"] and (found["Start group run"] or found["End group run"]), "tabs: the Groups tab has them")
+    -- the window opens on its first tab
+    local wasShown = LootLedgerFrame:IsShown()
+    local wasView, wasAll = NS.ViewGroup().id, NS.ViewAll()
+    LootLedgerFrame:Hide()
+    NS.ShowHistory()
+    Check(NS.TabShown("groups"), "tabs: the window opens on Groups")
+    -- inside a dungeon or raid it opens on Loot history
+    ;(function()
+        local was = INSTANCE
+        local function Open(inst)
+            INSTANCE = inst
+            LootLedgerFrame:Hide()
+            NS.ShowHistory()
+        end
+        Open({ name = "Molten Core", kind = "raid", map = 409 })
+        Check(NS.TabShown("loot"), "tabs: inside a raid the window opens on Loot history")
+        Open({ name = "Stratholme", kind = "party", map = 329 })
+        Check(NS.TabShown("loot"), "tabs: inside a dungeon too")
+        Open({ name = "Warsong Gulch", kind = "pvp", map = 489 })
+        Check(NS.TabShown("groups"), "tabs: a battleground is not one of those")
+        NS.ShowHistory("calendar")
+        INSTANCE = { name = "Molten Core", kind = "raid", map = 409 }
+        NS.ShowHistory()
+        Check(NS.TabShown("calendar"), "tabs: a window that is open stays on its tab")
+        LootLedgerFrame:Hide()
+        NS.ToggleHistory()
+        Check(NS.TabShown("loot"), "tabs: the minimap button opens it the same way")
+        Open(nil)
+        Check(NS.TabShown("groups"), "tabs: outside again, it opens on Groups")
+        INSTANCE = was
+    end)()
+    -- the group's disenchanter and trash holder, in the Groups tab's bottom bar
+    NS.ShowMembers(g2)
+    FlushTimers()
+    local mparts = select(6, NS.MembersState())
+    local wasDe, wasBank = g2.de, g2.bank
+    NS.SetRole("de", nil, nil, g2)
+    FlushTimers()
+    Check(mparts.de and mparts.bank and mparts.de.text:GetText() == "(nobody)", "roles: the Groups tab names the group's disenchanter and trash holder")
+    mparts.de:Click("LeftButton")
+    local menuItems = FindMenu().data
+    Check(FindMenu():IsShown() and menuItems[1].label == "(nobody)" and #menuItems > 1 and select(5, mparts.de.up:GetPoint(1)) == math.min(#menuItems, 14) * 20 + 8,
+        "roles: its list opens upwards, with nobody and the players")
+    Check((function()
+        -- (nobody) first, then every name A to Z, each in its class's colour
+        local cls = {}
+        for name, class in pairs(NS.Roster()) do cls[name] = class end
+        for name, class in pairs(NS.Members(g2)) do cls[name] = cls[name] or class end
+        for i = 2, #menuItems do
+            local it = menuItems[i]
+            if it.label ~= "|c" .. NS.ClassColor(cls[it.value] or nil) .. it.value .. "|r" then return false end
+            if i > 2 and menuItems[i - 1].value:lower() > it.value:lower() then return false end
+        end
+        return true
+    end)(), "roles: the list is A to Z, each player in their class's colour")
+    local pickName = menuItems[2].value
+    FindMenu().onPick(pickName)
+    FlushTimers()
+    Check(g2.de == pickName and mparts.de.text:GetText():find(pickName, 1, true), "roles: a pick makes them the group's disenchanter")
+    mparts.bank:Click("LeftButton")
+    FindMenu().onPick(pickName)
+    FlushTimers()
+    Check(g2.bank == pickName, "roles: and the trash holder")
+    NS.SetRole("de", wasDe, nil, g2)
+    NS.SetRole("bank", wasBank, nil, g2)
+    NS.SetViewGroup(wasView)
+    NS.SetViewAll(wasAll)
+    FlushTimers()
+    NS.ShowHistory("loot")
+    FlushTimers()
+    if not wasShown then LootLedgerFrame:Hide() end
+end
+
+-- tagging a session with a group, from its menu
+local stray = db.runs[1]
+local function StrayRow()
+    for _, row in ipairs(runList.rows) do
+        if row.item == stray and row:IsShown() then return row end
+    end
+end
+FlushTimers()
+runList.rows[3]:Click("LeftButton") -- the oldest of the three pick-up sessions left
+FlushTimers()
+frame, sel = NS.HistoryState()
+Check(sel == stray and select(6, NS.HistoryState()) == nil, "the oldest pick-up session is picked; there is no dropdown for its group")
+PRINTED = {}
+StrayRow():Click("RightButton")
+FindMenu().onPick(g2.id)
+FlushTimers()
+frame, sel, rows, runs = NS.HistoryState()
+Check(stray.group == g2.id and NS.ViewGroup() == g2 and sel == stray and StrayRow() ~= nil
+    and table.concat(PRINTED, " | "):find("tagged as Raid Team", 1, true), "tagging it with a raid group files it there, and the window follows it")
+PRINTED = {}
+StrayRow():Click("RightButton")
+FindMenu().onPick(NS.PICKUP)
+FlushTimers()
+Check(table.concat(PRINTED, " | "):find("group tag removed", 1, true), "taking the tag off says so")
+Check(stray.group == NS.PICKUP and NS.ViewGroup().pickup and select(2, NS.HistoryState()) == stray, "and back to the pick-up runs")
+
+-- the sessions list is in columns; a session is tagged with a group, and can have a note
+do
+    local function RowOf(run)
+        for _, row in ipairs(runList.rows) do
+            if row.item == run and row:IsShown() then return row end
+        end
+    end
+    local row = RowOf(stray)
+    local c = row.cells
+    Check(c and c.date:GetText():find(date("%d %b", stray.start), 1, true) and c.time:GetText():find(date("%H:%M", stray.start), 1, true)
+        and c.inst:GetText() == NS.RunName(stray) and c.count:GetText():find(tostring(NS.ShownCount(stray)), 1, true) and c.tag:GetText() == ""
+        and row.text:GetText() == "", "sessions: date, time, instance, drops and tag each have their column")
+    local x1, x2 = select(4, c.time:GetPoint(1)), select(4, c.inst:GetPoint(1))
+    local other = runList.rows[1].cells
+    Check(x1 == 54 and x2 == 96 and select(4, other.inst:GetPoint(1)) == 96 and c.inst:GetWidth() == 124 and c.date:GetWidth() == 46
+        and runList:GetWidth() == 370 and frame:GetWidth() == 1360, "sessions: the columns start at the same place on every line")
+    local heads = NS.RunHeads()
+    Check(heads.date:GetText() == "Date" and heads.inst:GetText() == "Instance" and heads.count:GetText() == "Loot" and heads.tag:GetText() == "Tag"
+        and select(4, heads.inst:GetPoint(1)) == 98, "sessions: the columns are named")
+    -- tagged from the menu
+    row:Click("RightButton")
+    local labels = {}
+    for i, item in ipairs(FindMenu().data) do labels[i] = item.label end
+    local all = table.concat(labels, " | ")
+    Check(all:find("Tag as Raid Team", 1, true) and all:find("Add a note", 1, true) and not all:find("Move to", 1, true)
+        and not all:find("Remove the group tag", 1, true) and not all:find("Remove the note", 1, true), "sessions: the menu tags it with a group, or adds a note (" .. all .. ")")
+    FindMenu().onPick(g2.id)
+    FlushTimers()
+    local wasAll = NS.ViewAll()
+    NS.SetViewAll(true)
+    FlushTimers()
+    row = RowOf(stray)
+    Check(stray.group == g2.id and row and row.cells.tag:GetText() == "|cffffd100Raid Team|r" and NS.RunTagText(stray) == "|cffffd100Raid Team|r",
+        "sessions: the tag column names the group it is tagged with")
+    TIP = {}
+    row:GetScript("OnEnter")(row)
+    Check(table.concat(TIP, " | "):find("Tagged: Raid Team", 1, true), "sessions: and so does its tooltip")
+    TIP = nil
+    -- a note
+    row:Click("RightButton")
+    FindMenu().onPick("note")
+    local nw = NS.NoteWindow()
+    Check(nw and nw:IsShown() and nw.edit:GetText() == "" and nw.label:GetText():find(NS.RunName(stray), 1, true), "note: its own small window")
+    nw.edit:SetText("  guild |alt run  ")
+    nw.save:Click("LeftButton")
+    FlushTimers()
+    row = RowOf(stray)
+    Check(stray.note == "guild alt run" and not nw:IsShown() and row.cells.tag:GetText() == "|cffffd100Raid Team|r  |cff9fc5e8guild alt run|r",
+        "note: saved on the session and shown after the group (" .. tostring(row.cells.tag:GetText()) .. ")")
+    TIP = {}
+    row:GetScript("OnEnter")(row)
+    Check(table.concat(TIP, " | "):find("Note: guild alt run", 1, true), "note: in the tooltip in full")
+    TIP = nil
+    row:Click("RightButton")
+    labels = {}
+    for i, item in ipairs(FindMenu().data) do labels[i] = item.label end
+    all = table.concat(labels, " | ")
+    Check(all:find("Edit the note", 1, true) and all:find("Remove the note", 1, true) and all:find("Remove the group tag", 1, true)
+        and not all:find("Tag as Raid Team", 1, true), "sessions: a tagged session with a note can lose either (" .. all .. ")")
+    FindMenu().onPick(NS.PICKUP)
+    FlushTimers()
+    row = RowOf(stray)
+    Check(stray.group == NS.PICKUP and row.cells.tag:GetText() == "|cff9fc5e8guild alt run|r", "sessions: without the group, the note alone")
+    TIP = {}
+    row:GetScript("OnEnter")(row)
+    Check(table.concat(TIP, " | "):find("No group tag", 1, true), "sessions: the tooltip says it has no group tag")
+    TIP = nil
+    row:Click("RightButton")
+    FindMenu().onPick("note")
+    Check(nw.edit:GetText() == "guild alt run", "note: opened again, it has the note")
+    nw.edit:GetScript("OnEscapePressed")(nw.edit)
+    Check(not nw:IsShown() and stray.note == "guild alt run", "note: Esc leaves it as it was")
+    row:Click("RightButton")
+    FindMenu().onPick("nonote")
+    FlushTimers()
+    Check(stray.note == nil and RowOf(stray).cells.tag:GetText() == "", "note: and removed")
+    NS.SetRunNote(stray, ("x"):rep(80))
+    Check(#stray.note == 60, "note: no longer than sixty letters")
+    NS.SetRunNote(stray, "   ")
+    Check(stray.note == nil, "note: an empty one is none")
+    NS.SetViewAll(wasAll)
+    NS.SetViewGroup(NS.PICKUP)
+    FlushTimers()
+    runList.rows[3]:Click("LeftButton")
+    FlushTimers()
+end
+
+-- ending a raid group's run, and starting one while already inside
+Check(NS.GroupRun() == g2, "the raid group's run is still on")
+SlashCmdList.LOOTLEDGER("stop")
+Check(NS.GroupRun() == nil and NS.ActiveGroup().pickup, "/ll stop ends it")
+local g1 = NS.Groups()[1]
+Enter(DM)
+local late = NS.CurrentRun()
+Look(G(36, 444, 634, 40), "Defias Miner")
+Chat("Tessa-Quill receives loot: " .. L(2, 4293, "Belt") .. ".")
+Check(late.group == NS.PICKUP and #late.loot == 1 and #db.runs == 6, "a new dungeon session, pick-up again")
+SlashCmdList.LOOTLEDGER("start group 1")
+Check(NS.GroupRun() == g1 and NS.CurrentRun() == late and late.group == g1.id and #db.runs == 6,
+    "starting a raid group's run inside hands it the open session")
+NS.EndGroupRun()
+Enter(nil)
+Wait(120)
+Enter(DM)
+local again = NS.CurrentRun()
+Look(G(36, 444, 634, 41), "Defias Miner")
+Kill(1144, "Rhahk'Zor", G(36, 444, 644, 42))
+Chat("Bob-Stonefist receives loot: " .. L(3, 872, "Rockslicer") .. ".")
+Check(again ~= late and again.group == NS.PICKUP and #again.bosses == 1 and again.loot[1].boss == 1 and #db.runs == 7,
+    "back in without the run started: a pick-up session of its own")
+NS.StartGroupRun(g1.id)
+Check(NS.CurrentRun() == late and #db.runs == 6 and #late.loot == 2 and #late.bosses == 1 and late.loot[2].boss == 1,
+    "starting the run then folds it into the group's recent session of that instance")
+Enter(nil)
+RAID, GROUPED = false, false
+FireEvent("GROUP_ROSTER_UPDATE")
+FlushTimers()
+Check(NS.GroupRun() == nil, "leaving the group ends the raid group's run")
+NS.DeleteRun(late)
+GROUPED = true
+FireEvent("GROUP_ROSTER_UPDATE")
+FlushTimers()
+
+-- loot databases: Dungeon Journal, then Questie, then ItemTree
+ForeverDungeonJournal_NS = {
+    DB = { ["The Deadmines"] = { bosses = {
+        { name = "Rhahk'Zor", npcID = 644, loot = { { 872, "Rockslicer", "Axe", 3 } } },
+        { name = "Sneed", npcID = 643, aliases = { "Sneed" }, loot = { { 1937, "Buzz Saw", "Sword", 3 } } },
+        { name = "Gilnid", npcID = 1763, rare = true, loot = { { 1156, "Lavishly Jeweled Ring", "Finger", 3 } } },
+        { name = "Trash Drops", trash = true, loot = { { 1958, "Petrified Shinbone", "Mace", 3 } } },
+    } }, quests = "not a dungeon" },
+    SHARED_BY_BOSS = { ["The Deadmines"] = { ["Rhahk'Zor"] = { { 5194, "Taskmaster Axe" } }, ["Sneed"] = { { 5194, "Taskmaster Axe" } } } },
+    RUNLOG_ENCOUNTERS = { [1145] = { "The Deadmines", "Sneed" } },
+}
+local QDROPS = { [2000] = { 644 }, [2001] = { 9999 }, [2002] = {} }
+for i = 1, 20 do QDROPS[2002][i] = 5000 + i end
+local QDB = {
+    QueryItemSingle = function(id, field) return field == "npcDrops" and QDROPS[id] or nil end,
+    QueryNPCSingle = function(id) return id == 9999 and "Sneed's Shredder" or "Somebody" end,
+}
+QuestieLoader = { ImportModule = function(_, name) return name == "QuestieDB" and QDB or nil end }
+local ITLOADED = false
+local wasLoaded = C_AddOns.IsAddOnLoaded
+C_AddOns.IsAddOnLoaded = function(name) return name == "ItemTree_Data" and ITLOADED end
+ItemTree = {
+    BossLoot = { EdgesFor = function(key) return key == "item:2004" and { { target = "npc:644" }, { target = "zone:1" } } or {} end },
+    Graph = { Key = function(kind, id) return kind .. ":" .. id end,
+        Parse = function(key) local k, i = tostring(key):match("^(%a+):(%d+)$"); return k, tonumber(i) end },
+    Edges = { UP = "up" },
+}
+Wait(7200)
+Enter(DM)
+local dbrun = NS.CurrentRun()
+Look(G(36, 555, 634, 50), "Defias Miner")
+Kill(1144, "Rhahk'Zor", G(36, 555, 644, 51))
+Wait(30)
+Kill(1145, "Sneed's Shredder", nil) -- the game's name for the fight isn't the Journal's
+Wait(5)
+local function Got(id, name, q)
+    Chat("Alice-Dawn receives loot: " .. L(q or 3, id, name) .. ".")
+    return dbrun.loot[#dbrun.loot]
+end
+e = Got(1958, "Petrified Shinbone")
+Check(e.src == "trash" and e.db == "Dungeon Journal" and not e.guess, "a blue right after a kill that the Journal lists as trash is trash")
+Wait(600) -- long after the kills, and nobody here opened a corpse
+e = Got(872, "Rockslicer")
+Check(e.src == "boss" and e.boss == 1 and e.db == "Dungeon Journal" and not e.guess, "the Journal names the boss of a drop looted late")
+e = Got(1937, "Buzz Saw")
+Check(e.src == "boss" and e.boss == 2 and e.db == "Dungeon Journal", "a boss is matched by the Journal's own encounter list when the names differ")
+e = Got(5194, "Taskmaster Axe")
+Check(e.src == "boss" and e.boss == 2 and e.guess and e.db == "Dungeon Journal", "loot shared by two killed bosses goes to the last one killed, marked")
+e = Got(1156, "Lavishly Jeweled Ring")
+Check(e.src == "trash" and not e.db, "a boss not killed here is never named")
+e = Got(2000, "Questie Item")
+Check(e.src == "boss" and e.boss == 1 and e.db == "Questie", "Questie is asked next: a creature that died in the fight")
+e = Got(2001, "Questie Item Two")
+Check(e.src == "boss" and e.boss == 2 and e.db == "Questie", "or one whose name is the fight's")
+e = Got(2002, "World Drop")
+Check(e.src == "trash" and e.db == "Questie", "an item with many droppers is a world drop: trash")
+e = Got(2004, "Era Item")
+Check(e.src == "trash" and not e.db, "ItemTree isn't asked while its data isn't loaded")
+ITLOADED = true
+e = Got(2004, "Era Item")
+Check(e.src == "boss" and e.boss == 1 and e.db == "ItemTree", "ItemTree is asked last")
+db.lootDB = false
+e = Got(872, "Rockslicer")
+Check(e.src == "trash" and not e.db, "with the databases switched off it is the clock again")
+db.lootDB = true
+-- seen on the boss's corpse: no database is needed, or asked
+Window({ { link = L(3, 2000, "Questie Item"), q = 3, guid = G(36, 555, 644, 51) } })
+e = Got(2000, "Questie Item")
+Check(e.src == "boss" and e.boss == 1 and not e.db, "a drop seen on the boss's corpse needs no database")
+Check(NS.lookupError == nil, "no lookup error (" .. tostring(NS.lookupError) .. ")")
+Enter(nil)
+NS.DeleteRun(dbrun)
+-- boss portraits in the grid's headings
+do
+    local DISPLAYS = { [1763] = 7002, [4242] = 7003, [9999] = 7004 }
+    local asked = {}
+    local realCreate = CreateFrame
+    CreateFrame = function(kind, ...)
+        local f = realCreate(kind, ...)
+        if kind == "PlayerModel" then
+            f.SetCreature = function(self, npc) self.npc = npc; asked[npc] = (asked[npc] or 0) + 1 end
+            f.GetDisplayInfo = function(self) return self.npc and DISPLAYS[self.npc] or 0 end
+            f.ClearModel = function(self) self.npc = nil end
+        end
+        return f
+    end
+    local fake = { group = 0, inst = "The Deadmines", roster = { Ann = "MAGE" }, loot = {},
+        bosses = {
+            { id = 1145, name = "Called Something Else", t = 0 }, -- Dungeon Journal knows the encounter: Sneed, 643
+            { id = 71, name = "Gilnid", t = 0 },                  -- Dungeon Journal knows the name: 1763
+            { id = 72, name = "Unlisted Boss", t = 0 },           -- one creature in the encounter: 4242
+            { id = 73, name = "Sneed's Shredder", t = 0 },        -- two creatures; Questie has the name for 9999
+            { id = 74, name = "Nobody Knows", t = 0 },            -- two creatures, neither by that name
+            { id = 75, name = "No Model", t = 0 },                -- one creature, the game shows nothing for it
+        },
+        guids = { [G(36, 1, 4242, 1)] = 3, [G(36, 1, 4242, 2)] = 3, [G(36, 1, 9999, 3)] = 4, [G(36, 1, 5001, 4)] = 4,
+            [G(36, 1, 5002, 5)] = 5, [G(36, 1, 5003, 6)] = 5, [G(36, 1, 6666, 7)] = 6 } }
+    local n1, d1 = NS.BossNpc(fake, 1)
+    Check(n1 == 643 and d1 == nil and NS.BossNpc(fake, 2) == 1763 and NS.BossNpc(fake, 3) == 4242 and NS.BossNpc(fake, 4) == 9999
+        and NS.BossNpc(fake, 5) == nil and NS.BossNpc(fake, 6) == 6666 and NS.BossNpc(fake, 7) == nil,
+        "portraits: a boss's creature from Dungeon Journal, else from what was in the encounter")
+    grid:SetRun(fake)
+    FlushTimers()
+    Check(grid.heads[1].text:GetText() == "Called Something Else" and not grid.heads[1].face:IsShown() and not next(asked),
+        "portraits: a game without the portrait call keeps the names")
+    SetPortraitTextureFromCreatureDisplayID = function(tex, display)
+        rawset(tex, "GetTexture", function() return "face" .. display end)
+    end
+    ForeverDungeonJournalDB = { displayIDs = { [643] = 7001 } }
+    grid:SetRun(fake)
+    Check(grid.heads[1].face:IsShown() and grid.heads[1].text:GetText() == "" and grid.heads[1].face:GetTexture() == "face7001"
+        and LootLedgerDB.displays[643] == 7001, "portraits: a display Dungeon Journal already found is used at once")
+    Check(not grid.heads[2].face:IsShown() and grid.heads[2].text:GetText() == "Gilnid", "portraits: until the display is known the name stays")
+    for _ = 1, 6 do
+        FlushTimers()
+        grid:SetRun(fake)
+    end
+    Check(LootLedgerDB.displays[1763] == 7002 and LootLedgerDB.displays[4242] == 7003 and LootLedgerDB.displays[9999] == 7004
+        and asked[1763] == 1 and asked[4242] == 1, "portraits: the other displays are asked of a model, once each, and kept")
+    Check(grid.heads[2].face:IsShown() and grid.heads[2].face:GetTexture() == "face7002" and grid.heads[3].face:IsShown()
+        and grid.heads[4].face:GetTexture() == "face7004" and grid.heads[2].text:GetText() == "", "portraits: the heading is the boss's face")
+    Check(grid.cols[1].w == 36 and grid.cols[3].w == 36 and grid.cols[5].w == 64 and grid.heads[5]:GetWidth() == 62,
+        "portraits: a column with a face is narrow, one that needs its name is wider")
+    -- a rare spawn: Dungeon Journal lists Gilnid as one
+    Check(NS.BossRare(fake, 2) == true and NS.BossRare(fake, 1) == false and NS.BossRare(fake, 3) == false
+        and NS.RareOf("The Deadmines", { name = "Gilnid" }) == true and NS.RareOf("The Deadmines", { name = "Sneed" }) == false,
+        "rare: Dungeon Journal says which bosses are rare spawns")
+    Check(grid.heads[2].rare == true and #grid.heads[2].dragon == 3 and grid.heads[2].dragon[1]:IsShown() and grid.heads[2].dragon[3]:IsShown()
+        and grid.heads[2].face:GetWidth() == 20 and grid.cols[2].w == 42 and grid.heads[1].rare == false
+        and not grid.heads[1].dragon[1]:IsShown() and grid.heads[1].face:GetWidth() == 28,
+        "rare: its portrait is smaller and has the silver dragon around it, in a wider column")
+    fake.bosses[3].rare = true -- the game said so when it was fought
+    grid:SetRun(fake)
+    Check(NS.BossRare(fake, 3) == true and grid.heads[3].rare == true and grid.heads[3].dragon[2]:IsShown() and grid.cols[3].w == 42,
+        "rare: a boss the game called rare when it was fought has it too")
+    fake.bosses[3].rare = nil
+    grid:SetRun(fake)
+    Check(grid.heads[3].rare == false and not grid.heads[3].dragon[2]:IsShown() and grid.heads[3].face:GetWidth() == 28 and grid.cols[3].w == 36,
+        "rare: and a head goes back to plain for a boss that isn't")
+    Check(not grid.heads[5].face:IsShown() and grid.heads[5].text:GetText() == "Nobody Knows" and not grid.heads[6].face:IsShown()
+        and grid.heads[6].text:GetText() == "No Model" and asked[6666] == 3 and LootLedgerDB.displays[6666] == nil,
+        "portraits: a boss that can't be found keeps its name, and is asked for three times at most")
+    Check(not grid.heads[7].face:IsShown() and grid.heads[7].text:GetText():find("Trash", 1, true), "portraits: Trash stays a word")
+    TIP = {}
+    grid.heads[2]:GetScript("OnEnter")(grid.heads[2])
+    Check(TIP[1] == "Gilnid" and TIP[2] == "Rare spawn", "portraits: the name is in the heading's tooltip, and that it is a rare spawn")
+    TIP = nil
+    LootLedgerDB.portraits = false
+    grid:SetRun(fake)
+    Check(not grid.heads[1].face:IsShown() and grid.heads[1].text:GetText() == "Called Something Else", "portraits: switched off, the names are back")
+    LootLedgerDB.portraits = true
+    SetPortraitTextureFromCreatureDisplayID, ForeverDungeonJournalDB = nil, nil
+    CreateFrame = realCreate
+    NS.RefreshHistory()
+    FlushTimers()
+end
+
+-- brackets over the parts of one instance
+do
+    local keep = ForeverDungeonJournal_NS
+    ForeverDungeonJournal_NS = {
+        DB = {
+            ["Lower Blackrock Spire"] = { bosses = { { name = "Highlord Omokk", npcID = 9196 }, { name = "War Master Voone", npcID = 9237 } } },
+            ["Upper Blackrock Spire"] = { bosses = { { name = "The Beast", npcID = 10430 }, { name = "General Drakkisath", npcID = 10363 } } },
+        },
+        RUNLOG_ENCOUNTERS = { [267] = { "Lower Blackrock Spire", "Highlord Omokk" }, [280] = { "Upper Blackrock Spire", "General Drakkisath" } },
+        DUNGEON_SEARCH_ALIASES = { ["Lower Blackrock Spire"] = { "lbrs", "lower spire" } },
+    }
+    -- killed out of order, with one boss the Journal doesn't have
+    local brs = { group = 0, inst = "Blackrock Spire", roster = { Ann = "MAGE" },
+        bosses = { { id = 267, name = "Highlord Omokk", t = 0 }, { id = 9, name = "The Beast", t = 0 }, { id = 10, name = "Somebody Else", t = 0 },
+            { id = 11, name = "War Master Voone", t = 0 }, { id = 280, name = "General Drakkisath", t = 0 } },
+        loot = { { item = 70001, name = "Lower Thing", q = 4, to = "Ann", src = "boss", boss = 4, t = 0 },
+            { item = 70002, name = "Upper Thing", q = 4, to = "Ann", src = "boss", boss = 5, t = 0 } } }
+    Check(NS.BossWing(brs, 1) == "Lower Blackrock Spire" and NS.BossWing(brs, 2) == "Upper Blackrock Spire" and NS.BossWing(brs, 3) == nil
+        and NS.BossWing(brs, 4) == "Lower Blackrock Spire", "wings: a boss's part of the instance is the Journal dungeon it is listed under")
+    Check(NS.WingLabel("Lower Blackrock Spire", "Blackrock Spire") == "LBRS" and NS.WingLabel("Upper Blackrock Spire", "Blackrock Spire") == "Upper"
+        and NS.WingLabel("Dire Maul: East", "Dire Maul") == "East" and NS.WingLabel("Elsewhere", "Blackrock Spire") == "Elsewhere",
+        "wings: the heading is the Journal's short name, else the name without the instance's")
+    grid:SetRun(brs)
+    local names = {}
+    for i, col in ipairs(grid.cols) do names[i] = col.name end
+    Check(table.concat(names, ", ") == "Highlord Omokk, War Master Voone, The Beast, General Drakkisath, Somebody Else, Trash",
+        "wings: each part's bosses sit together, parts in the order they were started (" .. table.concat(names, ", ") .. ")")
+    local lower, upper = grid.wings[1], grid.wings[2]
+    Check(grid.top == 14 and lower and upper and lower:IsShown() and upper:IsShown() and not grid.wings[3]
+        and lower.text:GetText() == "LBRS" and upper.text:GetText() == "Upper", "wings: a bracket over each part, named")
+    Check(select(4, lower:GetPoint()) == 212 and lower:GetWidth() == 2 * 64 - 5 and select(4, upper:GetPoint()) == 210 + 128 + 2
+        and upper:GetWidth() == 2 * 64 - 5, "wings: a bracket spans its part's columns")
+    Check(select(5, grid.heads[1]:GetPoint()) == -16 and select(5, grid.rows[1]:GetPoint(1)) == -48,
+        "wings: the headings and rows start below the brackets")
+    local cells = grid.rows[1].cells
+    Check(cells[2].icons[1] and cells[2].icons[1].e.item == 70001 and cells[4].icons[1] and cells[4].icons[1].e.item == 70002
+        and not (cells[1].icons[1] and cells[1].icons[1]:IsShown()) and grid.people[1].kept == 2, "wings: drops stay with their boss, and Kept counts the whole instance")
+    TIP = {}
+    lower:GetScript("OnEnter")(lower)
+    Check(TIP[1] == "Lower Blackrock Spire" and TIP[2]:find("2 bosses", 1, true), "wings: the bracket's tooltip has the full name")
+    TIP = nil
+    -- only one part was run: it is simply the instance
+    brs.bosses = { brs.bosses[1], brs.bosses[4] }
+    brs.loot = {}
+    grid:SetRun(brs)
+    Check(grid.top == 0 and not lower:IsShown() and not upper:IsShown() and grid.cols[1].part == nil
+        and select(5, grid.heads[1]:GetPoint()) == -2 and select(5, grid.rows[1]:GetPoint(1)) == -34, "wings: one part alone gets no bracket")
+    ForeverDungeonJournal_NS = keep
+    NS.RefreshHistory()
+    FlushTimers()
+end
+
+ForeverDungeonJournal_NS, QuestieLoader, ItemTree = nil, nil, nil
+C_AddOns.IsAddOnLoaded = wasLoaded
+
+-- slash commands
+SlashCmdList.LOOTLEDGER("test")
+FlushTimers()
+Check(#db.runs == 6 and db.runs[6].test and #db.runs[6].loot == 13, "/ll test adds a sample run")
+SlashCmdList.LOOTLEDGER("test clear")
+Check(#db.runs == 5, "/ll test clear removes it")
+SlashCmdList.LOOTLEDGER("bank Alice Dawn")
+Check(NS.Group(NS.PICKUP).bank == "Alice Dawn" and g2.bank == "Bob Stonefist", "/ll bank sets the trash holder of the group being recorded for")
+SlashCmdList.LOOTLEDGER("bank none")
+Check(NS.Group(NS.PICKUP).bank == nil, "/ll bank none clears it")
+SlashCmdList.LOOTLEDGER("members raid")
+FlushTimers()
+Check(select(2, NS.MembersState()) == g2 and NS.TabShown("groups") and (NS.MembersState()):IsVisible(),
+    "/ll members opens the Raid groups tab on a raid group, found by the start of its name")
+SlashCmdList.LOOTLEDGER("")
+Check(NS.TabShown("loot"), "/ll on the Raid groups tab goes over to the loot history")
+SlashCmdList.LOOTLEDGER("start nosuchgroup")
+Check(NS.GroupRun() == nil, "/ll start with an unknown name starts nothing")
+SlashCmdList.LOOTLEDGER("status")
+SlashCmdList.LOOTLEDGER("")
+Check(not LootLedgerFrame:IsShown(), "/ll toggles the window")
+
+---------------------------------------------------------
+--  Planned raids, phases and a raid group's summary
+---------------------------------------------------------
+do
+    local wasNow, wasQuality = NOW, db.minQuality
+    db.minQuality = 2
+    local function At(y, m, d, hh, mm) return os.time({ year = y, month = m, day = d, hour = hh or 12, min = mm or 0, sec = 0 }) end
+
+    -- days
+    local sun = NS.DayNum(2026, 12, 6)
+    local y, m, d = NS.DayDate(sun)
+    Check(y == 2026 and m == 12 and d == 6 and NS.Weekday(sun) == 7 and NS.DayNum(1970, 1, 1) == 0 and NS.Weekday(0) == 4,
+        "days: 6 Dec 2026 is a Sunday and turns back into the same date")
+    Check(NS.DayNum(2028, 3, 1) - NS.DayNum(2028, 2, 28) == 2 and NS.DayNum(2027, 1, 1) - NS.DayNum(2026, 12, 31) == 1,
+        "days: a leap day and a new year")
+    Check(NS.DayOf(At(2026, 12, 6, 23, 59)) == sun and NS.DayTime(sun, 19, 30) == At(2026, 12, 6, 19, 30), "days: to a moment and back")
+
+    local pg = NS.NewGroup("Planners")
+    NS.AddMember(pg, "Ann One", "MAGE")
+    NS.AddMember(pg, "Bea Two", "PRIEST")
+    NS.AddMember(pg, "Cy Three", "ROGUE")
+
+    -- plans
+    NOW = At(2026, 12, 6)
+    Check(#db.plans == 0 and NS.NextRaid(pg.id) == nil and NS.NextRaidText(pg.id) == "Nothing planned.", "nothing planned to start with")
+    local wed = NS.DayNum(2026, 12, 9)
+    Check(NS.AddPlan(NS.PICKUP, { kind = "raid", inst = "Molten Core" }, wed, 20, 0, 0) == nil and #db.plans == 0,
+        "a plan needs a raid group")
+    local p = NS.AddPlan(pg.id, { kind = "raid", inst = "Molten Core" }, wed, 19, 30, 7)
+    Check(p and #db.plans == 1 and NS.PlanOn(p, wed) and NS.PlanOn(p, wed + 7) and not NS.PlanOn(p, wed + 1) and not NS.PlanOn(p, wed - 7),
+        "a weekly raid is on every week from its first day")
+    local occ = NS.NextRaid(pg.id)
+    Check(occ and occ.day == wed and not occ.now and NS.NextRaidText(pg.id):find("in 3 days", 1, true)
+        and NS.NextRaidText(pg.id):find("Molten Core", 1, true), "the next raid, three days off")
+    NOW = At(2026, 12, 9, 8)
+    Check(NS.NextRaidText(pg.id):find("today", 1, true), "on the day it says today")
+    NOW = At(2026, 12, 9, 21)
+    occ = NS.NextRaid(pg.id)
+    Check(occ.day == wed and occ.now and NS.NextRaidText(pg.id):find("On now", 1, true), "after the start time it is on now")
+    NOW = At(2026, 12, 10, 0, 15)
+    Check(NS.NextRaid(pg.id).day == wed and NS.NextRaid(pg.id).now, "still on past midnight")
+    NOW = At(2026, 12, 10, 1)
+    occ = NS.NextRaid(pg.id)
+    Check(occ.day == wed + 7 and not occ.now, "five hours after the start the next week's raid is shown")
+    NS.SkipPlanDay(p, wed + 7)
+    Check(NS.NextRaid(pg.id).day == wed + 14 and not NS.PlanOn(p, wed + 7), "one date taken out of a repeating raid")
+    NS.EndPlan(p, wed + 21)
+    Check(p.till == wed + 20 and NS.PlanOn(p, wed + 14) and not NS.PlanOn(p, wed + 21) and not NS.PlanOn(p, wed + 28), "a repeating raid ended from a date on")
+    local once = NS.AddPlan(pg.id, { kind = "raid", inst = "Onyxia's Lair" }, wed + 3, 20, 0, 0)
+    Check(#NS.DayPlans(wed + 3) == 1 and #NS.DayPlans(wed + 10) == 0 and NS.NextRaid(pg.id).plan == once, "a one-off raid is on its day only, and next when it comes first")
+
+    -- names to pick from, by type: the game's group finder first
+    C_LFGList = {
+        GetAvailableActivities = function(cat) return cat == 3 and { 1, 2 } or cat == 2 and { 3 } or {} end,
+        GetActivityInfoTable = function(id) return ({ { fullName = "Molten Core" }, { fullName = "Blackwing Lair" }, { fullName = "Stratholme" } })[id] end,
+    }
+    local raids, dungeons, has = NS.InstancesOf("raid"), NS.InstancesOf("dungeon"), {}
+    for _, n in ipairs(dungeons) do has[n] = true end
+    Check(raids[1] == "Blackwing Lair" and raids[2] == "Molten Core" and raids[3] == "Onyxia's Lair" and #raids == 3,
+        "raid names: the group finder's raids, then what was recorded or planned, each once")
+    Check(dungeons[1] == "Stratholme" and has["The Deadmines"] and not has["Molten Core"] and #NS.InstancesOf("pvp") == 0,
+        "dungeon names: the group finder's, then the recorded ones; no PvP names when the game gives none")
+    -- a client that answers with everything at once: sorted by the game's own category and PvP flag
+    C_LFGList = {
+        GetAvailableActivities = function(cat) return cat == nil and { 1, 2, 3, 4 } or {} end,
+        GetActivityInfoTable = function(id)
+            return ({ { fullName = "Molten Core", categoryID = 3 }, { fullName = "Stratholme", categoryID = 2 },
+                { fullName = "Warsong Gulch", categoryID = 8, isPvpActivity = true }, { fullName = "Elwynn Forest", categoryID = 1 } })[id]
+        end,
+    }
+    GetNumBattlegroundTypes = function() return 2 end
+    GetBattlegroundInfo = function(i) return ({ "Alterac Valley", "Warsong Gulch" })[i] end
+    local pvp = NS.InstancesOf("pvp")
+    Check(#pvp == 2 and pvp[1] == "Alterac Valley" and pvp[2] == "Warsong Gulch" and NS.InstancesOf("raid")[1] == "Molten Core"
+        and NS.InstancesOf("dungeon")[1] == "Stratholme", "names: battlegrounds from the game's list, quest zones left out")
+    -- the classic client's group finder, which is Forever's: its raids' category is 114, known by its name
+    ;(function()
+        local function Wait() NOW = NOW; GetTime = (function(t) return function() t = t + 10; return t end end)(GetTime and GetTime() or 0) end
+        local wasTime, wasFinder = GetTime, C_LFGList
+        Wait()
+        local acts = { { fullName = "Zul'Gurub", categoryID = 114, mapID = 309, maxNumPlayers = 20 }, { fullName = "Stratholme", categoryID = 2, mapID = 329, maxNumPlayers = 5 },
+            { fullName = "Upper Blackrock Spire", categoryID = 2, mapID = 229, maxNumPlayers = 10 }, { fullName = "Elwynn Forest", categoryID = 116, mapID = 0, maxNumPlayers = 0 },
+            { fullName = "Warsong Gulch", categoryID = 118, mapID = 489, maxNumPlayers = 10, isPvpActivity = true } }
+        RAIDS, DUNGEONS = "Raids", "Dungeons"
+        C_LFGList = {
+            GetAvailableCategories = function() return { 2, 114, 116, 118 } end,
+            GetLfgCategoryInfo = function(id) return { name = ({ [2] = "Dungeons", [114] = "Raids", [116] = "Quests & Zones", [118] = "Battlegrounds" })[id] } end,
+            GetAvailableActivities = function(cat) return cat == nil and { 1, 2, 3, 4, 5 } or {} end,
+            GetActivityInfoTable = function(id) return acts[id] end,
+        }
+        local raids, dungeons = NS.InstancesOf("raid"), NS.InstancesOf("dungeon")
+        Check(raids[1] == "Zul'Gurub" and dungeons[1] == "Stratholme" and dungeons[2] == "Upper Blackrock Spire" and NS.InstanceMap("Zul'Gurub") == 309,
+            "names: the raids' category is the one the game calls Raids, whatever its number; a ten-player dungeon stays a dungeon")
+        -- asked for by category, when the client answers nothing for everything at once
+        C_LFGList.GetAvailableActivities = function(cat) return cat == 114 and { 1 } or cat == 2 and { 2 } or {} end
+        Check(NS.InstancesOf("raid")[1] == "Zul'Gurub" and NS.InstancesOf("dungeon")[1] == "Stratholme", "names: or asked for by that category")
+        -- no names for the categories and no constant: an instance for more than a party is a raid
+        C_LFGList = { GetAvailableActivities = function(cat) return cat == nil and { 1, 2, 4, 5 } or {} end, GetActivityInfoTable = function(id) return acts[id] end }
+        raids = NS.InstancesOf("raid")
+        Check(raids[1] == "Zul'Gurub" and NS.InstancesOf("dungeon")[1] == "Stratholme" and NS.InstancesOf("pvp")[1] ~= nil
+            and (function() for _, n in ipairs(raids) do if n == "Warsong Gulch" or n == "Elwynn Forest" then return false end end return true end)(),
+            "names: without the category's name, a raid is known by its size; battlegrounds and zones are not raids")
+        -- the Dungeon Journal addon's raids
+        C_LFGList = nil
+        ForeverDungeonJournal_NS = {
+            RAIDS = { { key = "BARROW", page = "Barrow Deeps", size = 10 }, { key = "HYJAL", page = "Hyjal Summit", size = 20 } },
+            DB = { ["Hyjal Summit"] = { raidPage = true, bosses = {} }, ["The Barrow Deeps"] = { raidPage = true, bosses = {} },
+                ["Alcaz Prison"] = { bosses = {} }, ["Notes"] = {} },
+        }
+        local has, hasD, n = {}, {}, 0
+        for _, name in ipairs(NS.InstancesOf("raid")) do
+            has[name] = true
+            if name:find("Barrow Deeps", 1, true) then n = n + 1 end
+        end
+        for _, name in ipairs(NS.InstancesOf("dungeon")) do hasD[name] = true end
+        Check(has["Hyjal Summit"] and has["Barrow Deeps"] and n == 1 and not has["Alcaz Prison"] and not has["Notes"],
+            "names: the Dungeon Journal addon's raids are in the raid list, each once (with or without \"The\")")
+        Check(hasD["Alcaz Prison"] and not hasD["Hyjal Summit"] and not hasD["Barrow Deeps"] and not hasD["The Barrow Deeps"], "names: and its raids are not in the dungeon list")
+        ForeverDungeonJournal_NS, RAIDS, DUNGEONS = nil, nil, nil
+        GetTime, C_LFGList = wasTime, wasFinder
+    end)()
+
+    -- placeholders, notes and the label a plan gets
+    local function Label(what, long) return NS.PlanLabel({ kind = what.kind, inst = what.inst, note = what.note }, long) end
+    Check(Label({ kind = "raid" }) == "Raid placeholder" and Label({ kind = "dungeon" }) == "Dungeon placeholder"
+        and Label({ kind = "pvp" }) == "PvP placeholder" and Label({ kind = "other" }) == "Placeholder", "a placeholder says what type it holds a slot for")
+    Check(Label({ kind = "raid", note = "Karazhan" }) == "Raid: Karazhan" and Label({ kind = "other", note = "Guild meeting" }) == "Guild meeting"
+        and Label({ kind = "raid", inst = "Molten Core", note = "bring fire resist" }) == "Molten Core"
+        and Label({ kind = "raid", inst = "Molten Core", note = "bring fire resist" }, true):find("bring fire resist", 1, true),
+        "a note names a placeholder; on a picked raid it shows in the longer texts")
+    Check(NS.PlanKind({ inst = "Stratholme" }) == "dungeon" and NS.PlanKind({ inst = "Warsong Gulch" }) == "pvp"
+        and NS.PlanKind({ inst = "Somewhere Else" }) == "raid", "a plan from before there were types finds its type by its name")
+
+    -- the calendar
+    NOW = At(2026, 12, 6)
+    NS.SetViewGroup(pg.id)
+    SlashCmdList.LOOTLEDGER("calendar")
+    FlushTimers()
+    local cal, cells, dayList, form, w = NS.CalendarState()
+    Check(cal and cal:IsVisible() and LootLedgerFrame:IsShown() and NS.TabShown("calendar") and not NS.TabShown("loot")
+        and #cells == 42 and w.month:GetText() == "December 2026" and form.group == pg.id,
+        "/ll calendar opens the window on the calendar tab, at today's month, for the raid group shown")
+    local tabs = {}
+    for _, f in ipairs(ALL_FRAMES()) do
+        if rawget(f, "key") and rawget(f, "line") then tabs[f.key] = f end
+    end
+    Check(tabs.loot and tabs.calendar and tabs.calendar.line:IsShown() and not tabs.loot.line:IsShown()
+        and not runList:IsVisible(), "tabs: the calendar's tab is marked and the loot history is hidden")
+    tabs.loot:Click("LeftButton")
+    Check(NS.TabShown("loot") and runList:IsVisible() and not cal:IsVisible() and tabs.loot.line:IsShown(),
+        "tabs: clicking Loot history shows it and hides the calendar")
+    tabs.calendar:Click("LeftButton")
+    Check(NS.TabShown("calendar") and cal:IsVisible() and not runList:IsVisible() and form.group == pg.id,
+        "tabs: clicking Raid calendar brings it back")
+    Check(cells[1].day == NS.DayNum(2026, 11, 30) and cells[2].day == NS.DayNum(2026, 12, 1) and cells[7].day == sun,
+        "weeks start on Monday")
+    Check(cells[10].day == wed and cells[10].count == 1 and cells[10].lines[1].text:GetText():find("19:30", 1, true)
+        and cells[10].lines[1].text:GetText():find("Molten Core", 1, true), "a day shows its raid with the start time")
+    Check(cells[17].count == 0 and cells[24].count == 1 and cells[31].count == 0 and cells[13].count == 1,
+        "the weekly raid is on the days it runs, the one-off on its own")
+    cells[10]:GetScript("OnEnter")(cells[10])
+    cells[15]:Click("LeftButton")
+    Check(w.title:GetText():find("14 December", 1, true) and #dayList.data == 0 and w.save:GetText() == "Add to calendar" and not w.remove:IsShown(),
+        "clicking a day picks it")
+    Check(form.kind == "raid" and w.which:GetText() == "Raid" and w.inst:IsShown(), "the form starts on Raid")
+    w.inst:Click("LeftButton")
+    Check(FindMenu().data[1].value == false and FindMenu().data[2].value == "Molten Core", "the raid dropdown: Placeholder first, then the raids")
+    FindMenu().onPick("Molten Core")
+    w.kind:Click("LeftButton")
+    Check(#FindMenu().data == 4, "types: Dungeon, Raid, PvP, Other")
+    FindMenu().onPick("dungeon")
+    Check(form.kind == "dungeon" and form.inst == false and w.which:GetText() == "Dungeon", "changing the type clears the pick back to a placeholder")
+    w.inst:Click("LeftButton")
+    Check(FindMenu().data[2].value == "Stratholme", "the second dropdown lists that type")
+    FindMenu().onPick("Stratholme")
+    w.hour:Click("LeftButton")
+    FindMenu().onPick(21)
+    w.min:Click("LeftButton")
+    FindMenu().onPick(15)
+    w.every:Click("LeftButton")
+    FindMenu().onPick(0)
+    w.save:Click("LeftButton")
+    local made = db.plans[3]
+    Check(#db.plans == 3 and made.inst == "Stratholme" and made.kind == "dungeon" and made.note == nil and made.day == cells[15].day and made.hh == 21 and made.mm == 15
+        and made.every == 0 and made.group == pg.id, "the form adds a raid to the picked day")
+    Check(#dayList.data == 1 and cells[15].count == 1, "and it shows at once, in the day and in its list")
+    -- a placeholder with a note, on the day after
+    cells[16]:Click("LeftButton")
+    w.kind:Click("LeftButton")
+    FindMenu().onPick("raid")
+    w.note:SetText("the new raid, once it is listed")
+    w.note:GetScript("OnEnterPressed")(w.note)
+    w.save:Click("LeftButton")
+    local held = db.plans[4]
+    Check(#db.plans == 4 and held.kind == "raid" and held.inst == nil and held.note == "the new raid, once it is listed"
+        and cells[16].lines[1].text:GetText():find("Raid: the new raid", 1, true), "a placeholder with a note keeps the slot and says what for")
+    Check(form.note == "" and form.kind == "raid", "the note doesn't carry over to the next raid planned")
+    w.kind:Click("LeftButton")
+    FindMenu().onPick("other")
+    Check(not w.inst:IsShown() and not w.which:IsShown(), "Other has no second dropdown, only the note")
+    w.note:SetText("Guild meeting")
+    w.note:GetScript("OnEnterPressed")(w.note)
+    w.save:Click("LeftButton")
+    Check(#db.plans == 5 and db.plans[5].kind == "other" and db.plans[5].inst == nil and #dayList.data == 2
+        and dayList.rows[2].text:GetText():find("Guild meeting", 1, true), "Other is planned by its note")
+    w.kind:Click("LeftButton")
+    FindMenu().onPick("pvp")
+    Check(w.which:GetText() == "Battleground" and w.inst:IsShown(), "PvP has its own dropdown")
+    w.inst:Click("LeftButton")
+    Check(#FindMenu().data == 3 and FindMenu().data[2].value == "Alterac Valley", "with the battlegrounds")
+    NS.UI.CloseMenu()
+    NS.RemovePlan(db.plans[5])
+    NS.RemovePlan(held)
+    cells[15]:Click("LeftButton")
+    dayList.rows[1]:Click("LeftButton")
+    Check(select(6, NS.CalendarState()) and form.inst == "Stratholme" and form.kind == "dungeon" and form.hh == 21 and w.save:GetText() == "Save changes" and w.remove:IsShown(),
+        "clicking an event in the day's list loads it into the form")
+    w.hour:Click("LeftButton")
+    FindMenu().onPick(22)
+    w.save:Click("LeftButton")
+    Check(#db.plans == 3 and made.hh == 22 and dayList.data[1].plan == made, "saving changes the raid instead of adding one")
+    w.remove:Click("LeftButton")
+    Check(#db.plans == 2 and #dayList.data == 0 and cells[15].count == 0, "a one-off raid is removed outright")
+    cells[24]:Click("LeftButton")
+    dayList.rows[1]:Click("LeftButton")
+    w.remove:Click("LeftButton")
+    Check(FindMenu():IsShown() and #FindMenu().data == 3, "removing a repeating raid asks which dates")
+    FindMenu().onPick("one")
+    Check(#db.plans == 2 and p.skip[wed + 14] and cells[24].count == 0 and cells[10].count == 1, "only that date goes")
+    -- changing a raid that is already planned: one date, that date and the later ones, or all
+    do
+        local mon = NS.DayNum(2026, 12, 7)
+        local wk = NS.AddPlan(pg.id, { kind = "raid" }, mon, 20, 0, 7)
+        FlushTimers()
+        local function Editing() return (select(6, NS.CalendarState())) end
+        cells[15]:Click("LeftButton")
+        Check(not Editing() and w.save:GetText() == "Add to calendar" and not w.open:IsShown() and not w.members:IsShown() and not w.remove:IsShown()
+            and #dayList.data == 1 and w.head:GetText() == "New event" and w.add:IsShown() and form.note == "" and not cells[15].lines[1].sel:IsShown(),
+            "edit: clicking a day with an event on it lists it and opens on the form that adds")
+        dayList.rows[1]:Click("LeftButton")
+        Check(Editing() and Editing().plan == wk and w.save:GetText() == "Save changes" and w.open:IsShown() and w.members:IsShown() and w.remove:IsShown()
+            and w.head:GetText():find("Selected", 1, true) and NS.TabShown("calendar") and cells[15].lines[1].sel:IsShown(),
+            "edit: clicking an event in the day's list selects it, ready to change")
+        w.add:Click("LeftButton")
+        Check(not Editing() and w.save:GetText() == "Add to calendar" and w.head:GetText() == "New event" and w.title:GetText():find("14 December", 1, true)
+            and not w.remove:IsShown() and #dayList.data == 1, "edit: Add event goes back to a new event on the same day")
+        cells[16]:Click("LeftButton")
+        Check(not Editing() and w.save:GetText() == "Add to calendar" and not w.open:IsShown(), "edit: an empty day opens on the form that adds")
+        cells[15]:Click("LeftButton")
+        dayList.rows[1]:Click("LeftButton")
+        -- typed, and Save clicked with the cursor still in the note box
+        w.note.HasFocus = function() return true end
+        w.note:SetText("Karazhan, first night")
+        w.save:Click("LeftButton")
+        w.note.HasFocus = nil
+        Check(FindMenu():IsShown() and #FindMenu().data == 3 and FindMenu().data[1].label:find("14 Dec", 1, true) and wk.note == nil,
+            "edit: saving a change to a repeating raid asks which dates first")
+        FindMenu().onPick("one")
+        NS.UI.CloseMenu()
+        FlushTimers()
+        local one = db.plans[#db.plans]
+        Check(one ~= wk and one.day == mon + 7 and one.every == 0 and one.note == "Karazhan, first night" and one.kind == "raid" and one.hh == 20
+            and wk.skip[mon + 7] and wk.note == nil and #NS.DayPlans(mon + 7) == 1 and NS.PlanOn(wk, mon + 14),
+            "edit: only that date gets the note, typed with the cursor still in the box; the other dates stay as they were")
+        Check(Editing() and Editing().plan == one and form.every == 0 and cells[15].lines[1].text:GetText():find("Raid: Karazhan", 1, true)
+            and not cells[22].lines[1].text:GetText():find("Karazhan", 1, true), "edit: the calendar shows it on that day only, still picked")
+        cells[29]:Click("LeftButton")
+        dayList.rows[1]:Click("LeftButton")
+        w.note:SetText("Gruul from here on")
+        w.note:GetScript("OnEnterPressed")(w.note)
+        w.hour:Click("LeftButton")
+        FindMenu().onPick(19)
+        w.save:Click("LeftButton")
+        FindMenu().onPick("later")
+        NS.UI.CloseMenu()
+        FlushTimers()
+        local later = db.plans[#db.plans]
+        Check(later ~= wk and later ~= one and later.day == mon + 21 and later.every == 7 and later.note == "Gruul from here on" and later.hh == 19
+            and wk.till == mon + 20 and wk.hh == 20 and wk.note == nil and NS.PlanOn(wk, mon + 14) and not NS.PlanOn(wk, mon + 21)
+            and NS.PlanOn(later, mon + 28) and #NS.DayPlans(mon + 21) == 1 and #NS.DayPlans(mon + 28) == 1,
+            "edit: that date and the later ones change; the earlier dates keep the old plan")
+        Check(Editing() and Editing().plan == later and cells[36].lines[1].text:GetText():find("19:00", 1, true)
+            and cells[22].lines[1].text:GetText():find("20:00", 1, true), "edit: and the calendar shows both")
+        local n = #db.plans
+        w.note:SetText("Gruul and Magtheridon")
+        w.note:GetScript("OnEnterPressed")(w.note)
+        w.save:Click("LeftButton")
+        FindMenu().onPick("all")
+        NS.UI.CloseMenu()
+        FlushTimers()
+        Check(later.note == "Gruul and Magtheridon" and #db.plans == n and later.day == mon + 21, "edit: every date changes the plan itself")
+        cells[15]:Click("LeftButton")
+        dayList.rows[1]:Click("LeftButton")
+        w.note:SetText("")
+        w.note:GetScript("OnEnterPressed")(w.note)
+        w.save:Click("LeftButton")
+        Check(one.note == nil and not FindMenu():IsShown() and #db.plans == n, "edit: a one-off raid changes without a question, and a note can be emptied")
+        cells[29].lines[1]:Click("LeftButton")
+        Check(Editing() and Editing().plan == later and w.title:GetText():find("28 December", 1, true) and NS.TabShown("calendar"),
+            "edit: a click on an event in a day picks the day and selects the event")
+        -- over to the loot history, from the button
+        cells[15]:Click("LeftButton")
+        dayList.rows[1]:Click("LeftButton")
+        w.open:Click("LeftButton")
+        local osel = select(2, NS.HistoryState())
+        Check(NS.TabShown("loot") and osel.planned and osel.occ.plan == one and not osel.isNext, "open: the button takes the picked raid to the loot history")
+        -- a click on an event, in the day's list or in a day, selects it; the form's button goes to its group
+        local og2 = NS.NewGroup("Clicked Group")
+        local theirs = NS.AddPlan(og2.id, { kind = "raid", note = "theirs" }, mon + 21, 23, 0, 0)
+        NS.ShowCalendar(pg.id, mon + 21)
+        FlushTimers()
+        Check(#dayList.data == 2 and dayList.data[2].plan == theirs and dayList.onDouble == nil and not Editing(), "open: the day's list has both groups' events, none selected")
+        dayList.rows[2]:Click("LeftButton")
+        Check(NS.TabShown("calendar") and Editing() and Editing().plan == theirs and form.group == og2.id
+            and cells[29].lines[2].sel:IsShown() and not cells[29].lines[1].sel:IsShown(),
+            "open: a click in the day's list selects the event and stays on the calendar")
+        w.members:Click("LeftButton")
+        Check(NS.TabShown("groups") and select(2, NS.MembersState()) == og2, "open: Open group shows the event's group on the Groups tab")
+        NS.ShowCalendar(pg.id, mon + 21)
+        FlushTimers()
+        cells[29].lines[1]:Click("LeftButton")
+        Check(NS.TabShown("calendar") and Editing() and Editing().plan == later and cells[29].lines[1].sel:IsShown() and not cells[29].lines[2].sel:IsShown(),
+            "open: a click on an event in a day selects it too")
+        w.members:Click("LeftButton")
+        Check(NS.TabShown("groups") and select(2, NS.MembersState()) == pg, "open: each event opens its own group")
+        NS.ShowCalendar(pg.id, mon + 21)
+        FlushTimers()
+        TIP = {}
+        cells[29].lines[1]:GetScript("OnEnter")(cells[29].lines[1])
+        Check(table.concat(TIP, " | "):find("Click to select event.", 1, true) and not table.concat(TIP, " | "):find("group:", 1, true),
+            "open: the tooltip of an event in a day says what the click does")
+        TIP = {}
+        w.add:GetScript("OnEnter")(w.add)
+        Check(w.add:GetText() == "Add event" and TIP[1] == "Click to start a new event on this day." and w.new == nil and w.members:GetText() == "Open group",
+            "add: Add event is by the day's name, and there is no Plan another")
+        TIP = nil
+        NS.RemovePlan(theirs)
+        NS.DeleteGroup(og2.id)
+        FlushTimers()
+        NS.ShowCalendar(pg.id, mon)
+        -- the same through the functions
+        local tmp = NS.AddPlan(pg.id, { kind = "raid" }, mon + 1, 20, 0, 7)
+        Check(NS.EditPlanFrom(tmp, mon + 1, pg.id, { kind = "raid", note = "x" }, 20, 0, 7) == tmp and tmp.note == "x" and not tmp.till,
+            "edit: from its first date on is the whole plan")
+        NS.EditPlan(tmp, pg.id, { kind = "raid" }, 20, 0, 0, mon + 15)
+        Check(tmp.day == mon + 15 and tmp.every == 0 and tmp.note == nil, "edit: a repeating raid made a one-off keeps the date it was changed on")
+        local short = NS.AddPlan(pg.id, { kind = "raid" }, mon + 2, 20, 0, 7)
+        short.till = mon + 8
+        n = #db.plans
+        local only = NS.EditPlanDay(short, mon + 2, pg.id, { kind = "raid", note = "y" }, 20, 0)
+        Check(only and only ~= short and #db.plans == n and not NS.PlanStands(short, mon + 2) and NS.PlanStands(only, mon + 2),
+            "edit: a repeating raid with one date left, changed on its own, leaves no empty plan behind")
+        Check(NS.EditPlanDay(wk, mon + 3, pg.id, { kind = "raid" }, 20, 0) == nil and NS.EditPlanFrom(wk, mon + 28, pg.id, { kind = "raid" }, 20, 0, 7) == nil,
+            "edit: a date the raid isn't on changes nothing")
+        for _, x in ipairs({ wk, one, later, tmp, only }) do NS.RemovePlan(x) end
+        FlushTimers()
+        Check(#db.plans == 2, "edit: the test's plans are gone again")
+    end
+    NS.ShowCalendar(pg.id, NS.DayNum(2027, 1, 15))
+    Check(w.month:GetText() == "January 2027" and cells[1].day == NS.DayNum(2026, 12, 28), "another month")
+    SlashCmdList.LOOTLEDGER("")
+    Check(LootLedgerFrame:IsShown() and NS.TabShown("loot"), "/ll on the calendar tab goes over to the loot history")
+    SlashCmdList.LOOTLEDGER("calendar")
+    SlashCmdList.LOOTLEDGER("calendar")
+    Check(not LootLedgerFrame:IsShown() and not cal:IsVisible(), "/ll calendar on the calendar tab closes the window")
+    NS.ShowHistory("loot")
+    Check(NS.TabShown("loot"), "opened again, the window is on the loot history")
+    LootLedgerFrame:Hide()
+
+    -- phases
+    local t1 = At(2026, 11, 20, 20)
+    NOW = t1
+    local r1 = NS.NewRun({ group = pg.id, inst = "Molten Core", kind = "raid" })
+    r1.bosses[1] = { name = "Lucifron", t = t1 }
+    r1.roster = { ["Ann One"] = "MAGE", ["Bea Two"] = "PRIEST", ["Dee Pug"] = "HUNTER" }
+    r1.loot = {
+        { item = 16800, name = "Arcanist Boots", q = 4, to = "Ann One", cls = "MAGE", src = "boss", boss = 1, t = t1, how = "need", roll = 88 },
+        { item = 16805, name = "Felheart Gloves", q = 4, to = "Dee Pug", cls = "HUNTER", src = "boss", boss = 1, t = t1, how = "ml" },
+        { item = 7909, name = "Aquamarine", q = 2, to = "Bea Two", cls = "PRIEST", src = "trash", t = t1, how = "loot", tag = "bank" },
+        { item = 2589, name = "Linen Cloth", q = 1, to = "Ann One", cls = "MAGE", src = "trash", t = t1, how = "loot" },
+    }
+    local function By(list)
+        local by = {}
+        for _, x in ipairs(list) do by[x.name] = x end
+        return by
+    end
+    local people, sessions = NS.PhaseSummary(pg, 1)
+    local by = By(people)
+    Check(sessions == 1 and #people == 4 and people[1].name == "Ann One" and people[2].name == "Dee Pug" and people[3].name == "Bea Two"
+        and people[4].name == "Cy Three", "summary: every member, plus whoever else got something, most kept first")
+    Check(by["Ann One"].kept == 1 and by["Ann One"].q[4] == 1 and #by["Ann One"].loot == 1 and by["Bea Two"].kept == 0 and by["Bea Two"].bank == 1
+        and by["Cy Three"].kept == 0, "summary: kept counts leave out held loot and what the quality setting hides")
+    Check(by["Ann One"].runs == 1 and by["Cy Three"].runs == 0 and by["Ann One"].member and not by["Dee Pug"].member,
+        "summary: sessions attended, and who isn't a member")
+    Check(#NS.Phases(pg) == 1 and NS.PhaseSpan(pg, 1) == "everything so far" and not NS.UndoPhase(pg), "a group starts with one phase")
+    NOW = t1 + 7 * 86400
+    local ph = NS.StartPhase(pg)
+    Check(#NS.Phases(pg) == 2 and ph.name == "Phase 2" and ph.t == NOW and #NS.PhaseRuns(pg, 1) == 1 and #NS.PhaseRuns(pg, 2) == 0
+        and #NS.PhaseRuns(pg) == 1, "a new phase starts now: earlier sessions stay in the old one")
+    Check(NS.PhaseSpan(pg, 1):find("up to", 1, true) and NS.PhaseSpan(pg, 2):find("since", 1, true), "phases say what they cover")
+    NOW = NOW + 3600
+    local r2 = NS.NewRun({ group = pg.id, inst = "Molten Core", kind = "raid" })
+    r2.roster = { ["Ann One"] = "MAGE", ["Cy Three"] = "ROGUE" }
+    r2.loot = { { item = 16821, name = "Nightslayer Chestpiece", q = 4, to = "Cy Three", cls = "ROGUE", src = "trash", t = NOW, how = "greed", roll = 12 } }
+    people = NS.PhaseSummary(pg, 2)
+    by = By(people)
+    Check(#people == 3 and people[1].name == "Cy Three" and by["Ann One"].kept == 0 and by["Ann One"].runs == 1 and not by["Dee Pug"],
+        "summary: a new phase counts from zero")
+    people, sessions = NS.PhaseSummary(pg, nil)
+    by = By(people)
+    Check(sessions == 2 and #people == 4 and by["Ann One"].kept == 1 and by["Cy Three"].kept == 1 and by["Ann One"].runs == 2,
+        "summary: all phases together")
+
+    -- the summary in the window
+    NS.ShowHistory("loot")
+    NS.SetViewGroup(pg.id)
+    FlushTimers()
+    local _, hsel, _, hruns, hgrid, _, pane = NS.HistoryState()
+    Check(hruns[1].summary and hsel == hruns[1] and #hruns == 4 and pane:IsShown() and not hgrid:IsShown(),
+        "window: the raid group opens on its summary")
+    -- the next raid from the calendar is the second line of the list
+    local nextRow = hruns[2]
+    Check(nextRow.planned and nextRow.draft and nextRow.inst == "Molten Core" and nextRow.start == NS.NextRaid(pg.id).t and hruns[3] == r2
+        and runList.rows[2].line:find("next", 1, true) and runList.rows[2].line:find("Molten Core", 1, true),
+        "window: the group's next planned raid is listed under the summary")
+    TIP = {}
+    runList.rows[2]:GetScript("OnEnter")(runList.rows[2])
+    Check(table.concat(TIP, " | "):find("Planned in the calendar, every week", 1, true) and table.concat(TIP, " | "):find("In 12 days", 1, true),
+        "window: its tooltip says when and how often (" .. table.concat(TIP, " | ") .. ")")
+    TIP = nil
+    LootLedgerDB.view = "list"
+    runList.rows[2]:Click("LeftButton")
+    FlushTimers()
+    _, hsel, _, hruns, hgrid, _, pane = NS.HistoryState()
+    Check(hsel == nextRow and hgrid:IsShown() and not pane:IsShown() and #hgrid.people == 3 and hgrid.people[1].name == "Ann One"
+        and #hgrid.cols == 1, "window: picked, it shows the group's members as the roster, whatever the view")
+    runList.rows[2]:Click("RightButton")
+    Check(FindMenu():IsShown() and #FindMenu().data == 1, "window: right-click offers the calendar")
+    FindMenu().onPick("open")
+    Check(NS.TabShown("calendar") and select(5, NS.CalendarState()).title:GetText():find("09 December", 1, true)
+        and select(4, NS.CalendarState()).group == pg.id, "window: and opens it on that day for that group")
+    NS.ShowHistory("loot")
+    local late = NOW
+    NOW = At(2026, 12, 9, 21)
+    NS.RefreshHistory()
+    Check(nextRow.occ.now and runList.rows[2].line:find("now", 1, true), "window: once it has started the line says now")
+    NOW = late
+    -- from the calendar to a planned raid's page
+    do
+        local d1 = NS.DayOf(t1)
+        local was = NS.AddPlan(pg.id, { kind = "raid", inst = "Molten Core" }, d1, 20, 0, 0)
+        local gone = NS.AddPlan(pg.id, { kind = "raid", note = "called off" }, d1 - 7, 20, 0, 0)
+        FlushTimers()
+        Check(NS.PlanSession(NS.DayPlans(d1)[1]) == r1 and NS.PlanSession(NS.DayPlans(d1 - 7)[1]) == nil
+            and NS.PlanSession(NS.DayPlans(wed)[1]) == nil, "open: a planned raid finds the session recorded that evening")
+        local function Line(day)
+            NS.ShowCalendar(pg.id, day)
+            local _, cc = NS.CalendarState()
+            for _, c in ipairs(cc) do
+                if c.day == day then return c.lines[1] end
+            end
+        end
+        -- right-click a raid in a day, then the form's button
+        local function Open(day)
+            Line(day):Click("RightButton")
+            w.open:Click("LeftButton")
+            FlushTimers()
+        end
+        Open(d1)
+        _, hsel, _, hruns = NS.HistoryState()
+        Check(NS.TabShown("loot") and hsel == r1 and #hruns == 4, "open: clicking a raid that was run opens its session")
+        Open(d1 - 7)
+        _, hsel, _, hruns, hgrid = NS.HistoryState()
+        Check(NS.TabShown("loot") and hsel.planned and hsel.past and hsel.occ.plan == gone and hruns[3] == hsel and #hruns == 5 and hruns[2] == nextRow
+            and runList.rows[3].line:find("missed", 1, true) and hgrid:IsShown() and #hgrid.people == 3,
+            "open: one nothing was recorded for gets a line of its own, with the members")
+        TIP = {}
+        runList.rows[3]:GetScript("OnEnter")(runList.rows[3])
+        Check(table.concat(TIP, " | "):find("Nothing was recorded", 1, true), "open: and its tooltip says so")
+        TIP = nil
+        Open(wed + 3)
+        _, hsel, _, hruns, hgrid = NS.HistoryState()
+        Check(hsel.planned and not hsel.past and not hsel.isNext and hsel.occ.plan == once and #hruns == 5 and hruns[3] == hsel
+            and runList.rows[3].line:find("planned", 1, true) and runList.rows[2].line:find("next", 1, true)
+            and #hgrid.people == 3, "open: a later raid opens on its own line under the next one, with the members to invite")
+        Open(wed)
+        _, hsel, _, hruns = NS.HistoryState()
+        Check(hsel == nextRow and #hruns == 4, "open: the next raid opens on the line the group has anyway")
+        Open(wed + 3)
+        LootLedgerFrame:Hide()
+        NS.ShowHistory("loot")
+        NS.SetViewGroup(pg.id) -- opened afresh the window shows the group being played in
+        FlushTimers()
+        _, hsel, _, hruns = NS.HistoryState()
+        Check(#hruns == 4 and hsel == hruns[1] and hruns[2] == nextRow, "open: closing the window takes that extra line away again")
+        NS.RemovePlan(was)
+        NS.RemovePlan(gone)
+        FlushTimers()
+    end
+    db.gridSort = "most" -- these were written for most loot kept first
+    runList.rows[1]:Click("LeftButton")
+    FlushTimers()
+    _, hsel, _, hruns, hgrid, _, pane = NS.HistoryState()
+    local data = pane.list.data
+    Check(#data == 3 and data[1].p.name == "Cy Three" and pane.count:GetText() == "1 session, 1 loot",
+        "window: the members with the newest phase's totals")
+    Check(pane.next:GetText():find("Next:", 1, true) and pane.next:GetText():find("Molten Core", 1, true)
+        and pane.phaseDD.text:GetText():find("Phase 2", 1, true), "window: the next planned raid and the phase are named")
+    pane.list.rows[1]:Click("LeftButton")
+    data = pane.list.data
+    Check(#data == 4 and data[2].e and data[2].e.to == "Cy Three" and data[2].run == r2, "window: clicking a player lists their drops")
+    TIP = {}
+    pane.list.rows[2]:GetScript("OnEnter")(pane.list.rows[2])
+    pane.list.rows[1]:GetScript("OnEnter")(pane.list.rows[1])
+    TIP = nil
+    pane.list.rows[2]:Click("RightButton")
+    Check(FindMenu():IsShown(), "window: right-click on a listed drop opens its menu")
+    NS.UI.CloseMenu()
+    pane.list.rows[1]:Click("LeftButton")
+    Check(#pane.list.data == 3, "window: clicking again folds them away")
+    pane.expand:Click("LeftButton")
+    Check(#pane.list.data == 6 and pane.list.data[4].none and pane.expand:GetText() == "Collapse all",
+        "window: expand all, with a line for players who got nothing")
+    pane.expand:Click("LeftButton")
+    Check(#pane.list.data == 3 and pane.expand:GetText() == "Expand all", "window: collapse all")
+    pane.phaseDD:Click("LeftButton")
+    Check(#FindMenu().data == 3, "window: the phase dropdown lists both phases and all of them")
+    FindMenu().onPick(1)
+    Check(#pane.list.data == 4 and pane.list.data[1].p.name == "Ann One" and pane.count:GetText() == "1 session, 2 loot",
+        "window: an older phase can be looked at")
+    pane.phaseDD:Click("LeftButton")
+    FindMenu().onPick(0)
+    Check(#pane.list.data == 4 and pane.count:GetText() == "2 sessions, 3 loot", "window: or all phases together")
+    pane.newPhase:GetScript("OnEnter")(pane.newPhase)
+    NOW = NOW + 600
+    pane.newPhase:Click("LeftButton")
+    Check(#FindMenu().data == 2, "window: New phase offers to start one or undo the newest")
+    FindMenu().onPick("start")
+    FlushTimers()
+    Check(#NS.Phases(pg) == 3 and #pane.list.data == 3 and pane.list.data[1].p.kept == 0 and pane.phaseDD.text:GetText():find("Phase 3", 1, true),
+        "window: a new phase starts from zero and is the one shown")
+    pane.newPhase:Click("LeftButton")
+    FindMenu().onPick("undo")
+    FlushTimers()
+    Check(#NS.Phases(pg) == 2 and pane.list.data[1].p.name == "Cy Three", "window: undoing it puts the totals back")
+    LootLedgerDB.view = "grid"
+    runList.rows[3]:Click("LeftButton")
+    FlushTimers()
+    _, hsel, _, hruns, hgrid, _, pane = NS.HistoryState()
+    Check(hsel == r2 and hgrid:IsShown() and not pane:IsShown(), "window: a session below the summary still opens as the grid")
+    -- other raid groups counted along: the same players, the same dates
+    do
+        local ten = NS.NewGroup("Ten")
+        local early = NS.NewRun({ group = ten.id, inst = "Zul'Gurub", kind = "raid" })
+        early.start = t1 + 3600 -- in the first phase
+        early.loot = { { item = 19900, name = "Zulian Stone Axe", q = 4, to = "Ann One", cls = "MAGE", src = "trash", t = early.start, how = "need" } }
+        local late = NS.NewRun({ group = ten.id, inst = "Zul'Gurub", kind = "raid" })
+        late.loot = {
+            { item = 19901, name = "Zulian Slicer", q = 4, to = "Cy Three", cls = "ROGUE", src = "trash", t = late.start, how = "need" },
+            { item = 19902, name = "Zulian Scepter", q = 4, to = "Zed Elsewhere", cls = "PRIEST", src = "trash", t = late.start, how = "need" },
+            { item = 19903, name = "Zulian Headdress", q = 4, to = "Ann One", cls = "MAGE", src = "trash", t = late.start, how = "ml", tag = "de" },
+        }
+        NS.SetAlso(pg, pg.id, true)
+        NS.SetAlso(pg, NS.PICKUP, true)
+        Check(#NS.AlsoGroups(pg) == 0, "combine: only other raid groups can be counted along")
+        local alone = By((NS.PhaseSummary(pg, 2)))
+        NS.SetAlso(pg, ten.id, true)
+        local list, n, others = NS.PhaseSummary(pg, 2)
+        local both = By(list)
+        Check(#others == 1 and others[1] == ten and n == 1 and #list == 3 and not both["Zed Elsewhere"],
+            "combine: the other group adds to the players listed, nobody new")
+        Check(alone["Cy Three"].kept == 1 and both["Cy Three"].kept == 2 and both["Cy Three"].own == 1 and both["Cy Three"].from[ten.id] == 1
+            and #both["Cy Three"].loot == 2 and both["Ann One"].kept == 0 and both["Ann One"].de == 1,
+            "combine: kept is the total, split into this group and the other")
+        both = By((NS.PhaseSummary(pg, 1)))
+        Check(both["Ann One"].kept == 2 and both["Ann One"].from[ten.id] == 1 and both["Cy Three"].kept == 0,
+            "combine: the other group's sessions count in the phase their date falls in")
+        runList.rows[1]:Click("LeftButton")
+        FlushTimers()
+        Check(pane:IsVisible() and pane.combine:GetText() == "Combined: +1" and pane.count:GetText():find("other groups counted", 1, true),
+            "window: the summary says other groups are counted")
+        Check(pane.list.data[1].p.name == "Cy Three" and pane.list.rows[1].note:GetText():find("Ten", 1, true)
+            and pane.list.rows[1].note:GetText():find("Planners", 1, true), "window: each player's total is split by group")
+        TIP = {}
+        pane.list.rows[1]:GetScript("OnEnter")(pane.list.rows[1])
+        Check(table.concat(TIP, " | "):find("Ten = 1 loot", 1, true) and table.concat(TIP, " | "):find("Planners = 1 loot", 1, true),
+            "window: the tooltip has the split too")
+        TIP = nil
+        pane.list.rows[1]:Click("LeftButton")
+        local other
+        for _, row in ipairs(pane.list.rows) do
+            if row.item and row.item.e and row.item.group == ten then other = row end
+        end
+        Check(#pane.list.data == 5 and other and other.from:GetText():find("Ten", 1, true), "window: a drop from the other group is listed with that group's name")
+        pane.list.rows[1]:Click("LeftButton")
+        pane.combine:GetScript("OnEnter")(pane.combine)
+        pane.combine:Click("LeftButton")
+        local menu = FindMenu()
+        Check(menu:IsShown() and menu.data[#menu.data].value == "none" and #menu.data == #NS.Groups(), "window: Combine lists the other raid groups")
+        menu.onPick("none")
+        FlushTimers()
+        Check(#NS.AlsoGroups(pg) == 0 and pane.combine:GetText() == "Combine" and pane.list.data[1].p.kept == 1
+            and pane.count:GetText() == "1 session, 1 loot", "window: Only this group puts it back")
+        pane.combine:Click("LeftButton")
+        FindMenu().onPick(ten.id)
+        FlushTimers()
+        Check(pg.also[ten.id] and pane.list.data[1].p.kept == 2, "window: picking a group counts it along")
+        NS.DeleteGroup(ten.id)
+        FlushTimers()
+        Check(#NS.AlsoGroups(pg) == 0 and pane.list.data[1].p.kept == 1, "combine: a deleted group stops counting")
+        runList.rows[3]:Click("LeftButton")
+        FlushTimers()
+    end
+
+    -- roles: tank, healer, melee, ranged, per raid group
+    NS.SetRaidRole(pg, "Bea Two", "heal")
+    NS.SetRaidRole(pg, "Cy Three", "nonsense")
+    NS.SetRaidRole(NS.Group(NS.PICKUP), "Ann One", "tank")
+    Check(NS.RaidRole(pg, "Bea Two") == "heal" and NS.RaidRole(pg, "Cy Three") == nil and not NS.Group(NS.PICKUP).roles
+        and NS.RaidRoleLabel("heal") == "Healer" and NS.RaidRoleRank("tank") < NS.RaidRoleRank("heal") and NS.RaidRoleRank(nil) == 5,
+        "roles: one of four per player, raid groups only")
+    Check(db.memberSort == "role", "editor: the member list is sorted by role and main spec until another order is picked")
+    db.memberSort = "name"
+    NS.ShowMembers(pg)
+    FlushTimers()
+    local mpage, mg, mdata = NS.MembersState()
+    local mlist
+    for _, f in ipairs(ALL_FRAMES()) do
+        if rawget(f, "data") == mdata then mlist = f end
+    end
+    Check(NS.TabShown("groups") and mpage:IsVisible() and mg == pg and #mdata == 3 and mdata[1].name == "Ann One" and mdata[2].role == "heal"
+        and mlist.rows[2].mark:GetText() == NS.RoleIcon("heal", 14) and mlist.rows[2].main:GetText() == "|cff555555-|r"
+        and mlist.rows[2].off:GetText() == "" and mlist.rows[2].de:GetText() == "",
+        "editor tab: the members with their roles")
+    Check(mlist.rows[1].num:GetText() == "|cff8888881|r" and mlist.rows[2].num:GetText() == "|cff8888882|r" and mlist.rows[3].num:GetText() == "|cff8888883|r"
+        and mdata[3].n == 3 and select(4, mlist.rows[1].num:GetPoint(1)) < select(4, mlist.rows[1].text:GetPoint(1)),
+        "editor tab: each line has its number in front, counting the members")
+    mlist.rows[1]:Click("LeftButton")
+    Check(FindMenu():IsShown() and #FindMenu().data == 4 and FindMenu().data[1].value == "role:spec:arcane" and FindMenu().data[3].value == "role:spec:frost"
+        and FindMenu().data[4].value == "role:+de" and FindMenu().data[4].label == "Also: Disenchanter",
+        "editor: clicking a member offers their class's specs and disenchanter")
+    FindMenu().onPick("role:ranged")
+    -- disenchanter: held on top of the role, one per group
+    local wasDe = pg.de
+    FindMenu().onPick("role:+de")
+    FlushTimers()
+    mdata = select(3, NS.MembersState())
+    Check(pg.de == "Ann One" and NS.RaidRole(pg, "Ann One") == "ranged" and mdata[1].de and NS.RaidRoleText(pg, "Ann One") == ("|cffffd100DE|r " .. NS.RoleIcon("ranged", 15))
+        and mlist.rows[1].mark:GetText() == NS.RoleIcon("ranged", 14) and mlist.rows[1].de:GetText() == "|cffffd100DE|r",
+        "roles: disenchanter is held along with the raid role, and DE stands left of the icons")
+    Check(select(4, mlist.rows[1].num:GetPoint(1)) < select(4, mlist.rows[1].mark:GetPoint(1))
+        and select(4, mlist.rows[1].mark:GetPoint(1)) < select(4, mlist.rows[1].text:GetPoint(1))
+        and select(4, mlist.rows[1].text:GetPoint(1)) + 112 <= select(4, mlist.rows[1].de:GetPoint(1)),
+        "roles: the role's symbol stands between the number and the name")
+    Check(select(4, mlist.rows[1].de:GetPoint(1)) < select(4, mlist.rows[1].main:GetPoint(1))
+        and select(4, mlist.rows[1].main:GetPoint(1)) < select(4, mlist.rows[1].off:GetPoint(1)), "roles: in the member list DE is left of Main and Offspec")
+    mlist.rows[1]:Click("LeftButton")
+    Check(#FindMenu().data == 5 and FindMenu().data[5].value == "role:+de" and FindMenu().data[5].label:find("take off", 1, true),
+        "roles: the menu says the player is the disenchanter")
+    do
+        local m = FindMenu()
+        local function Rule(i) return m.rows[i].rule ~= nil and m.rows[i].rule:IsShown() end
+        Check(m.data[3].line and m.data[5].line and not m.data[4].line and m.data[4].value == "role:spec:" and m.data[4].label == "No spec"
+            and Rule(3) and not Rule(1) and not Rule(4) and not Rule(5),
+            "roles: a rule under the specs, none under the menu's last line; a role from before specs can be taken off")
+    end
+    NS.UI.CloseMenu()
+    mlist.rows[3]:Click("LeftButton")
+    FindMenu().onPick("role:+de")
+    FlushTimers()
+    Check(pg.de == "Cy Three" and NS.RaidRoleText(pg, "Cy Three") == "|cffffd100DE|r" and NS.RaidRoleText(pg, "Ann One") == NS.RoleIcon("ranged", 15)
+        and NS.RaidRoleText(pg, "Bea Two") == NS.RoleIcon("heal", 15), "roles: a group has one disenchanter, and a player can be it without a raid role")
+    mlist.rows[3]:Click("LeftButton")
+    FindMenu().onPick("role:+de")
+    FlushTimers()
+    Check(pg.de == nil and NS.RaidRoleText(pg, "Cy Three") == "|cff555555-|r", "roles: picking it again takes it off")
+    NS.SetRole("de", wasDe, nil, pg)
+    FlushTimers()
+    mlist.rows[3]:Click("RightButton")
+    Check(#FindMenu().data >= 5, "editor: right-click has the roles as well as invite and remove")
+    FindMenu().onPick("role:tank")
+    FlushTimers()
+    mdata = select(3, NS.MembersState())
+    Check(mdata[1].name == "Ann One" and mdata[1].role == "ranged" and mdata[3].role == "tank", "editor: roles are set, the list still by name")
+    local sortDD
+    for _, f in ipairs(ALL_FRAMES()) do
+        local t = rawget(f, "text")
+        if t and rawget(f, "Refresh") and t.GetText and t:GetText() == "Name" and f:IsVisible() then sortDD = f end
+    end
+    Check(sortDD ~= nil, "editor: there is a sort dropdown")
+    if sortDD then
+        sortDD:Click("LeftButton")
+        FindMenu().onPick("role")
+    end
+    mdata = select(3, NS.MembersState())
+    Check(db.memberSort == "role" and mdata[1].name == "Cy Three" and mdata[2].name == "Bea Two" and mdata[3].name == "Ann One",
+        "editor: sorted by role, tanks first, then healers, melee, ranged")
+    mlist.rows[1]:Click("LeftButton")
+    Check(#FindMenu().data == 5 and FindMenu().data[1].value == "role:spec:assassination" and FindMenu().data[4].value == "role:spec:",
+        "editor: a player with a role and no spec is offered the specs, not roles")
+    -- a second role: Cy Three tanks, and can heal
+    FindMenu().onPick("role:2:heal")
+    FlushTimers()
+    mdata = select(3, NS.MembersState())
+    local main, second = NS.RaidRoles(pg, "Cy Three")
+    Check(main == "tank" and second == "heal" and NS.RaidRole(pg, "Cy Three") == "tank" and type(pg.roles["Cy Three"]) == "table"
+        and NS.RaidRoleText(pg, "Cy Three") == (NS.RoleIcon("tank", 15) .. " " .. NS.RoleIcon("heal", 11)) and mdata[1].name == "Cy Three" and mlist.rows[1].mark:GetText() == NS.RoleIcon("tank", 14) and mlist.rows[1].main:GetText() == "|cff555555-|r" and mlist.rows[1].off:GetText() == NS.RoleIcon("heal", 15),
+        "roles: a second role is held with the main one, and the list still sorts by the main one")
+    Check(not mlist.rows[1].divider:IsShown() and mlist.rows[2].divider:IsShown() and mlist.rows[3].divider:IsShown() and mdata[2].first and mdata[3].first,
+        "editor: sorted by role, a line stands between one role's players and the next")
+    local roleLine
+    for _, f in ipairs(ALL_FRAMES()) do
+        for _, region in ipairs({ f:GetRegions() }) do
+            local t = region.GetText and region:GetText()
+            if type(t) == "string" and t:find("Tanks|r 1", 1, true) then roleLine = t end
+        end
+    end
+    Check(roleLine and roleLine:find("Healers|r 1|cff888888+1|r", 1, true), "editor: second roles are counted after the main ones (" .. tostring(roleLine) .. ")")
+    TIP = {}
+    mlist.rows[1]:GetScript("OnEnter")(mlist.rows[1])
+    local tipText = table.concat(TIP, "; ")
+    Check(tipText:find("Role: Tank; Second role: Healer", 1, true), "editor: the tooltip names both roles (" .. tipText .. ")")
+    TIP = nil
+    -- the roles themselves are in the menu of a player whose class isn't known
+    pg.members["Cy Three"] = false
+    local plain = NS.RaidRoleMenu({}, pg, "Cy Three")
+    pg.members["Cy Three"] = "ROGUE"
+    Check(#plain == 9 and plain[1].value == "role:tank" and plain[4].line and plain[5].value == "role:2:heal" and plain[5].label:find("take off", 1, true)
+        and plain[7].line and plain[8].value == "role:" and plain[9].value == "role:+de",
+        "roles: a player of no known class is offered the roles, the second one marked")
+    mlist.rows[1]:Click("LeftButton")
+    -- picking the second role as the main one swaps them
+    FindMenu().onPick("role:heal")
+    main, second = NS.RaidRoles(pg, "Cy Three")
+    Check(main == "heal" and second == "tank" and NS.RaidRoleText(pg, "Cy Three") == (NS.RoleIcon("heal", 15) .. " " .. NS.RoleIcon("tank", 11)),
+        "roles: the second role picked as the main one swaps the two")
+    NS.SetRaidRole(pg, "Cy Three", "melee")
+    main, second = NS.RaidRoles(pg, "Cy Three")
+    Check(main == "melee" and second == "tank", "roles: another main role keeps the second")
+    NS.SetSecondRole(pg, "Cy Three", "melee")
+    Check(select(2, NS.RaidRoles(pg, "Cy Three")) == "tank", "roles: the second role can't be the main one")
+    NS.SetSecondRole(pg, "Cy Three", "tank")
+    Check(select(2, NS.RaidRoles(pg, "Cy Three")) == nil and pg.roles["Cy Three"] == "melee", "roles: picking the second role again takes it off")
+    NS.SetSecondRole(pg, "Bea Two", "tank")
+    NS.SetRaidRole(pg, "Cy Three", "tank")
+    FlushTimers()
+    mlist.rows[1]:Click("LeftButton")
+    FindMenu().onPick("role:")
+    FlushTimers()
+    mdata = select(3, NS.MembersState())
+    Check(NS.RaidRole(pg, "Cy Three") == nil and pg.roles["Cy Three"] == nil and mdata[3].name == "Cy Three" and mdata[1].name == "Bea Two",
+        "editor: No role takes both off, and players without a role sort last")
+    NS.SetSecondRole(pg, "Bea Two", nil)
+    NS.ShowHistory("loot")
+    runList.rows[1]:Click("LeftButton")
+    FlushTimers()
+    Check(pane:IsVisible() and not mpage:IsVisible() and pane.heads.kept.text:GetText():find(" v", 1, true) and pane.sort:IsVisible()
+        and pane.sort.text:GetText() == "Most loot" and pane.heads.kept.label == "Loot", "summary: Order players by is over it too, and its heading is marked")
+    pane.heads.role:Click("LeftButton")
+    data = pane.list.data
+    Check(db.gridSort == "role" and db.summarySort == nil and pane.sort.text:GetText() == "Role"
+        and data[1].p.name == "Bea Two" and data[2].p.name == "Ann One" and data[3].p.name == "Cy Three"
+        and pane.heads.role.text:GetText():find(" v", 1, true) and not pane.heads.kept.text:GetText():find(" v", 1, true)
+        and pane.list.rows[1].role:GetText() == NS.RoleIcon("heal", 15) and not pane.list.rows[1].divider:IsShown() and pane.list.rows[2].divider:IsShown(),
+        "summary: clicking the Role heading sorts by role, with a line between the roles")
+    pane.list.rows[3]:Click("RightButton")
+    Check(FindMenu():IsShown() and #FindMenu().data == 4 and FindMenu().data[1].value == "role:spec:assassination" and FindMenu().data[4].value == "role:+de",
+        "summary: right-click on a player offers the specs and disenchanter")
+    FindMenu().onPick("role:+de")
+    FlushTimers()
+    data = pane.list.data
+    Check(pg.de == "Cy Three" and pane.list.rows[3].role:GetText() == "|cffffd100DE|r" and not pane.list.rows[3].text:GetText():find("DE", 1, true),
+        "summary: the disenchanter is shown in the Role column")
+    NS.SetRole("de", nil, nil, pg)
+    FindMenu().onPick("role:tank")
+    FlushTimers()
+    data = pane.list.data
+    Check(NS.RaidRole(pg, "Cy Three") == "tank" and data[1].p.name == "Cy Three" and data[1].p.role == "tank", "summary: the role is set and the list re-sorts")
+    pane.heads.name:Click("LeftButton")
+    Check(pane.list.data[1].p.name == "Ann One" and pane.list.data[3].p.name == "Cy Three", "summary: by name")
+    Check(db.gridSort == "name" and pane.sort.text:GetText() == "Name" and pane.heads.name.text:GetText():find(" v", 1, true), "summary: which is the grid's order too")
+    pane.heads.runs:Click("LeftButton")
+    Check(db.summarySort == "runs" and db.gridSort == "name" and pane.sort.text:GetText() == "Most sessions" and pane.heads.runs.text:GetText():find(" v", 1, true),
+        "summary: by a column of its own, which leaves the grid's order alone")
+    pane.heads.kept:Click("LeftButton")
+    Check(db.gridSort == "most" and db.summarySort == nil and pane.list.data[1].p.name == "Cy Three", "summary: and back to most kept")
+    pane.heads.kept:Click("LeftButton")
+    Check(db.gridSort == "least" and pane.list.data[3].p.name == "Cy Three" and pane.heads.kept.text:GetText():find(" ^", 1, true)
+        and pane.sort.text:GetText() == "Least loot", "summary: Kept again is least first")
+    -- from the dropdown: by class, and by the layout's parties with a line between them
+    pane.sort:Click("LeftButton")
+    Check(FindMenu():IsShown() and #FindMenu().data == 9 and FindMenu().data[1].value == "role" and FindMenu().data[9].value == "bank",
+        "summary: the dropdown has the grid's orders and the list's own")
+    FindMenu().onPick("class")
+    FlushTimers()
+    local got = {}
+    for i, row in ipairs(pane.list.data) do got[i] = row.p.name:match("^%S+") .. (row.first and "|" or "") end
+    Check(db.gridSort == "class" and table.concat(got, " ") == "Ann Bea| Cy|" and not pane.heads.kept.text:GetText():find("|cffffffff", 1, true),
+        "summary: by class, a line between the classes (" .. table.concat(got, " ") .. ")")
+    NS.PlaceMember(pg, "Cy Three", 1)
+    NS.PlaceMember(pg, "Ann One", 6)
+    db.gridSort = "party"
+    pane:Refresh()
+    got = {}
+    for i, row in ipairs(pane.list.data) do got[i] = row.p.name:match("^%S+") .. (row.first and "|" or "") end
+    Check(table.concat(got, " ") == "Cy Ann| Bea|", "summary: by party, the bench last, a line between them (" .. table.concat(got, " ") .. ")")
+    NS.ClearSlots(pg)
+    db.gridSort, db.summarySort = "role", nil
+    pane:Refresh()
+    NS.ConfirmMember(pg, "Bea Two", "Bea Twoo", "PRIEST")
+    Check(NS.RaidRole(pg, "Bea Twoo") == "heal" and NS.RaidRole(pg, "Bea Two") == nil, "roles: a typed name's role follows it to the real name")
+    NS.RemoveMember(pg, "Bea Twoo")
+    Check(pg.roles["Bea Twoo"] == nil, "roles: taken off the list, the role goes too")
+    db.memberSort = "name"
+    FlushTimers()
+
+    local eg = NS.NewGroup("Nobody yet")
+    NS.SetViewGroup(eg.id)
+    FlushTimers()
+    Check(pane:IsShown() and pane.empty:IsShown() and #pane.list.data == 0 and pane.next:GetText() == "Nothing planned."
+        and #select(4, NS.HistoryState()) == 1, "window: a raid group with no members and nothing planned has only its summary")
+    NS.DeleteGroup(eg.id)
+    NS.DeleteGroup(pg.id)
+    FlushTimers()
+    Check(#db.plans == 0 and NS.ViewGroup().pickup and not pane:IsShown(), "deleting a raid group takes its planned raids with it")
+    LootLedgerFrame:Hide()
+    NOW, db.minQuality = wasNow, wasQuality
+end
+
+---------------------------------------------------------
+--  The group page's layout: type, size, parties, slots
+---------------------------------------------------------
+do
+    local lg = NS.NewGroup("Layout")
+    local classes = { ["Ada Tank"] = "WARRIOR", ["Bo Heal"] = "PRIEST", ["Cal Melee"] = "ROGUE", ["Dee Ranged"] = "WARRIOR", ["Eve None"] = "DRUID" }
+    for _, name in ipairs({ "Ada Tank", "Bo Heal", "Cal Melee", "Dee Ranged", "Eve None", "Fay Six", "Gus Seven" }) do
+        NS.AddMember(lg, name, classes[name])
+    end
+    NS.SetRaidRole(lg, "Ada Tank", "tank")
+    NS.SetRaidRole(lg, "Bo Heal", "heal")
+    NS.SetRaidRole(lg, "Cal Melee", "melee")
+    NS.SetRaidRole(lg, "Dee Ranged", "ranged")
+    FlushTimers()
+    Check(NS.GroupKind(lg) == "raid" and NS.GroupSize(lg) == 10 and NS.PartyCount(lg) == 2, "layout: a group is a raid of ten until told otherwise")
+    Check(NS.PlaceMember(lg, "Ada Tank", 1) and NS.PlaceMember(lg, "Bo Heal", 2) and NS.SlotOf(lg, "Bo Heal") == 2 and NS.PartyOf(lg, "Bo Heal") == 1,
+        "layout: a member is put in a slot")
+    Check(not NS.PlaceMember(lg, "Nobody Here", 3) and not NS.PlaceMember(lg, "Cal Melee", 11) and not NS.PlaceMember(lg, "Cal Melee", 0),
+        "layout: only members, and only slots the size has")
+    NS.PlaceMember(lg, "Ada Tank", 2)
+    Check(lg.slots[2] == "Ada Tank" and lg.slots[1] == "Bo Heal", "layout: onto a taken slot, the two swap")
+    NS.PlaceMember(lg, "Cal Melee", 1)
+    Check(lg.slots[1] == "Cal Melee" and NS.SlotOf(lg, "Bo Heal") == nil, "layout: from the bench onto a taken slot, the other goes to the bench")
+    Check(table.concat(NS.Bench(lg), ",") == "Bo Heal,Dee Ranged,Eve None,Fay Six,Gus Seven", "layout: the bench is in role order (" .. table.concat(NS.Bench(lg), ",") .. ")")
+    NS.PlaceMember(lg, "Dee Ranged", 7)
+    NS.SetGroupSize(lg, 20)
+    Check(NS.GroupSize(lg) == 20 and NS.PartyCount(lg) == 4 and NS.SlotOf(lg, "Dee Ranged") == 7 and NS.PartyOf(lg, "Dee Ranged") == 2,
+        "layout: a raid of twenty is four parties")
+    NS.PlaceMember(lg, "Eve None", 18)
+    NS.SetGroupSize(lg, 10)
+    Check(NS.SlotOf(lg, "Eve None") == nil and lg.slots[18] == nil and NS.SlotOf(lg, "Dee Ranged") == 7, "layout: made smaller, whoever stood past the size is on the bench")
+    NS.SetGroupKind(lg, "dungeon")
+    Check(NS.GroupSize(lg) == 5 and NS.PartyCount(lg) == 1 and NS.SlotOf(lg, "Dee Ranged") == nil and NS.SlotOf(lg, "Ada Tank") == 2,
+        "layout: a dungeon group is one party of five")
+    NS.SetGroupKind(lg, "raid")
+    Check(NS.GroupSize(lg) == 10 and NS.GroupKind(lg) == "raid", "layout: back to a raid, the size picked is kept")
+    local n = NS.PlaceEveryone(lg)
+    Check(n == 5 and lg.slots[1] == "Cal Melee" and lg.slots[2] == "Ada Tank" and lg.slots[3] == "Bo Heal" and lg.slots[4] == "Dee Ranged"
+        and lg.slots[7] == "Gus Seven" and #NS.Bench(lg) == 0, "layout: Place everyone fills the empty slots from the bench, placed players stay")
+    NS.ConfirmMember(lg, "Gus Seven", "Gus Seventh", "MAGE")
+    Check(lg.slots[7] == "Gus Seventh", "layout: a typed name's slot follows it to the real name")
+    NS.RemoveMember(lg, "Gus Seventh")
+    Check(lg.slots[7] == nil, "layout: taken off the list, the slot is free")
+    NS.ClearSlots(lg)
+    Check(next((NS.GroupSlots(lg))) == nil and #NS.Bench(lg) == 6, "layout: cleared, everyone is on the bench")
+    lg.size = nil
+    for _, name in ipairs({ "Hal Eight", "Ian Nine", "Jo Ten", "Kim Eleven", "Lou Twelve" }) do NS.AddMember(lg, name) end
+    Check(NS.GroupSize(lg) == 15, "layout: with no size picked, the smallest that holds the list")
+    for _, name in ipairs({ "Hal Eight", "Ian Nine", "Jo Ten", "Kim Eleven", "Lou Twelve" }) do NS.RemoveMember(lg, name) end
+    NS.SetGroupSize(lg, 10)
+
+    -- the page
+    NS.db.memberSort = "name"
+    NS.ShowMembers(lg)
+    FlushTimers()
+    local page, onPage, rows, _, _, parts = NS.MembersState()
+    local function Rows() rows = select(3, NS.MembersState()) end
+    local function Over(f, on) rawset(f, "IsMouseOver", on and function() return true end or nil) end
+    local function Drag(from, onto)
+        from:GetScript("OnDragStart")(from)
+        if onto then Over(onto, true) end
+        from:GetScript("OnDragStop")(from)
+        if onto then Over(onto, false) end
+    end
+    Check(page:IsVisible() and onPage == lg and NS.TabShown("groups") and #parts.boxes == 2 and parts.boxes[1]:IsShown() and parts.boxes[2]:IsShown()
+        and parts.slots[10] and not parts.slots[11] and parts.boxes[1].title:GetText() == "Group 1" and parts.boxes[1].count:GetText() == "0/5"
+        and parts.slots[1].text:GetText():find("empty", 1, true), "page: a raid of ten is two parties of five empty slots")
+    Check(#rows == 6 and parts.list.maxRows == 21 and parts.roleText:GetText():find("Whole list, 6", 1, true)
+        and parts.roleText:GetText():find("Tanks|r 1", 1, true) and parts.roleText:GetText():find("No role 2", 1, true),
+        "page: with nobody placed the counts are the whole list's (" .. tostring(parts.roleText:GetText()) .. ")")
+    Check(parts.classText:GetText():find("Warrior|r 2", 1, true) and parts.classText:GetText():find("|cff555555Mage 0|r", 1, true)
+        and parts.classText:GetText():find("Druid|r 1", 1, true) and parts.classText:GetText():find("Class not known 1", 1, true),
+        "page: the classes it has, and the ones it has none of in grey (" .. tostring(parts.classText:GetText()) .. ")")
+    -- an empty slot: pick from the bench
+    parts.slots[3]:Click("LeftButton")
+    Check(FindMenu():IsShown() and #FindMenu().data == 6 and FindMenu().data[1].value == "Ada Tank" and FindMenu().data[1].label:find("Tank", 1, true),
+        "page: clicking an empty slot lists the bench, tanks first")
+    FindMenu().onPick("Ada Tank")
+    FlushTimers()
+    Rows()
+    Check(lg.slots[3] == "Ada Tank" and parts.slots[3].name == "Ada Tank" and parts.slots[3].text:GetText():find("Ada Tank", 1, true)
+        and parts.slots[3].role:GetText() == NS.RoleIcon("tank", 15) and parts.boxes[1].count:GetText() == "1/5" and rows[1].party == 1
+        and parts.list.rows[1].party:GetText():find("G1", 1, true) and parts.list.rows[2].party:GetText() == "",
+        "page: the pick stands in the slot, and the list says which party")
+    Check(parts.roleText:GetText():find("In the layout, 1 of 10", 1, true) and parts.roleText:GetText():find("Tanks|r 1", 1, true)
+        and parts.roleText:GetText():find("Healers|r 0", 1, true) and parts.classText:GetText():find("Warrior|r 1", 1, true),
+        "page: once someone is placed the counts are the layout's")
+    -- dragging
+    local bo = parts.list.rows[2]
+    Check(bo.item.name == "Bo Heal", "page: the list is by name")
+    Drag(bo, parts.slots[6])
+    Check(lg.slots[6] == "Bo Heal", "drag: a player from the list onto a slot stands there")
+    NS.UI.CloseMenu()
+    bo:Click("LeftButton")
+    parts.slots[1]:Click("LeftButton")
+    Check(not FindMenu():IsShown(), "drag: letting go is no click")
+    FlushTimers()
+    bo:Click("LeftButton")
+    Check(FindMenu():IsShown(), "drag: the next click is one again")
+    NS.UI.CloseMenu()
+    Drag(parts.slots[3], parts.slots[6])
+    FlushTimers()
+    Check(lg.slots[6] == "Ada Tank" and lg.slots[3] == "Bo Heal" and parts.slots[6].name == "Ada Tank", "drag: slot onto slot swaps the two")
+    Drag(parts.slots[3], nil)
+    FlushTimers()
+    Check(lg.slots[3] == "Bo Heal", "drag: let go over nothing, nothing moves")
+    Drag(parts.list.rows[3], parts.list)
+    FlushTimers()
+    Check(NS.SlotOf(lg, "Cal Melee") == nil, "drag: a benched player dropped on the list stays benched")
+    Drag(parts.slots[6], parts.list)
+    FlushTimers()
+    Rows()
+    Check(NS.SlotOf(lg, "Ada Tank") == nil and parts.slots[6].name == nil and rows[1].party == nil, "drag: a placed player onto the list goes to the bench")
+    -- a filled slot's menus
+    parts.slots[3]:Click("LeftButton")
+    local d = FindMenu().data
+    Check(FindMenu():IsShown() and d[1].value:find("^role:") and d[#d].value == "unplace", "page: a filled slot offers the roles and taking the player out")
+    Check(d[#d - 1].value == "role:+de" and FindMenu().rows[#d - 1].rule:IsShown() and FindMenu().rows[5].rule:IsShown()
+        and not (FindMenu().rows[#d].rule and FindMenu().rows[#d].rule:IsShown()),
+        "page: with more lines after it, the disenchanter line has a rule under it too")
+    FindMenu().onPick("unplace")
+    FlushTimers()
+    Check(NS.SlotOf(lg, "Bo Heal") == nil and parts.boxes[1].count:GetText() == "0/5", "page: taken out of the layout")
+    parts.list.rows[5]:Click("RightButton")
+    d = FindMenu().data
+    local has = {}
+    for _, item in ipairs(d) do has[item.value] = true end
+    Check(parts.list.rows[5].item.name == "Eve None" and has.place and has.remove and not has.unplace, "page: right-click on a benched player offers the first free slot")
+    FindMenu().onPick("place")
+    FlushTimers()
+    Check(lg.slots[1] == "Eve None", "page: and puts them in it")
+    -- what the group brings (Buffs.lua)
+    Check(NS.RoleIcon("tank", 15) == "|TInterface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES:15:15:0:0:64:64:0:19:22:41|t" and NS.RoleIcon(nil) == ""
+        and NS.RoleIcon("ranged"):find("INV_Weapon_Bow_07:14:14", 1, true), "roles: each has an icon to put in a line")
+    local function Item(sections, key, name)
+        for _, section in ipairs(sections) do
+            if section.key == key then
+                for _, item in ipairs(section.items) do
+                    if item.name == name then return item end
+                end
+            end
+        end
+    end
+    local bs = NS.BuffSummary({
+        { name = "W1", cls = "WARRIOR", role = "tank" }, { name = "W2", cls = "WARRIOR", role = "melee" },
+        { name = "S1", cls = "SHAMAN", role = "heal" }, { name = "H1", cls = "HUNTER", role = "ranged" },
+        { name = "D1", cls = "DRUID" }, { name = "P1", cls = "PRIEST", role = "heal" }, { name = "X1" },
+    })
+    Check(#bs == 5 and bs[1].key == "buffs" and Item(bs, "buffs", "Battle Shout").state == "yes" and #Item(bs, "buffs", "Battle Shout").sure == 2
+        and Item(bs, "buffs", "Arcane Intellect").state == "no", "buffs: a class's buff is had with one of the class, and missing without")
+    Check(Item(bs, "buffs", "Windfury Totem").state == "yes" and Item(bs, "buffs", "Grace of Air Totem").state == "no"
+        and Item(bs, "buffs", "Grace of Air Totem").need == 2, "buffs: the second air totem takes two shamans")
+    Check(Item(bs, "buffs", "Trueshot Aura").state == "maybe" and Item(bs, "buffs", "Leader of the Pack").state == "maybe"
+        and Item(bs, "debuffs", "Thunder Clap").state == "yes" and Item(bs, "debuffs", "Thunder Clap").maybe[1] == "W2"
+        and Item(bs, "single", "Power Infusion").state == "maybe", "buffs: what hangs on a spec is a maybe, unless the role settles it")
+    Check(#Item(bs, "utility", "Interrupts").sure == 3 and #Item(bs, "utility", "Interrupts").maybe == 1 and #Item(bs, "cooldowns", "Healing").sure == 2
+        and #Item(bs, "cooldowns", "Defensives").sure == 2 and #Item(bs, "cooldowns", "Defensives").maybe == 1, "buffs: utility and cooldowns are counted")
+    -- the same thing under another name: W1 has Demoralizing Shout, so the druid's
+    -- Roar (it hangs on the spec) and the paladin's Vindication (nobody) aren't needed
+    Check(Item(bs, "debuffs", "Demoralizing Shout").covered == nil and Item(bs, "debuffs", "Demoralizing Roar").state == "maybe"
+        and Item(bs, "debuffs", "Demoralizing Roar").covered == "Demoralizing Shout" and Item(bs, "debuffs", "Vindication").state == "no"
+        and Item(bs, "debuffs", "Vindication").covered == "Demoralizing Shout" and bs[2].covered == 2,
+        "same: one that is had covers the others that give the same")
+    Check(Item(bs, "buffs", "Leader of the Pack").covered == nil and Item(bs, "buffs", "Moonkin Aura").covered == nil and bs[1].covered == 0
+        and Item(bs, "debuffs", "Curse of Recklessness").covered == nil and Item(bs, "debuffs", "Faerie Fire").state == "yes",
+        "same: a maybe covers nothing, and the two armor debuffs are each their own")
+    -- a spec settles what a role leaves open
+    do
+        local ok = true
+        for _, section in ipairs(NS.BUFFS) do
+            for _, def in ipairs(section) do
+                for i = 2, #def do
+                    local rule = def[i]
+                    if (rule.yes ~= nil or rule.maybe ~= nil) ~= (rule.spec ~= nil) then ok = false end
+                    for word in (rule.spec or ""):gmatch("%S+") do
+                        local found = false
+                        for _, spec in ipairs(NS.SPECS[rule[1]]) do found = found or spec.key == word end
+                        if not found then ok = false end
+                    end
+                end
+            end
+        end
+        local count = 0
+        for _, list in pairs(NS.SPECS) do count = count + #list end
+        Check(ok and count == 28 and #NS.SPECS.DRUID == 4, "spec: every rule that hangs on a role or a spec names its specs, and they are specs of its class")
+        local sp = NS.BuffSummary({
+            { name = "H1", cls = "HUNTER", role = "ranged", spec = "survival" }, { name = "W1", cls = "WARRIOR", role = "melee", spec = "fury" },
+            { name = "D1", cls = "DRUID", spec = "balance" }, { name = "P1", cls = "PRIEST", role = "heal", spec = "discipline" },
+            { name = "W2", cls = "WARRIOR", role = "tank", spec = "arms" },
+        })
+        Check(Item(sp, "buffs", "Trueshot Aura").state == "no" and #Item(sp, "buffs", "Trueshot Aura").maybe == 0
+            and Item(sp, "single", "Power Infusion").state == "yes" and Item(sp, "buffs", "Moonkin Aura").state == "yes"
+            and Item(sp, "debuffs", "Insect Swarm").state == "yes" and Item(sp, "buffs", "Leader of the Pack").covered == "Moonkin Aura",
+            "spec: a player with a spec is a yes or a no, never a maybe")
+        local def, clap = Item(sp, "cooldowns", "Defensives"), Item(sp, "debuffs", "Thunder Clap")
+        Check(#def.sure == 2 and #def.maybe == 0 and def.sure[1] == "H1" and def.sure[2] == "D1" and #clap.sure == 1 and clap.sure[1] == "W2"
+            and #clap.maybe == 0 and Item(sp, "debuffs", "Sunder Armor").state == "yes" and #Item(sp, "utility", "Interrupts").sure == 2,
+            "spec: and it goes before the role: an Arms tank has Thunder Clap, and no tank's defensives")
+    end
+    local function Row(key, name)
+        for _, c in ipairs(parts.buffs[key]) do
+            if c.item and c.item.name == name then return c end
+        end
+    end
+    local motw, lotp, shout = Row("buffs", "Mark of the Wild"), Row("buffs", "Leader of the Pack"), Row("buffs", "Battle Shout")
+    Check(#parts.buffBoxes == 4 and parts.buffBoxes[1]:IsShown() and parts.buffHeads.buffs.title:GetText() == "Raid-wide buffs"
+        and parts.buffHeads.buffs.tally:GetText() == "1/12" and parts.buffHeads.utility.tally:GetText() == ""
+        and parts.buffHeads.cooldowns.title:GetText() == "Cooldowns" and #parts.buffs.buffs == 12 and #parts.buffs.debuffs == 13
+        and #parts.buffs.utility == 8 and #parts.buffs.single == 3 and #parts.buffs.cooldowns == 2,
+        "page: what the layout brings is a table, a box for each kind (" .. tostring(parts.buffHeads.buffs.tally:GetText()) .. ")")
+    Check(motw.state == "yes" and motw.iconOf:find("ReadyCheck-Ready", 1, true) and motw.name:GetText() == "|cffffffffMark of the Wild|r"
+        and lotp.state == "maybe" and lotp.iconOf:find("ReadyCheck-Waiting", 1, true) and lotp.name:GetText():find("|cffffd100", 1, true)
+        and shout.state == "no" and shout.iconOf:find("ReadyCheck-NotReady", 1, true) and shout.name:GetText():find("|cffff5555", 1, true),
+        "page: a buff has a tick, a question mark or a cross")
+    Check(Row("utility", "Curse removal").count:GetText() == "|cff40ff401|r" and Row("utility", "Curse removal").name:GetText() == "Curse removal"
+        and Row("utility", "Tranq Shot").count:GetText() == "|cffff55550|r" and Row("utility", "Tranq Shot").name:GetText():find("|cffff5555", 1, true)
+        and parts.buffNote:GetText():find("guildsforever", 1, true) and parts.buffNote:GetText():find("ReadyCheck-Waiting:12", 1, true),
+        "page: utility and cooldowns have the number who bring them (" .. tostring(Row("utility", "Curse removal").count:GetText()) .. ")")
+    TIP = {}
+    motw:GetScript("OnEnter")(motw)
+    local tip1 = table.concat(TIP, " | ")
+    TIP = {}
+    lotp:GetScript("OnEnter")(lotp)
+    local tip2 = table.concat(TIP, " | ")
+    TIP = {}
+    shout:GetScript("OnEnter")(shout)
+    local tip3 = table.concat(TIP, " | ")
+    local described = true
+    for _, section in ipairs(NS.BuffSummary({})) do
+        for _, item in ipairs(section.items) do
+            local wanted = section.key == "buffs" or section.key == "debuffs"
+            if (item.what ~= nil) ~= wanted then described = false end
+        end
+    end
+    Check(described and tip1:find("Armor +385, all attributes +16", 1, true) and tip3:find("Melee attack power +139", 1, true)
+        and Row("debuffs", "Sunder Armor").item.what == "Boss armor -450 a stack, up to 5 stacks" and Row("utility", "Purge").item.what == nil,
+        "page: a buff's or debuff's tooltip says what it does, in a line (" .. tip1 .. ")")
+    Check(tip1:find("Mark of the Wild", 1, true) and tip1:find("Eve None", 1, true) and not tip1:find("depends", 1, true)
+        and tip2:find("depends on their spec", 1, true) and tip3:find("Nobody brings it", 1, true),
+        "page: hovering a row says who brings it (" .. tip1 .. " / " .. tip2 .. " / " .. tip3 .. ")")
+    TIP = {}
+    local grace = Row("buffs", "Grace of Air Totem")
+    grace:GetScript("OnEnter")(grace)
+    Check(table.concat(TIP, " | "):find("Takes 2 players, has 0", 1, true), "page: and how many it takes when that is more than one")
+    -- the druid in the layout is a bear: Leader of the Pack, and no use for Moonkin Aura
+    NS.SetRaidRole(lg, "Eve None", "tank")
+    FlushTimers()
+    NS.RefreshMembers()
+    local moon, roar, vind = Row("buffs", "Moonkin Aura"), Row("debuffs", "Demoralizing Roar"), Row("debuffs", "Vindication")
+    Check(lotp.state == "yes" and lotp.covered == nil and lotp.name:GetText() == "|cffffffffLeader of the Pack|r"
+        and moon.state == "no" and moon.covered == "Leader of the Pack" and moon.name:GetText() == "|cff808080Moonkin Aura|r"
+        and moon.iconOf:find("ReadyCheck-Ready", 1, true) and parts.buffHeads.buffs.tally:GetText() == "2/11",
+        "same: a missing buff another one covers is grey, and not counted (" .. tostring(parts.buffHeads.buffs.tally:GetText()) .. ")")
+    Check(roar.state == "yes" and roar.covered == nil and vind.covered == "Demoralizing Roar" and vind.name:GetText():find("|cff808080", 1, true)
+        and Row("debuffs", "Demoralizing Shout").covered == "Demoralizing Roar" and shout.name:GetText():find("|cffff5555", 1, true)
+        and parts.buffNote:GetText():find("another gives the same", 1, true), "same: debuffs the same way, and the note under the table says what grey is")
+    TIP = {}
+    moon:GetScript("OnEnter")(moon)
+    local tip4 = table.concat(TIP, " | ")
+    Check(tip4:find("Not needed: Leader of the Pack gives the same", 1, true) and not tip4:find("Nobody brings it", 1, true),
+        "same: its tooltip says what covers it (" .. tip4 .. ")")
+    -- a row the group is short of says who could bring it
+    do
+        local from = {}
+        for _, section in ipairs(NS.BuffSummary({})) do
+            for _, item in ipairs(section.items) do from[item.name] = item.from end
+        end
+        local bal, bear = NS.SPECS.DRUID[1], NS.SPECS.DRUID[2]
+        Check(#from["Power Word: Fortitude"] == 1 and from["Power Word: Fortitude"][1].cls == "PRIEST" and from["Power Word: Fortitude"][1].specs == nil
+            and #from["Moonkin Aura"][1].specs == 1 and from["Moonkin Aura"][1].specs[1] == bal
+            and #from["Leader of the Pack"][1].specs == 2 and from["Leader of the Pack"][1].specs[1] == bear
+            and #from["Thunder Clap"][1].specs == 2 and from["Thunder Clap"][1].specs[1].key == "arms" and from["Thunder Clap"][1].specs[2].key == "protection"
+            and #from["Interrupts"] == 7 and from["Interrupts"][6].cls == "PRIEST" and from["Interrupts"][6].specs[1].key == "shadow"
+            and from["Defensives"][3].specs[1].key == "survival" and from["Power Infusion"][1].specs[1].key == "discipline",
+            "could: each row knows the classes that bring it, and the specs where it takes one")
+        local function Tip(row)
+            TIP = {}
+            row:GetScript("OnEnter")(row)
+            local t = table.concat(TIP, " | ")
+            TIP = nil
+            return t
+        end
+        local swarm = Tip(Row("debuffs", "Insect Swarm"))
+        Check(Row("debuffs", "Insect Swarm").state == "no" and swarm:find("Nobody brings it | Could bring it: | ", 1, true)
+            and swarm:find("Druid|r: " .. NS.SpecIcon(bal, 13) .. " Balance", 1, true) and not swarm:find("any spec", 1, true),
+            "could: a missing row's tooltip names the class and spec that would bring it (" .. swarm .. ")")
+        local fort = Tip(Row("buffs", "Power Word: Fortitude"))
+        Check(fort:find("Could bring it: | |c" .. NS.ClassColor("PRIEST") .. "Priest|r |cff999999(any spec)|r", 1, true),
+            "could: a class that brings it in any spec is said so (" .. fort .. ")")
+        local clap = Tip(Row("debuffs", "Thunder Clap"))
+        Check(clap:find("Warrior|r: " .. NS.SpecIcon(NS.SPECS.WARRIOR[1], 13) .. " Arms, " .. NS.SpecIcon(NS.SPECS.WARRIOR[3], 13) .. " Protection", 1, true),
+            "could: several specs are listed (" .. clap .. ")")
+        local kicks = Tip(Row("utility", "Poison cures"))
+        Check(not kicks:find("Could bring it", 1, true) and not tip4:find("Could bring it", 1, true) and not Tip(lotp):find("Could bring it", 1, true),
+            "could: not on a row the group has, or one another covers")
+        local ward = Tip(Row("single", "Fear Ward"))
+        Check(Row("single", "Fear Ward").state == "no" and ward:find("Could bring it: | ", 1, true) and ward:find("Priest|r", 1, true),
+            "could: counted rows at 0 too (" .. ward .. ")")
+        local grace2 = Tip(Row("buffs", "Grace of Air Totem"))
+        Check(grace2:find("Takes 2 players, has 0", 1, true) and grace2:find("Shaman|r |cff999999(any spec)|r", 1, true), "could: and a row that takes two")
+    end
+    NS.SetRaidRole(lg, "Eve None", nil)
+    FlushTimers()
+    NS.RefreshMembers()
+    Check(moon.covered == nil and moon.state == "maybe" and moon.iconOf:find("ReadyCheck-Waiting", 1, true)
+        and parts.buffHeads.buffs.tally:GetText() == "1/12", "same: and it is a plain row again when nothing covers it")
+    TIP = {}
+    moon:GetScript("OnEnter")(moon)
+    Check(table.concat(TIP, " | "):find("Set a player's spec in their menu", 1, true), "spec: a maybe's tooltip says how to settle it")
+    TIP = nil
+    -- the spec, from the player's menu: Eve None is a druid with nothing set
+    local bal, bear = NS.SPECS.DRUID[1], NS.SPECS.DRUID[2]
+    local function Tally() return parts.buffHeads.buffs.tally:GetText() end
+    parts.slots[1]:Click("LeftButton")
+    local sd = FindMenu().data
+    Check(parts.slots[1].name == "Eve None" and #sd == 6 and sd[1].value == "role:spec:balance" and sd[2].value == "role:spec:bear"
+        and sd[2].label:find("Main: Feral (Bear)", 1, true) and sd[2].label:find("|T132276:14:14", 1, true) and sd[2].label:find(NS.RoleIcon("tank", 12), 1, true)
+        and sd[4].line and FindMenu().rows[4].rule:IsShown() and sd[5].value == "role:+de" and sd[6].value == "unplace",
+        "spec: the menu offers the class's specs, each with its icon and its role's, and no roles")
+    FindMenu().onPick("role:spec:balance")
+    FlushTimers()
+    NS.RefreshMembers()
+    Check(lg.specs["Eve None"] == "balance" and select(2, NS.Spec(lg, "Eve None")) == "Balance" and NS.RaidRole(lg, "Eve None") == "ranged"
+        and (lg.roles or {})["Eve None"] == nil, "spec: the pick is saved, and the role is the spec's")
+    Check(moon.state == "yes" and lotp.state == "no" and lotp.covered == "Moonkin Aura" and Row("debuffs", "Insect Swarm").state == "yes"
+        and Row("debuffs", "Demoralizing Roar").state == "no" and Tally() == "2/11", "spec: the table goes by it (" .. tostring(Tally()) .. ")")
+    Check(NS.SpecIcon(bal, 15) == "|T136096:15:15:0:0:64:64:5:59:5:59|t" and NS.RaidRoleText(lg, "Eve None") == NS.SpecIcon(bal, 15)
+        and parts.slots[1].role:GetText() == NS.RaidRoleText(lg, "Eve None"), "spec: the lists show the spec's icon, and no role icon next to it")
+    local iconed = true
+    for _, list in pairs(NS.SPECS) do
+        for _, spec in ipairs(list) do
+            if type(spec.icon) ~= "number" then iconed = false end
+        end
+    end
+    Check(iconed and bear.icon ~= NS.SPECS.DRUID[3].icon, "spec: every spec has an icon, and the two Ferals differ")
+    -- a second spec
+    parts.slots[1]:Click("LeftButton")
+    sd = FindMenu().data
+    Check(#sd == 10 and sd[1].label:find("|cff40ff40Main: Balance|r", 1, true) and sd[5].value == "role:spec2:bear" and sd[7].value == "role:spec2:restoration"
+        and sd[7].line and sd[8].value == "role:spec:" and sd[8].label == "No spec" and sd[9].value == "role:+de",
+        "spec: with a main spec, the others are offered as a second one, and No spec")
+    FindMenu().onPick("role:spec2:bear")
+    FlushTimers()
+    NS.RefreshMembers()
+    local m1, m2 = NS.Specs(lg, "Eve None")
+    local r1, r2 = NS.RaidRoles(lg, "Eve None")
+    Check(m1 == bal and m2 == bear and r1 == "ranged" and r2 == "tank" and type(lg.specs["Eve None"]) == "table"
+        and NS.RaidRoleText(lg, "Eve None") == NS.SpecIcon(bal, 15) .. " " .. NS.SpecIcon(bear, 11)
+        and moon.state == "yes" and lotp.state == "no", "spec: a second spec gives the second role; the table goes by the main one")
+    parts.slots[1]:Click("LeftButton")
+    Check(FindMenu().data[5].label:find("take off", 1, true) and FindMenu().data[5].label:find("|cff40ff40Offspec: Feral (Bear)|r", 1, true),
+        "spec: the menu marks the second spec")
+    NS.UI.CloseMenu()
+    TIP = {}
+    parts.slots[1]:GetScript("OnEnter")(parts.slots[1])
+    local tipS = table.concat(TIP, " | ")
+    Check(tipS:find("Main: Balance (Ranged)", 1, true) and tipS:find("Offspec: Feral (Bear) (Tank)", 1, true) and not tipS:find("Role:", 1, true),
+        "spec: both are in the player's tooltip (" .. tipS .. ")")
+    TIP = nil
+    NS.SetSpec(lg, "Eve None", "bear")
+    FlushTimers()
+    NS.RefreshMembers()
+    m1, m2 = NS.Specs(lg, "Eve None")
+    Check(m1 == bear and m2 == bal and NS.RaidRole(lg, "Eve None") == "tank" and lotp.state == "yes" and moon.covered == "Leader of the Pack"
+        and Row("debuffs", "Demoralizing Roar").state == "yes" and Row("utility", "Interrupts").count:GetText() == "|cff40ff401|r",
+        "spec: the second spec picked as the main one swaps the two, and the table follows")
+    NS.SetSpec(lg, "Eve None", "feral")
+    m1, m2 = NS.Specs(lg, "Eve None")
+    Check(m1.key == "feral" and m2 == bal and select(2, NS.RaidRoles(lg, "Eve None")) == "ranged", "spec: another main spec keeps the second")
+    NS.SetSecondSpec(lg, "Eve None", "feral")
+    Check(select(2, NS.Specs(lg, "Eve None")) == bal, "spec: the second spec can't be the main one")
+    NS.SetSecondSpec(lg, "Eve None", "bear")
+    Check(select(2, NS.Specs(lg, "Eve None")) == bear and select(2, NS.RaidRoles(lg, "Eve None")) == "tank", "spec: another second spec replaces it")
+    NS.SetSecondSpec(lg, "Eve None", "bear")
+    Check(select(2, NS.Specs(lg, "Eve None")) == nil and lg.specs["Eve None"] == "feral", "spec: picking the second spec again takes it off")
+    NS.SetRaidRole(lg, "Eve None", "heal")
+    Check(NS.RaidRole(lg, "Eve None") == "melee" and (lg.roles or {})["Eve None"] == nil, "spec: a role can't be set over a spec")
+    NS.SetSpec(lg, "Eve None", "fury")
+    Check(NS.Spec(lg, "Eve None") == "feral", "spec: another class's spec is not taken")
+    lg.members["Eve None"] = "WARRIOR"
+    Check(NS.Spec(lg, "Eve None") == nil and NS.RaidRole(lg, "Eve None") == nil, "spec: a spec of a class the player isn't counts as none")
+    lg.members["Eve None"] = "ROGUE"
+    NS.SetSpec(lg, "Eve None", "combat")
+    NS.SetSecondSpec(lg, "Eve None", "subtlety")
+    r1, r2 = NS.RaidRoles(lg, "Eve None")
+    Check(r1 == "melee" and r2 == nil and select(2, NS.Specs(lg, "Eve None")).key == "subtlety", "spec: two specs of one role are one role")
+    lg.members["Eve None"] = "DRUID"
+    -- a role saved before specs were what is set
+    NS.SetSpec(lg, "Eve None", nil)
+    NS.SetRaidRole(lg, "Eve None", "heal")
+    Check(lg.specs["Eve None"] == nil and NS.RaidRole(lg, "Eve None") == "heal" and NS.RaidRoleText(lg, "Eve None") == NS.RoleIcon("heal", 15),
+        "spec: without a spec, a role saved as such still counts")
+    local legacy = NS.RaidRoleMenu({}, lg, "Eve None")
+    Check(#legacy == 6 and legacy[5].value == "role:spec:" and legacy[1].value == "role:spec:balance", "spec: its menu is still the specs, with No spec to take the role off")
+    NS.PickRaidRole(lg, "Eve None", "role:spec:")
+    FlushTimers()
+    NS.RefreshMembers()
+    Check(NS.RaidRole(lg, "Eve None") == nil and lg.roles["Eve None"] == nil and NS.Spec(lg, "Eve None") == nil and moon.state == "maybe"
+        and Tally() == "1/12", "spec: No spec takes everything off")
+    -- the member list: a Main and an Offspec column of spec icons, and the
+    -- role order keeps one main spec together
+    do
+        Check(parts.heads.main:GetText() == "Main" and parts.heads.off:GetText() == "Offspec"
+            and select(4, parts.heads.main:GetPoint(1)) < select(4, parts.heads.off:GetPoint(1)), "spec: the member list has a Main and an Offspec heading")
+        local added = { NS.AddMember(lg, "Zed Bal", "DRUID"), NS.AddMember(lg, "Abe Frost", "MAGE"), NS.AddMember(lg, "Moe Arc", "MAGE") }
+        NS.SetSpec(lg, "Eve None", "balance")
+        NS.SetSecondSpec(lg, "Eve None", "bear")
+        NS.SetSpec(lg, added[1], "balance")
+        NS.SetSpec(lg, added[2], "frost")
+        NS.SetSpec(lg, added[3], "arcane")
+        NS.SetSecondSpec(lg, added[3], "frost")
+        NS.db.memberSort = "role"
+        NS.RefreshMembers()
+        local eve, at = nil, {}
+        for i, item in ipairs(parts.list.data) do at[item.name] = i end
+        for _, row in ipairs(parts.list.rows) do
+            if row.item and row.item.name == "Eve None" and at["Eve None"] then eve = row end
+        end
+        Check(eve and eve.mark:GetText() == NS.RoleIcon("ranged", 14) and eve.main:GetText() == NS.SpecIcon(bal, 15) and eve.off:GetText() == NS.SpecIcon(bear, 15) and eve.de:GetText() == ""
+            and eve.role == nil, "spec: a row has the main spec's icon and the offspec's, each in its column, and no role icon")
+        Check(at["Eve None"] and at[added[1]] and at[added[2]] and at[added[3]] and at["Eve None"] < at[added[1]] and at[added[1]] < at[added[3]]
+            and at[added[3]] < at[added[2]], "spec: sorted by role, a role's players are in the order of their main spec, the offspec changes nothing")
+        for _, name in ipairs(added) do NS.RemoveMember(lg, name) end
+        NS.SetSpec(lg, "Eve None", nil)
+        FlushTimers()
+        NS.RefreshMembers()
+    end
+    NS.db.memberSort = "party"
+    NS.RefreshMembers()
+    Rows()
+    Check(rows[1].name == "Eve None" and rows[2].name == "Ada Tank", "page: sorted by party, the layout first and the bench after it")
+    NS.db.memberSort = "name"
+    -- size and type
+    NS.SetGroupSize(lg, 40)
+    FlushTimers()
+    Check(#parts.boxes == 8 and parts.boxes[8]:IsShown() and parts.slots[40] ~= nil and parts.boxes[8].title:GetText() == "Group 8", "page: a raid of forty is eight parties")
+    NS.SetGroupSize(lg, 15)
+    FlushTimers()
+    Check(parts.boxes[3]:IsShown() and not parts.boxes[4]:IsShown() and parts.sizeDD:IsShown(), "page: made smaller, the parties past the size go away")
+    NS.SetGroupKind(lg, "dungeon")
+    FlushTimers()
+    Check(parts.boxes[1]:IsShown() and not parts.boxes[2]:IsShown() and parts.boxes[1].title:GetText() == "Group" and not parts.sizeDD:IsShown()
+        and parts.roleText:GetText():find("In the layout, 1 of 5", 1, true), "page: a dungeon group is one party, with no size to pick")
+    -- a dungeon group stays a party when invited
+    local wasRaid, wasGrouped, wasConverted = RAID, GROUPED, CONVERTED
+    RAID, GROUPED = false, false
+    PRINTED = {}
+    local sent = NS.InviteGroup(lg)
+    Check(sent == 6 and not table.concat(PRINTED, " | "):find("forming a raid", 1, true), "invite: a dungeon group's party is not made a raid")
+    NS.SetGroupKind(lg, "raid")
+    PRINTED = {}
+    NS.InviteGroup(lg)
+    Check(table.concat(PRINTED, " | "):find("forming a raid", 1, true), "invite: a raid group's is")
+    NS.EndGroupRun()
+    RAID, GROUPED, CONVERTED = wasRaid, wasGrouped, wasConverted
+    FireEvent("GROUP_ROSTER_UPDATE")
+    FlushTimers()
+
+    -- "All" in the loot history's Show dropdown
+    NS.ShowHistory("loot")
+    NS.SetViewGroup(NS.PICKUP)
+    FlushTimers()
+    local total, draft = #NS.AllRuns(), NS.DraftRun() and 1 or 0
+    local pickupRuns = #select(4, NS.HistoryState())
+    NS.SetViewAll(true)
+    NS.UI.RefreshAll()
+    FlushTimers()
+    local _, sel, _, runs = NS.HistoryState()
+    local groups, raidRun, pickRun = {}, nil, nil
+    for _, r in ipairs(runs) do
+        groups[r.group] = true
+        if not r.draft and r.group ~= NS.PICKUP then raidRun = raidRun or r end
+        if not r.draft and r.group == NS.PICKUP then pickRun = pickRun or r end
+    end
+    local showDD
+    for _, f in ipairs(ALL_FRAMES()) do
+        local t = rawget(f, "text")
+        if t and rawget(f, "Refresh") and t.GetText and t:GetText() == ("All  (%d)"):format(total) then showDD = f end
+    end
+    Check(NS.ViewAll() and #runs == total + draft and #runs > pickupRuns and Count(groups) >= 2 and raidRun and pickRun and showDD ~= nil,
+        "all: the list holds every group's sessions, and the dropdown says All (" .. #runs .. " of " .. total .. ")")
+    local function ClickRun(run)
+        for _, row in ipairs(runList.rows) do
+            if row.item == run then
+                row:Click("LeftButton")
+                FlushTimers()
+                return row
+            end
+        end
+    end
+    local row = ClickRun(raidRun)
+    Check(row and NS.ViewAll() and NS.ViewGroup().id == raidRun.group and select(2, NS.HistoryState()) == raidRun
+        and row.cells.tag:GetText():find(NS.Group(raidRun.group).name, 1, true), "all: picking a group's session makes that group the window's, and its line names the group")
+    ClickRun(pickRun)
+    Check(NS.ViewAll() and NS.ViewGroup().pickup and #select(4, NS.HistoryState()) == total + draft, "all: picking a pick-up run goes back to pick-up, the list stays whole")
+    NS.SetViewGroup(raidRun.group)
+    FlushTimers()
+    _, sel, _, runs = NS.HistoryState()
+    local only = true
+    for _, r in ipairs(runs) do
+        if r.group ~= raidRun.group then only = false end
+    end
+    Check(not NS.ViewAll() and only and runs[1].summary, "all: picking a group in the dropdown lists that group alone again")
+    NS.SetViewAll(true)
+    FlushTimers()
+    NS.DeleteGroup(lg.id)
+    NS.SetViewGroup(NS.PICKUP)
+    FlushTimers()
+    Check(not NS.ViewAll() and NS.ViewGroup().pickup, "all: switched off by picking Pick-up runs")
+    LootLedgerFrame:Hide()
+end
+
+---------------------------------------------------------
+--  The order of the groups, and a rare spawn seen in a fight
+---------------------------------------------------------
+do
+    local a, b = NS.NewGroup("Order A"), NS.NewGroup("Order B")
+    FlushTimers()
+    local n = #NS.Groups()
+    Check(NS.GroupPlace(a.id) == n - 1 and NS.GroupPlace(b.id) == n and select(2, NS.GroupPlace(b.id)) == n
+        and NS.MoveGroup(b.id, 1) == false and NS.MoveGroup(-5, 1) == false, "order: a new group is last, and the last goes no further down")
+    NS.ShowMembers(b)
+    FlushTimers()
+    local parts = select(6, NS.MembersState())
+    Check(parts.moveUp == nil and parts.moveDown == nil and NS.GroupMenu() == nil, "order: no arrows; the list is not there until opened")
+    parts.pick:Click("LeftButton")
+    local gm = NS.GroupMenu()
+    local function Names()
+        local out = {}
+        for i, row in ipairs(gm.rows) do
+            if row:IsShown() then out[#out + 1] = row.group.name end
+        end
+        return table.concat(out, ",")
+    end
+    Check(gm and gm:IsShown() and not FindMenu():IsShown() and gm.rows[n].group == b and gm.rows[n - 1].group == a and gm.rows[n].grip
+        and gm.rows[n].sel:IsShown() and not gm.rows[n - 1].sel:IsShown() and gm.rows[n].text:GetText():find("Order B", 1, true)
+        and gm:GetHeight() == n * 22 + 4, "order: the Groups tab's list has a line for each group, with a handle, the one shown marked")
+    TIP = {}
+    gm.rows[n].grip:GetScript("OnEnter")(gm.rows[n].grip)
+    Check(TIP[1] == "Drag to reorder.", "order: the handle says what it is for")
+    TIP = nil
+    -- dragging the last one up by its handle
+    gm.rows[n].grip:GetScript("OnMouseDown")(gm.rows[n].grip)
+    Check(gm.drag == b.id and gm:IsShown(), "order: a press on the handle picks the group up")
+    gm:DragOver(n - 1)
+    Check(NS.GroupPlace(b.id) == n - 1 and NS.GroupPlace(a.id) == n and gm.rows[n - 1].group == b and gm.rows[n].group == a
+        and gm.rows[n - 1].sel:IsShown() and not gm.rows[n].sel:IsShown() and gm:IsShown(),
+        "order: over another line it takes that place, and the list stays open (" .. Names() .. ")")
+    gm:DragOver(n - 1)
+    Check(NS.GroupPlace(b.id) == n - 1, "order: nothing moves while the cursor stays on its line")
+    gm:DragOver(1)
+    Check(NS.GroupPlace(b.id) == 1 and gm.rows[1].group == b and gm.rows[n].group == a, "order: all the way up in one drag")
+    gm:DragOver(-3)
+    gm:DragOver(99)
+    Check(NS.GroupPlace(b.id) == n and gm.rows[n].group == b, "order: past the ends is the first or the last place")
+    gm:DragOver(n - 1)
+    gm.rows[n].grip:GetScript("OnMouseUp")(gm.rows[n].grip)
+    Check(gm.drag == nil and gm:IsShown() and NS.GroupPlace(b.id) == n - 1 and select(2, NS.MembersState()) == b and gm.rows[n - 1].sel:IsShown(),
+        "order: let go, it stays there, the list still open and the group shown the same")
+    gm:DragOver(1)
+    Check(NS.GroupPlace(b.id) == n - 1, "order: nothing is dragged once let go")
+    local all = NS.AllGroups()
+    Check(all[1].pickup and all[#all] == a and all[#all - 1] == b, "order: so does every other list, pick-up runs still first")
+    -- a click on a line picks that group and closes the list
+    gm.rows[n]:Click("LeftButton")
+    FlushTimers()
+    Check(not gm:IsShown() and select(2, NS.MembersState()) == a and parts.pick.text:GetText():find("Order A", 1, true), "order: a click on a line picks the group")
+    parts.pick:Click("LeftButton")
+    Check(gm:IsShown() and gm.rows[n].sel:IsShown(), "order: opened again")
+    parts.pick:Click("LeftButton")
+    Check(not gm:IsShown(), "order: and a second click closes it")
+    Check(NS.MoveGroupTo(b.id, n - 1) == false and NS.MoveGroupTo(-5, 1) == false and NS.MoveGroupTo(b.id, 1) == true and NS.GroupPlace(b.id) == 1,
+        "order: a group can be put at any place")
+    NS.DeleteGroup(a.id)
+    NS.DeleteGroup(b.id)
+    FlushTimers()
+    LootLedgerFrame:Hide()
+end
+
+---------------------------------------------------------
+--  Saved data, written the way the game writes it
+---------------------------------------------------------
+-- the instance's own boss order, the bosses not killed, rares, and sessions of several instances
+do
+    NS.ENCOUNTERS = REAL_ENCOUNTERS
+    local keep = ForeverDungeonJournal_NS
+    ForeverDungeonJournal_NS = nil
+    local _, _, _, _, grid = NS.HistoryState()
+    local function Names(run)
+        grid:SetRun(run)
+        local t = {}
+        for i, col in ipairs(grid.cols) do t[i] = (col.trash and "Trash" or col.name) .. (col.missing and "-" or "") end
+        return table.concat(t, ", ")
+    end
+    Check(#NS.ENCOUNTERS[229] == 14 and NS.ENCOUNTERS[229][1][1] == 267 and NS.ENCOUNTERS[229][13][2] == "General Drakkisath"
+        and NS.ENCOUNTERS[409][10][2] == "Ragnaros" and type(NS.ENCOUNTERS_BUILD) == "string", "order: the game's encounter table is shipped")
+    -- killed out of order, with a rare the game doesn't list
+    local brs = { group = 0, inst = "Blackrock Spire", map = 229, roster = { Ann = "MAGE" },
+        bosses = { { id = 3063, name = "Warchief Rend Blackhand", t = 0 }, { id = 267, name = "Highlord Omokk", t = 0 },
+            { id = 77001, name = "Jed Runewatcher", t = 0 }, { id = 3068, name = "The Beast", t = 0 } },
+        loot = { { item = 70001, name = "Rend Thing", q = 4, to = "Ann", src = "boss", boss = 1, t = 0 },
+            { item = 70002, name = "Jed Thing", q = 4, to = "Ann", src = "boss", boss = 3, t = 0 },
+            { item = 70003, name = "Trash Thing", q = 4, to = "Ann", src = "trash", t = 0 } } }
+    local got = Names(brs)
+    Check(got == "Highlord Omokk, Shadow Hunter Vosh'gajin-, War Master Voone-, Mother Smolderweb-, Urok Doomhowl-, Quartermaster Zigris-, "
+        .. "Halycon-, Gizrul the Slavener-, Overlord Wyrmthalak-, Pyroguard Emberseer-, Warchief Rend Blackhand, The Beast, "
+        .. "General Drakkisath-, Lord Valthalak-, Jed Runewatcher, Trash",
+        "order: the instance's bosses in its order, killed or not, a rare after them, then trash (" .. got .. ")")
+    Check(grid.top == 0 and grid.colCount == 16, "order: one instance of one part has no bracket, and all 16 columns are on screen")
+    local cells = grid.rows[1].cells
+    Check(cells[11].icons[1].e.item == 70001 and cells[15].icons[1].e.item == 70002 and cells[16].icons[1].e.item == 70003
+        and not (cells[2].icons[1] and cells[2].icons[1]:IsShown()) and grid.people[1].kept == 3, "order: drops are under their own boss wherever it stands")
+    Check(grid.heads[2].text:GetText():find("|cff666666", 1, true) and not grid.heads[1].text:GetText():find("|cff666666", 1, true),
+        "order: a boss not killed has its name in grey")
+    TIP = {}
+    grid.heads[2]:GetScript("OnEnter")(grid.heads[2])
+    Check(TIP[1] == "Shadow Hunter Vosh'gajin" and TIP[2] == "Not killed" and not TIP[3], "order: its tooltip says it wasn't killed")
+    TIP = nil
+    local sec = {}
+    for i, s in ipairs(NS.Sections(brs)) do sec[i] = s.boss and s.boss.name or "Trash" end
+    Check(table.concat(sec, ", ") == "Highlord Omokk, Warchief Rend Blackhand, The Beast, Jed Runewatcher, Trash",
+        "order: the list and the copied table follow the same order, kills only (" .. table.concat(sec, ", ") .. ")")
+    -- a kill recorded under an ID the table doesn't have is the boss of that name
+    brs.bosses[5] = { id = 99999, name = "General Drakkisath", t = 0 }
+    got = Names(brs)
+    Check(#grid.cols == 16 and grid.cols[13].boss == brs.bosses[5] and grid.cols[15].name == "Jed Runewatcher",
+        "order: a kill under an unknown ID takes the place of the boss of its name")
+    brs.bosses[5] = nil
+
+    -- with Dungeon Journal: the instance's parts
+    local LBRS, UBRS = "Lower Blackrock Spire", "Upper Blackrock Spire"
+    local function B(name, npc) return { name = name, npcID = npc } end
+    ForeverDungeonJournal_NS = {
+        DB = {
+            [LBRS] = { bosses = { B("Highlord Omokk", 9196), B("Shadow Hunter Vosh'gajin", 9236), B("War Master Voone", 9237), B("Mother Smolderweb", 10596),
+                B("Urok Doomhowl", 10584), B("Quartermaster Zigris", 9736), B("Halycon", 10220), B("Gizrul the Slavener", 10268), B("Overlord Wyrmthalak", 9568) } },
+            [UBRS] = { bosses = { B("Pyroguard Emberseer", 9816), B("Jed Runewatcher", 10509), B("Warchief Rend Blackhand", 10429), B("The Beast", 10430),
+                B("General Drakkisath", 10363), B("Lord Valthalak", 16042) } },
+        },
+        DUNGEON_SEARCH_ALIASES = { [LBRS] = { "lbrs" }, [UBRS] = { "ubrs" } },
+    }
+    got = Names(brs)
+    Check(got == "Highlord Omokk, Shadow Hunter Vosh'gajin-, War Master Voone-, Mother Smolderweb-, Urok Doomhowl-, Quartermaster Zigris-, "
+        .. "Halycon-, Gizrul the Slavener-, Overlord Wyrmthalak-, Pyroguard Emberseer-, Warchief Rend Blackhand, The Beast, "
+        .. "General Drakkisath-, Lord Valthalak-, Jed Runewatcher, Trash", "parts: lower before upper though upper was killed first (" .. got .. ")")
+    local lower, upper = grid.wings[1], grid.wings[2]
+    Check(grid.top == 14 and lower:IsShown() and upper:IsShown() and not (grid.wings[3] and grid.wings[3]:IsShown())
+        and lower.text:GetText() == "LBRS" and upper.text:GetText() == "UBRS", "parts: a bracket over each")
+    Check(lower.count == 1 and lower.total == 9 and upper.count == 3 and upper.total == 6 and grid.cols[15].part == grid.cols[14].part
+        and grid.cols[16].part == nil, "parts: the rare is the last of its own part, trash is outside both")
+    TIP = {}
+    lower:GetScript("OnEnter")(lower)
+    Check(TIP[1] == LBRS and TIP[2] == "1 of 9 bosses killed", "parts: the bracket's tooltip counts kills out of the part's bosses")
+    TIP = nil
+    -- only the upper half was run: the lower half isn't a list of skipped bosses
+    local omokk = table.remove(brs.bosses, 2)
+    brs.loot = {}
+    got = Names(brs)
+    Check(got == "Pyroguard Emberseer-, Warchief Rend Blackhand, The Beast, General Drakkisath-, Lord Valthalak-, Jed Runewatcher, Trash" and grid.top == 0,
+        "parts: a part with no kill is left out, and one part alone has no bracket (" .. got .. ")")
+    -- nothing killed yet: every boss of the instance
+    brs.bosses = {}
+    Names(brs)
+    Check(#grid.cols == 15 and grid.cols[1].missing and grid.cols[14].missing and grid.cols[15].trash and grid.top == 14,
+        "parts: before the first kill every boss is listed")
+    ForeverDungeonJournal_NS = nil
+
+    -- an instance that is in the table under several difficulties, each with its own IDs
+    local bfd = { group = 0, inst = "Blackfathom Deeps", map = 48, roster = { Ann = "MAGE" }, bosses = {}, loot = {} }
+    got = Names(bfd)
+    Check(got == "Ghamoo-ra-, Lady Sarevess-, Geilhast-, Lorgus Jett-, Old Serra'kis-, Twilight Lord Kelris-, Aku'mai-, Trash",
+        "difficulties: each boss once, from the ordinary rows (" .. got .. ")")
+    bfd.bosses[1] = { id = 2763, name = "Geilhast", t = 0 }
+    got = Names(bfd)
+    Check(got == "Ghamoo-ra-, Lady Sarevess-, Geilhast, Lorgus Jett-, Old Serra'kis-, Twilight Lord Kelris-, Aku'mai-, Trash",
+        "difficulties: a kill of another difficulty uses that difficulty's rows (" .. got .. ")")
+    bfd.bosses[1] = { id = 2915, name = "Lady Sarevess", t = 0 }
+    bfd.bosses[2] = { id = 2697, name = "Ghamoo-ra", t = 0 }
+    Names(bfd)
+    Check(#grid.cols == 8 and grid.cols[1].name == "Baron Aquanis" and grid.cols[2].boss == bfd.bosses[2] and grid.cols[3].boss == bfd.bosses[1],
+        "difficulties: a boss's other IDs are still that boss")
+    -- an instance the table doesn't have: kill order, as before
+    local odd = { group = 0, inst = "Nowhere", map = 99999, roster = { Ann = "MAGE" },
+        bosses = { { id = 2, name = "Second", t = 0 }, { id = 1, name = "First", t = 0 } }, loot = {} }
+    Check(Names(odd) == "Second, First, Trash", "order: an instance the table doesn't have keeps its kill order")
+
+    -- sessions of different instances made one
+    local og = NS.NewGroup("Order")
+    NOW = NOW + 86400
+    local a = NS.NewRun({ group = og.id, inst = "Blackrock Spire", map = 229, kind = "party" })
+    a.roster = { ["Ann One"] = "MAGE" }
+    a.bosses[1] = { id = 3063, name = "Warchief Rend Blackhand", t = NOW }
+    a.loot[1] = { item = 12590, name = "Felstriker", q = 4, to = "Ann One", src = "boss", boss = 1, t = NOW }
+    a.loot[2] = { item = 70010, name = "Spire Trash", q = 4, to = "Ann One", src = "trash", t = NOW }
+    NOW = NOW + 3600
+    local b = NS.NewRun({ group = og.id, inst = "Ragefire Chasm", map = 389, kind = "party" })
+    b.bosses[1] = { id = 88001, name = "Taragaman the Hungerer", t = NOW }
+    b.loot[1] = { item = 70011, name = "Chasm Thing", q = 4, to = "Ann One", src = "boss", boss = 1, t = NOW }
+    b.loot[2] = { item = 70012, name = "Chasm Trash", q = 4, to = "Ann One", src = "trash", t = NOW }
+    Check(NS.CanCombine(a, b) and NS.CanCombine(b, a) and not NS.CanCombine(a, a), "combine: sessions of different instances can be combined")
+    local kept = NS.CombineRuns(b, a)
+    FlushTimers()
+    Check(kept == a and #NS.Runs(og.id) == 1 and a.also and #a.also == 1 and a.also[1].inst == "Ragefire Chasm" and a.also[1].map == 389
+        and a.bosses[2].inst == "Ragefire Chasm" and a.bosses[2].map == 389 and a.bosses[1].inst == nil and a.loot[3].boss == 2
+        and a.loot[4].inst == "Ragefire Chasm" and a.loot[2].inst == nil and a.inst == "Blackrock Spire",
+        "combine: the earlier session keeps its instance and lists the other; what came in says where it is from")
+    Check(NS.RunName(a) == "Blackrock Spire + Ragefire Chasm", "combine: the session is named for both")
+    got = Names(a)
+    Check(got == "Highlord Omokk-, Shadow Hunter Vosh'gajin-, War Master Voone-, Mother Smolderweb-, Urok Doomhowl-, Quartermaster Zigris-, "
+        .. "Halycon-, Gizrul the Slavener-, Overlord Wyrmthalak-, Pyroguard Emberseer-, Warchief Rend Blackhand, The Beast-, "
+        .. "General Drakkisath-, Lord Valthalak-, Trash, Oggleflint-, Taragaman the Hungerer, Jergosh the Invoker-, Bazzalan-, Trash",
+        "combine: each instance's bosses in its own order, each with its trash (" .. got .. ")")
+    local spire, chasm = grid.wings[1], grid.wings[2]
+    Check(grid.top == 14 and spire:IsShown() and chasm:IsShown() and spire.text:GetText() == "Blackrock Spire" and chasm.text:GetText() == "Ragefire Chasm"
+        and grid.cols[15].part == grid.cols[1].part and grid.cols[16].part ~= grid.cols[15].part and grid.cols[20].part == grid.cols[16].part
+        and spire.count == 1 and spire.total == 14 and chasm.count == 1 and chasm.total == 4,
+        "combine: a bracket over each instance's columns, its trash included")
+    for i, p in ipairs(grid.people) do
+        if p.name == "Ann One" then cells = grid.rows[i].cells end
+    end
+    Check(grid.colCount == 20 and cells[11].icons[1].e.item == 12590 and cells[15].icons[1].e.item == 70010 and cells[17].icons[1].e.item == 70011
+        and cells[20].icons[1].e.item == 70012, "combine: each instance's trash drops are in its own trash column")
+    TIP = {}
+    grid.heads[17]:GetScript("OnEnter")(grid.heads[17])
+    Check(TIP[1] == "Taragaman the Hungerer" and TIP[2] == "Ragefire Chasm", "combine: a column's tooltip names its instance")
+    TIP = nil
+    local text = NS.TableText({ a })
+    Check(text:find("Ragefire Chasm\tBoss\tTaragaman the Hungerer", 1, true) and text:find("Ragefire Chasm\tTrash", 1, true)
+        and text:find("Blackrock Spire\tBoss\tWarchief Rend Blackhand", 1, true), "combine: the copied table has each drop's own instance")
+    -- a third one of an instance it already holds: same bracket, same trash
+    NOW = NOW + 3600
+    local c = NS.NewRun({ group = og.id, inst = "Ragefire Chasm", map = 389, kind = "party" })
+    c.bosses[1] = { id = 88002, name = "Bazzalan", t = NOW }
+    c.bosses[2] = { id = 88001, name = "Taragaman the Hungerer", t = NOW }
+    c.loot[1] = { item = 70013, name = "More Chasm Trash", q = 4, to = "Ann One", src = "trash", t = NOW }
+    kept = NS.CombineRuns(a, c)
+    FlushTimers()
+    got = Names(a)
+    Check(kept == a and #a.also == 1 and #a.bosses == 3 and a.bosses[3].inst == "Ragefire Chasm" and a.loot[5].inst == "Ragefire Chasm"
+        and #grid.cols == 20 and grid.cols[19].boss == a.bosses[3] and not grid.cols[17].missing,
+        "combine: a further session of an instance already in it joins that instance; a boss both have is one column")
+    -- not with the session being recorded
+    Enter({ name = "Stratholme", kind = "party", map = 329 })
+    Kill(88003, "Timmy the Cruel")
+    local live = NS.CurrentRun()
+    Check(live and live.inst == "Stratholme" and not NS.CanCombine(a, live) and NS.CombineRuns(a, live) == nil,
+        "combine: not across instances with the session still being recorded")
+    Enter(nil)
+    NS.DeleteRun(live)
+    NS.DeleteRun(a)
+    NS.DeleteGroup(og.id)
+    ForeverDungeonJournal_NS = keep
+    NS.RefreshHistory()
+    FlushTimers()
+end
+
+-- the calendar's art: a raid's loading screen behind its day, its icon on its line
+do
+    Check(NS.ART[409] and NS.ART[409][1] == 131851 and NS.ART[409][2] == 136346 and NS.ART_NAMES["molten core"] == 409
+        and NS.ART_KIND.raid == 136351 and NS.ART[2994][2] == 0 and NS.ART[2994][3] == true, "art: the art table is shipped")
+    local bg, icon, wide = NS.InstanceArt("Molten Core", "raid")
+    Check(bg == 131851 and icon == 136346 and wide == false, "art: an instance has its loading screen and its own icon")
+    bg, icon, wide = NS.InstanceArt("Alcaz Prison", "dungeon")
+    Check(bg == 7963734 and icon == NS.ART_KIND.dungeon and wide == true, "art: one without an icon of its own gets the plain dungeon one")
+    bg, icon = NS.InstanceArt("Lower Blackrock Spire", "dungeon")
+    Check(bg == NS.ART[229][1] and icon == NS.ART[229][2] and NS.InstanceMap("Stratholme: Living") == 329,
+        "art: a part of an instance has the instance's art")
+    bg, icon = NS.InstanceArt("Guild meeting", "raid")
+    Check(bg == nil and icon == NS.ART_KIND.raid and NS.InstanceArt(false, "other") == nil and NS.InstanceMap("Guild meeting") == nil,
+        "art: a placeholder has no picture, only its kind's icon")
+    Check(select(2, NS.InstanceArt("Onyxia's Lair", "raid")) == 329121 and select(2, NS.InstanceArt("Zul'Farrak", "dungeon")) ~= NS.ART_KIND.dungeon,
+        "art: an icon file not named after its instance is still found")
+    local ag = NS.NewGroup("Artists")
+    local day = NS.DayOf() + 3
+    local p1 = NS.AddPlan(ag.id, { kind = "raid", inst = "Molten Core" }, day, 20, 0, 0)
+    NS.ShowCalendar(ag.id, day)
+    FlushTimers()
+    local _, ccells = NS.CalendarState()
+    local cell
+    for _, c in ipairs(ccells) do
+        if c.day == day then cell = c end
+    end
+    Check(cell and cell.art:IsShown() and cell.artOf == 131851 and cell.lines[1].icon:IsShown()
+        and cell.lines[1].iconOf == 136346, "calendar: the day shows the raid's picture and its line the raid's icon")
+    local other
+    for _, c in ipairs(ccells) do
+        if c.day == day + 1 then other = c end
+    end
+    Check(other and not other.art:IsShown() and not other.lines[1].icon:IsShown(), "calendar: a day with nothing planned has no picture")
+    db.calendarArt = false
+    NS.Changed()
+    FlushTimers()
+    Check(not cell.art:IsShown() and not cell.lines[1].icon:IsShown() and cell.lines[1]:IsShown(), "calendar: the art can be switched off")
+    db.calendarArt = true
+
+    -- a placeholder: its note says what the art is
+    Check(NS.ART_SCREENS.hyjal == 131847 and NS.ART_ICONS.hyjalpast == 136341 and NS.ART_SCREENS.kalimdorwide == nil,
+        "art: the pictures are also shipped by their file's name")
+    bg, icon, wide = NS.PlanArt({ kind = "raid", note = "Hyjal - 20man" })
+    Check(bg == 131847 and icon == 136341 and wide == false,
+        "art: a placeholder gets the pictures named after a word of its note (" .. tostring(bg) .. ", " .. tostring(icon) .. ")")
+    bg, icon, wide = NS.PlanArt({ kind = "raid", inst = "Hyjal Summit" })
+    Check(bg == 131847 and icon == 136341 and wide == false, "art: a picked raid the game has no pictures for gets the ones named after a word of its name")
+    bg, icon = NS.PlanArt({ kind = "raid", inst = "Somewhere New" })
+    Check(bg == nil and icon == NS.ART_KIND.raid, "art: and the plain raid icon when there are none")
+    bg, icon = NS.PlanArt({ kind = "raid", inst = "Molten Core" })
+    Check(bg == 131851 and icon == 136346, "art: a picked raid with pictures of its own keeps them")
+    bg, icon = NS.PlanArt({ kind = "raid", note = "maybe Molten Core" })
+    Check(bg == 131851 and icon == 136346, "art: a placeholder whose note names an instance has that instance's art")
+    bg, icon = NS.PlanArt({ kind = "raid", note = "Onyxia if we have time" })
+    Check(bg == NS.ART[249][1] and icon == 329121, "art: one word of an instance's name is enough when no other instance has it")
+    ;(function()
+        local crop
+        Check(NS.ART[249][4] == "raid" and NS.ART[2817][4] == "dungeon" and NS.ART_BARE["the barrow deeps"] == "raid" and NS.ART_BARE["hyjal summit"] == "raid"
+            and NS.ART_BARE["onyxia's lair"] == nil, "art: the data says what each instance is, and names the ones the game has no pictures for")
+        bg, icon, wide, crop = NS.PlanArt({ kind = "raid", note = "Barrow - 10man" })
+        Check(bg == nil and icon == NS.ART_KIND.raid and crop == nil, "art: a raid's note is not matched to a dungeon that shares a word with a raid (" .. tostring(bg) .. ")")
+        bg = NS.PlanArt({ kind = "dungeon", note = "Barrow den run" })
+        Check(bg == NS.ART[2817][1], "art: the same word in a dungeon's note is that dungeon")
+        bg, icon = NS.PlanArt({ kind = "raid", note = "Gnomeregan 10man" })
+        Check(bg == NS.ART[90][1] and icon == NS.ART[90][2], "art: a raid's note still finds a dungeon when no raid has the word")
+        bg, icon = NS.PlanArt({ kind = "raid", note = "Hyjal - 20man" })
+        Check(bg == 131847 and icon == 136341, "art: Hyjal keeps the game's pictures named after it")
+        bg, icon = NS.PlanArt({ kind = "raid", inst = "Nightmare Grove" })
+        local bg3, icon3 = NS.PlanArt({ kind = "raid", inst = "Scarlet Enclave" })
+        Check(bg == nil and icon == NS.ART_KIND.raid and bg3 == nil and icon3 == NS.ART_KIND.raid and NS.ART_ICONS.nightmareofshekzeer and NS.ART_SCREENS.scarlethalls,
+            "art: a raid never borrows the picture of another instance whose file only starts with the same word")
+        -- the Dungeon Journal addon's pictures, for what the game has none for
+        local keep = ForeverDungeonJournal_NS
+        ForeverDungeonJournal_NS = {
+            RAIDS = { { page = "Barrow Deeps", art = "Media\\BarrowDeepsHome" }, { page = "Hyjal Summit", art = "Media\\HyjalSummitHome" },
+                { page = "Onyxia's Lair", art = "Media\\OnyxiasLairHome" } },
+            DUNGEON_HOME_ART = { ["Alcaz Prison"] = "Media\\AlcazPrisonHome", ["Onyxia's Lair"] = "Media\\Twice" },
+            DUNGEON_HOME_TEXCOORD = { ["Alcaz Prison"] = { 0, 1, 0.06, 0.94 } },
+        }
+        bg, icon, wide, crop = NS.PlanArt({ kind = "raid", note = "Barrow - 10man" })
+        Check(bg == "Media\\BarrowDeepsHome" and icon == bg and wide == false and crop and crop[1] > 0.16 and crop[2] < 0.84 and crop[3] == 0 and crop[4] == 1,
+            "art: Barrow Deeps has the Dungeon Journal's picture, as an icon the middle of it (" .. tostring(icon) .. ")")
+        local bg2, icon2, _, crop2 = NS.PlanArt({ kind = "raid", inst = "The Barrow Deeps" })
+        Check(bg2 == bg and icon2 == icon and crop2 == crop, "art: the same when it is picked from the list, with or without \"The\"")
+        bg, icon, wide, crop = NS.PlanArt({ kind = "raid", note = "Onyxia 40man" })
+        Check(bg == NS.ART[249][1] and icon == 329121 and crop == nil, "art: the game's own pictures come first (Onyxia)")
+        Check(icon ~= icon2, "art: Onyxia and Barrow Deeps have different icons")
+        bg, icon, wide, crop = NS.PlanArt({ kind = "raid", inst = "Hyjal Summit" })
+        Check(bg == 131847 and icon == 136341 and crop == nil, "art: and the game's pictures by name (Hyjal Summit)")
+        bg, icon, wide, crop = NS.PlanArt({ kind = "dungeon", inst = "Alcaz Prison" })
+        Check(bg == NS.ART[2994][1] and wide == true and icon == "Media\\AlcazPrisonHome" and crop and crop[3] == 0.06 and crop[4] == 0.94,
+            "art: a dungeon with a loading screen and no icon gets the journal's picture as its icon")
+        bg, icon = NS.PlanArt({ kind = "raid", inst = "Somewhere New" })
+        Check(bg == nil and icon == NS.ART_KIND.raid, "art: what neither knows keeps the plain icon")
+        -- on the calendar: the line's icon is that picture
+        local ag2 = NS.NewGroup("Icon Group")
+        local day = NS.DayNum(2027, 3, 3)
+        local bp = NS.AddPlan(ag2.id, { kind = "raid", note = "Barrow - 10man" }, day, 20, 0, 0)
+        NS.ShowCalendar(ag2.id, day)
+        FlushTimers()
+        local _, cc, dl = NS.CalendarState()
+        local line
+        for _, c in ipairs(cc) do
+            if c.day == day then line = c.lines[1] end
+        end
+        Check(line and line.iconOf == "Media\\BarrowDeepsHome" and line.icon:IsShown() and dl.rows[1].iconOf == "Media\\BarrowDeepsHome",
+            "art: the calendar shows it, in the day and in the day's list")
+        NS.RemovePlan(bp)
+        NS.DeleteGroup(ag2.id)
+        FlushTimers()
+        ForeverDungeonJournal_NS = keep
+    end)()
+    bg, icon = NS.PlanArt({ kind = "raid", note = "Blackrock, which one is open" })
+    Check(bg == nil and icon == NS.ART_KIND.raid, "art: a word several instances share picks none of them")
+    bg, icon = NS.PlanArt({ kind = "raid", note = "x" })
+    local b2, i2 = NS.PlanArt({ kind = "other", note = "Guild meeting" })
+    local b3, i3 = NS.PlanArt({ kind = "raid" })
+    Check(bg == nil and icon == NS.ART_KIND.raid and b2 == nil and i2 == nil and b3 == nil and i3 == NS.ART_KIND.raid,
+        "art: a note that names nothing has no picture, only its kind's icon")
+    bg, icon = NS.PlanArt({ kind = "raid", inst = "Molten Core", note = "Hyjal after" })
+    Check(bg == 131851 and icon == 136346, "art: a picked instance's art is its own, whatever the note says")
+
+    local p2 = NS.AddPlan(ag.id, { kind = "raid", note = "Hyjal - 20man" }, day, 21, 0, 0)
+    NS.ShowCalendar(ag.id, day)
+    FlushTimers()
+    local dlist
+    _, ccells, dlist = NS.CalendarState()
+    for _, c in ipairs(ccells) do
+        if c.day == day then cell = c end
+    end
+    Check(cell.lines[2]:IsShown() and cell.lines[2].icon:IsShown() and cell.lines[2].iconOf == 136341 and cell.artOf == 131851,
+        "calendar: a placeholder's line has its note's icon, and the day keeps its first raid's picture")
+    Check(#dlist.data == 2 and dlist.rows[1].icon:IsShown() and dlist.rows[1].iconOf == 136346
+        and dlist.rows[2].icon:IsShown() and dlist.rows[2].iconOf == 136341,
+        "calendar: the day's list has each raid's icon in front of its line")
+    NS.RemovePlan(p1)
+    NS.Changed()
+    FlushTimers()
+    Check(cell.art:IsShown() and cell.artOf == 131847 and cell.lines[1].iconOf == 136341,
+        "calendar: a placeholder's picture is behind its day")
+    db.calendarArt = false
+    NS.Changed()
+    FlushTimers()
+    Check(not cell.art:IsShown() and not dlist.rows[1].icon:IsShown() and dlist.rows[1]:IsShown(),
+        "calendar: with the art off the day's list has no icons")
+    db.calendarArt = true
+    NS.RemovePlan(p2)
+    NS.DeleteGroup(ag.id)
+    FlushTimers()
+    LootLedgerFrame:Hide()
+end
+
+-- several sessions selected together, and their menu
+do
+    local cg = NS.NewGroup("Combiners")
+    NOW = NOW + 86400
+    local a = NS.NewRun({ group = cg.id, inst = "Blackrock Spire", map = 229, kind = "party" })
+    a.bosses[1] = { id = 3063, name = "Warchief Rend Blackhand", t = NOW }
+    a.loot[1] = { item = 12590, name = "Felstriker", q = 4, to = "Ann One", src = "boss", boss = 1, t = NOW }
+    NOW = NOW + 60
+    local b = NS.NewRun({ group = cg.id, inst = "Blackrock Spire", map = 229, kind = "party" })
+    b.bosses[1] = { id = 3068, name = "The Beast", t = NOW }
+    b.loot[1] = { item = 12731, name = "Pristine Hide of the Beast", q = 4, to = "Bea Two", src = "boss", boss = 1, t = NOW }
+    NOW = NOW + 60
+    local c = NS.NewRun({ group = cg.id, inst = "Blackrock Spire", map = 229, kind = "party" })
+    c.bosses[1] = { id = 3069, name = "General Drakkisath", t = NOW }
+    NOW = NOW + 60
+    local other = NS.NewRun({ group = cg.id, inst = "Stratholme", map = 329, kind = "party" })
+    NS.ShowHistory("loot")
+    NS.SetViewGroup(cg.id)
+    FlushTimers()
+    local _, _, _, hruns = NS.HistoryState()
+    local row = {}
+    for i, r in ipairs(hruns) do row[r] = runList.rows[i] end
+    local function Held(key, fn)
+        local wasShift, wasCtrl = IsShiftKeyDown, IsControlKeyDown
+        if key == "shift" then IsShiftKeyDown = function() return true end else IsControlKeyDown = function() return true end end
+        fn()
+        IsShiftKeyDown, IsControlKeyDown = wasShift, wasCtrl
+    end
+    local function Picked() return select(8, NS.HistoryState()) end
+    local function Values()
+        local v = {}
+        for _, item in ipairs(FindMenu().data) do v[#v + 1] = tostring(item.value) end
+        return table.concat(v, " ")
+    end
+    row[a]:Click("LeftButton")
+    Check(#Picked() == 1 and Picked()[1] == a and select(9, NS.HistoryState()):GetText() == "Sessions", "select: a click selects one session")
+    row[a]:Click("RightButton")
+    Check(Values():find("copy", 1, true) and Values():find("hint", 1, true) and not Values():find("combine", 1, true),
+        "select: one session's menu says how to combine (" .. Values() .. ")")
+    NS.UI.CloseMenu()
+    Held("shift", function() row[other]:Click("LeftButton") end)
+    Check(#Picked() == 4 and select(2, NS.HistoryState()) == other and row[b].multi:IsShown() and not row[other].multi:IsShown()
+        and select(9, NS.HistoryState()):GetText():find("4 selected", 1, true), "select: Shift-click takes every session from the first to this one")
+    row[b]:Click("RightButton")
+    Check(#Picked() == 4 and Values():find("^combine copy") and Values():find("delete", 1, true),
+        "select: sessions of different instances can be combined too (" .. Values() .. ")")
+    NS.UI.CloseMenu()
+    Held("ctrl", function() row[other]:Click("LeftButton") end)
+    Check(#Picked() == 3 and Picked()[1] == a and Picked()[3] == c and select(2, NS.HistoryState()) ~= other, "select: Ctrl-click takes one away again")
+    Held("ctrl", function() row[other]:Click("LeftButton") end)
+    Held("ctrl", function() row[other]:Click("LeftButton") end)
+    Check(#Picked() == 3, "select: and adds it, and takes it away")
+    row[c]:Click("LeftButton")
+    Check(#Picked() == 1 and Picked()[1] == c and not row[a].multi:IsShown(), "select: a plain click is back to one")
+    Held("shift", function() row[a]:Click("LeftButton") end)
+    Check(#Picked() == 3 and Picked()[1] == a and Picked()[2] == b and Picked()[3] == c, "select: a range the other way, oldest first")
+    row[b]:Click("RightButton")
+    Check(Values():find("^combine copy"), "select: three sessions of one instance can be combined (" .. Values() .. ")")
+    ACCEPT_POPUPS = true
+    FindMenu().onPick("combine")
+    NS.UI.CloseMenu()
+    FlushTimers()
+    local _, hsel = NS.HistoryState()
+    Check(hsel == a and #a.bosses == 3 and a.bosses[2].name == "The Beast" and a.bosses[3].name == "General Drakkisath" and #a.loot == 2
+        and a.loot[2].boss == 2 and #NS.Runs(cg.id) == 2 and #Picked() == 1 and Picked()[1] == a,
+        "combine: the three are one session with all the bosses, and it is the one shown")
+    -- delete two at once
+    _, _, _, hruns = NS.HistoryState()
+    for i, r in ipairs(hruns) do row[r] = runList.rows[i] end
+    row[a]:Click("LeftButton")
+    Held("shift", function() row[other]:Click("LeftButton") end)
+    row[a]:Click("RightButton")
+    FindMenu().onPick("delete")
+    NS.UI.CloseMenu()
+    FlushTimers()
+    Check(#NS.Runs(cg.id) == 0 and #Picked() == 0, "select: Delete takes all the selected sessions")
+    NS.DeleteGroup(cg.id)
+    FlushTimers()
+    LootLedgerFrame:Hide()
+end
+
+---------------------------------------------------------
+--  The loot master's list, rolls and trades
+---------------------------------------------------------
+do
+    local wasRaid, wasGrouped, wasMethod = RAID, GROUPED, GetLootMethod
+    local SENT, SAID, ROLLED, TRADES, USED, GIVEN = {}, {}, {}, {}, {}, {}
+    local BAG, TIPS, TRADE_SLOTS = {}, {}, {}
+    local MASTER = nil -- partyMaster of GetLootMethod: 0 is this player
+    function GetLootMethod() return "master", MASTER, MASTER == 0 and 1 or 2 end
+    function UnitIsUnit(a, b) return a == "raid1" and b == "player" end
+    C_ChatInfo = { SendAddonMessage = function(prefix, msg, channel) SENT[#SENT + 1] = prefix .. "/" .. channel .. "/" .. msg end,
+        RegisterAddonMessagePrefix = function() end }
+    function SendChatMessage(text, channel) SAID[#SAID + 1] = channel .. ": " .. text end
+    function RandomRoll(lo, hi) ROLLED[#ROLLED + 1] = lo .. "-" .. hi end
+    function InitiateTrade(unit) TRADES[#TRADES + 1] = unit end
+    function GetTradePlayerItemLink(i) return TRADE_SLOTS[i] end
+    function GetMasterLootCandidate(slot, i) return ({ "Bob", "Alice", "Tester" })[i] end
+    function GiveMasterLoot(slot, i) GIVEN[#GIVEN + 1] = slot .. ">" .. i end
+    C_Container = {
+        GetContainerNumSlots = function(bag) return bag == 0 and 6 or 0 end,
+        GetContainerItemID = function(_, slot) return BAG[slot] end,
+        UseContainerItem = function(bag, slot) USED[#USED + 1] = bag .. ":" .. slot end,
+    }
+    C_TooltipInfo = { GetBagItem = function(_, slot)
+        local lines = {}
+        for i, text in ipairs(TIPS[slot] or {}) do lines[i] = { leftText = text } end
+        return { lines = lines }
+    end }
+    RANDOM_ROLL_RESULT = "%s rolls %d (%d-%d)"
+    BIND_TRADE_TIME_REMAINING = "You may trade this item with players that were also eligible to loot this item for the next %s."
+    ERR_TRADE_COMPLETE = "Trade complete."
+    local me = NS.Me()
+    local function Sys(text)
+        FireEvent("CHAT_MSG_SYSTEM", text)
+    end
+    local function Addon(from, ...)
+        FireEvent("CHAT_MSG_ADDON", "LootLedger", table.concat({ "1", ... }, "\t"), "RAID", from)
+    end
+    local function Said() return table.concat(SAID, " | ") end
+
+    -- the tab
+    RAID, GROUPED = false, false
+    NS.ShowHistory("master")
+    FlushTimers()
+    local mpage, mlist, mrolls, mparts = NS.MasterState()
+    Check(NS.TabShown("master") and mpage:IsVisible() and #mlist.data == 0 and mpage.empty:IsShown() and mparts.testClear == nil
+        and mparts.status:GetText():find("Not in a group", 1, true), "master: the list is a tab of the main window, empty to begin with")
+    Check(LootLedgerDB.rollTime == 20 and LootLedgerDB.rollCountdown == 5 and LootLedgerDB.rollAnnounce == true and LootLedgerDB.rollTakeAll == true, "master: its settings start on")
+
+    -- the test items: a roll alone on this screen
+    NS.RollTest()
+    FlushTimers()
+    local items = NS.Pending()
+    local function Row(i) return mlist.rows[i] end
+    Check(#items == 4 and #mlist.data == 4 and items[1].test and not mpage.empty:IsShown()
+        and Row(1).text:GetText():find("Arcanist Boots", 1, true) and Row(1).text:GetText():find("test", 1, true)
+        and Row(1).parts.state:GetText():find("to hand out", 1, true), "test: made-up items are put on the list")
+    local bt = Row(1).parts.buttons
+    Check(bt.roll.label == "Roll" and bt.winner == nil and bt.trade.label == "Trade" and bt.give.label == "Give" and bt.de.label == "Disenchant",
+        "master: each item has its actions")
+    Check(bt.roll.iconOf == NS.ROLL_ICON.roll and bt.roll.iconOf:find("Dice", 1, true) and bt.de.iconOf:find("GroupLoot-DE", 1, true)
+        and NS.ROLL_ICON.winner == nil and bt.trade.iconOf:find("Reputation_01", 1, true) and bt.give.iconOf:find("Gift", 1, true)
+        and bt.roll:GetWidth() == 26, "icons: the actions are icon buttons: dice, handshake, the disenchant symbol, gift")
+    Check(bt.roll.on and bt.give.on and bt.de.on and not bt.trade.on,
+        "icons: Trade waits for a winner")
+    TIP = {}
+    bt.trade:GetScript("OnEnter")(bt.trade)
+    Check(TIP[1] == "Trade" and TIP[2] == "Click to open trade with the winner.", "icons: each says what it is when hovered")
+    TIP = nil
+    bt.trade:Click("LeftButton")
+    Check(#TRADES == 0 and #NS.Pending() == 4, "icons: one that is greyed out does nothing")
+    Check(NS.TradeTimeText(items[1]) == "|cffffffff1 h 55 m|r" and NS.TradeTimeText(items[2]) == "|cffff993325 m|r" and NS.TradeTimeText(items[3]) == "|cffff55558 m|r"
+        and Row(2).parts.time:GetText() == NS.TradeTimeText(items[2]), "master: the trade time left, orange under half an hour and red under ten minutes")
+    Row(1).parts.buttons.roll:Click("LeftButton")
+    local s = NS.RollSession()
+    local pop = NS.RollPopup()
+    Check(s and s.open and s.test and s.mine and s.secs == 12 and #SENT == 0 and #SAID == 0, "test: a roll on a test item sends nothing")
+    Check(pop and pop:IsShown() and LootLedgerRoll == pop and pop.name:GetText():find("Arcanist Boots", 1, true) and pop.by:GetText():find("test", 1, true)
+        and pop.note:GetText():find("/roll 99", 1, true) and #pop.buttons == 3 and pop.buttons[1]:GetText() == "Main spec" and pop.buttons[3]:GetText() == "Pass",
+        "roll window: the item, who holds it, and Main spec, Off spec, Pass")
+    Check(bt.roll.label == "End roll" and bt.roll.iconOf == NS.ROLL_ICON.stop and bt.roll.on and not Row(2).parts.buttons.roll.on
+        and not bt.give.on and Row(1).parts.state:GetText():find("Rolling", 1, true)
+        and mlist.selected == items[1] and mparts.info:GetText() == "Waiting for rolls.", "master: the item being rolled says so, and is the one shown on the right")
+    Check(NS.StartRoll(items[2]) == false, "roll: one at a time")
+    pop.buttons[1]:Click("LeftButton")
+    Check(s.chose == 100 and s.myRoll and s.myRoll.pick == "Main spec" and s.myRoll.hi == 100 and s.myRoll.n >= 1 and s.myRoll.n <= 100 and #ROLLED == 0
+        and pop.note:GetText():find("You rolled", 1, true) and #mrolls.data == 1 and mrolls.data[1].name == me, "test: my own roll is made up too, and shows at once")
+    pop.buttons[2]:Click("LeftButton")
+    Check(s.chose == 100, "roll window: one answer a roll")
+    FlushTimers()
+    Check(NS.RollSession() == nil and items[1].rolls and items[1].rolls[1].name == me and bt.roll.label == "Re-roll" and bt.roll.iconOf == NS.ROLL_ICON.roll
+        and Row(1).parts.state:GetText():find("Top: ", 1, true) and not pop:IsShown(), "roll: when the time is up the rolls stay on the item, and the window goes")
+    -- give by hand, send to disenchant, trade
+    NS.RollAward(items[2], "Mira Ashgrove")
+    FlushTimers()
+    Check(items[2].winner == "Mira Ashgrove" and Row(2).parts.state:GetText():find("given", 1, true), "give: an item can be given by hand")
+    local p2 = items[2]
+    PRINTED = {}
+    Row(2).parts.buttons.trade:Click("LeftButton")
+    FlushTimers()
+    Check(#NS.Pending() == 3 and NS.Pending()[2] ~= p2 and #TRADES == 0 and table.concat(PRINTED, " | "):find("traded to Mira Ashgrove (test)", 1, true),
+        "test: trading a test item just takes it off the list")
+    NS.RollSendToDE(items[2])
+    Check(items[2].winner ~= nil and items[2].de == true and NS.RollStateText(items[2]):find("disenchant", 1, true), "de: an item can be sent to the disenchanter")
+    -- the winner picked from the rolls
+    mlist.selected = items[1]
+    NS.RefreshMaster()
+    mrolls.rows[1]:Click("LeftButton")
+    FlushTimers()
+    Check(#NS.Pending() == 2 and table.concat(PRINTED, " | "):find("yours (Main spec, rolled", 1, true), "winner: an item the loot master wins is done at once")
+    -- the pinned list: the same items and actions in a window of its own
+    Check(NS.MasterPin() == nil and LootLedgerDB.masterPinShown == nil and mparts.pin:GetText() == "Pin the list", "pin: not there until asked for")
+    mparts.pin:Click("LeftButton")
+    FlushTimers()
+    local pin, pinList = NS.MasterPin()
+    local special = false
+    for _, name in ipairs(UISpecialFrames) do
+        if _G[name] == pin then special = true end
+    end
+    Check(pin and pin:IsShown() and LootLedgerDB.masterPinShown == true and #pinList.data == 2 and pinList.visible == 2 and not special
+        and mparts.pin:GetText() == "Unpin the list" and pin:GetHeight() == 44 + 16 + 2 * 28 + 4 and pinList.rows[1].parts.buttons.roll:GetWidth() == 24,
+        "pin: a window of its own with the items, as tall as they are, that Esc doesn't close")
+    local prow = pinList.rows[1]
+    Check(prow.parts and prow.parts.buttons.roll.label == "Re-roll" and prow.parts.buttons.de.iconOf == NS.ROLL_ICON.de and prow.parts.time:GetText() ~= ""
+        and prow.text:GetWidth() == 200 and Row(1).text:GetWidth() == 280, "pin: every item keeps its actions and its trade time")
+    TIP = {}
+    prow.parts.buttons.roll:GetScript("OnEnter")(prow.parts.buttons.roll)
+    Check(#TIP == 3 and TIP[2] == "Click to start roll." and TIP[3] == "Click again to end roll early.", "pin: the roll button's tooltip is two short lines (" .. table.concat(TIP, " | ") .. ")")
+    TIP = {}
+    prow.parts.buttons.de:GetScript("OnEnter")(prow.parts.buttons.de)
+    Check(#TIP == 2 and TIP[1] == "Disenchant" and TIP[2] == "Click to send to the disenchanter.", "pin: and the others one")
+    TIP = nil
+    local function XOf(key) return select(4, prow.parts.buttons[key]:GetPoint(1)) end
+    Check(XOf("give") == -2 and XOf("de") == -2 - 24 - 4 and XOf("de") > XOf("trade") and XOf("trade") == -2 - 2 * (24 + 4) and XOf("roll") == -2 - 3 * (24 + 4),
+        "pin: roll, trade, disenchant, then give at the right end (" .. tostring(XOf("de")) .. ")")
+    -- the disenchanter, named at the top and changed there
+    local ag = NS.ActiveGroup()
+    local wasPinDe = ag.de
+    NS.SetRole("de", nil, nil, ag)
+    FlushTimers()
+    Check(pin.de and pin.de.text:GetText() == "(nobody)" and pin.deLabel:GetText() == "Disenchanter", "pin: the top says who the disenchanter is")
+    pin.de:Click("LeftButton")
+    local names = {}
+    for i, item in ipairs(FindMenu().data) do names[i] = item.label end
+    Check(FindMenu():IsShown() and names[1] == "(nobody)" and table.concat(names, ","):find("Tester Mock", 1, true), "pin: its list has nobody and the players here (" .. table.concat(names, ",") .. ")")
+    FindMenu().onPick("Tester Mock")
+    FlushTimers()
+    Check(ag.de == "Tester Mock" and pin.de.text:GetText():find("Tester Mock|r", 1, true) and pin.de.text:GetText():sub(1, 2) == "|c",
+        "pin: a pick makes them the group's disenchanter, shown in their class's colour")
+    NS.SetRole("de", "Alice Dawn", nil, ag)
+    FlushTimers()
+    Check(ag.de == "Alice Dawn" and pin.de.text:GetText() == "Alice Dawn |cff888888(not in the group)|r", "pin: and it follows a change made elsewhere (" .. tostring(pin.de.text:GetText()) .. ")")
+    FindMenu():Hide()
+    pin.de:Click("LeftButton")
+    FindMenu().onPick("")
+    FlushTimers()
+    Check(ag.de == nil and pin.de.text:GetText() == "(nobody)", "pin: nobody clears it")
+    NS.SetRole("de", wasPinDe, nil, ag)
+    FlushTimers()
+    local tp, _, trel, tx = prow.parts.time:GetPoint(1)
+    Check(tp == "RIGHT" and trel == "LEFT" and tx == -8 and prow.parts.state:GetNumPoints() == 2 and select(2, prow.parts.state:GetPoint(2)) == prow.parts.time,
+        "pin: the trade time ends where the buttons begin, and the state ends where the time begins")
+    LootLedgerFrame:Hide()
+    Check(pin:IsShown(), "pin: it stays when the main window closes")
+    local before = #NS.Pending()
+    pinList.rows[2].parts.buttons.roll:Click("LeftButton")
+    Check(NS.RollSession() and NS.RollSession().pid == pinList.data[2].id and pinList.rows[2].parts.buttons.roll.label == "End roll",
+        "pin: a roll can be started from it")
+    Check(#pinList.data == 3 and pinList.data[3].of == pinList.data[2] and pinList.data[3].note == "Waiting for rolls." and pinList.visible == 3
+        and pinList.rows[3].text:GetText():find("Waiting for rolls.", 1, true) and not pinList.rows[3].parts.buttons.roll:IsShown()
+        and pinList.rows[2].parts.buttons.roll:IsShown() and pinList.rows[2].text:GetText():sub(1, 12) == "|cffffd100-|"
+        and pin:GetHeight() == 44 + 16 + 3 * 28 + 4, "pin: the rolls open under the item being rolled for")
+    NS.RollChoose(99)
+    Check(#pinList.data == 3 and pinList.data[3].r.name == me and pinList.data[3].r.pick == "Off spec" and pinList.rows[3].text:GetText():find("1.", 1, true)
+        and pinList.rows[3].text:GetText():find("Tester Mock", 1, true) and pinList.rows[3].parts.state:GetText():find("Off spec", 1, true)
+        and pinList.rows[3].parts.time:GetText() == "", "pin: a roll is a line with the player, what it was for and the number")
+    TIP = {}
+    pinList.rows[2]:GetScript("OnEnter")(pinList.rows[2])
+    Check(table.concat(TIP, " | "):find("Off spec", 1, true), "pin: an item's tooltip lists its rolls (" .. table.concat(TIP, " | ") .. ")")
+    TIP = nil
+    pinList.rows[3]:Click("LeftButton")
+    Check(pinList.data[2].winner == nil, "pin: no winner is named while the roll runs")
+    pinList.rows[2].parts.buttons.roll:Click("LeftButton")
+    FlushTimers()
+    Check(NS.RollSession() == nil and #NS.Pending() == before and #pinList.data == 3,
+        "pin: and ended from it, with the rolls still under it")
+    pinList.rows[2]:Click("LeftButton")
+    Check(#pinList.data == 2 and pinList.rows[2].text:GetText():sub(1, 12) == "|cffffd100+|", "pin: a click on the item folds its rolls away")
+    pinList.rows[2]:Click("LeftButton")
+    Check(#pinList.data == 3, "pin: and another opens them again")
+    pinList.rows[1]:Click("LeftButton")
+    Check(#pinList.data == 3 and not pinList.data[1].open, "pin: an item that wasn't rolled for has nothing to open")
+    NS.RollTest()
+    NS.RollTest()
+    NS.RollTest()
+    FlushTimers()
+    Check(#pinList.data == before + 12 + 1 and pinList.visible == 14 and pin:GetHeight() == 44 + 16 + 14 * 28 + 4,
+        "pin: at most fourteen lines tall; the rest scroll")
+    pin:GetScript("OnDragStop")(pin)
+    Check(type(LootLedgerDB.masterPin) == "table" and LootLedgerDB.masterPin.x and LootLedgerDB.masterPin.y, "pin: where it is dragged to is remembered")
+    pin.close:Click("LeftButton")
+    Check(not pin:IsShown() and LootLedgerDB.masterPinShown == false, "pin: its X takes it away")
+    SlashCmdList.LOOTLEDGER("pin")
+    Check(pin:IsShown() and LootLedgerDB.masterPinShown == true, "pin: /ll pin brings it back")
+    pin.full:Click("LeftButton")
+    FlushTimers()
+    Check(LootLedgerFrame:IsShown() and NS.TabShown("master"), "pin: its button opens the full list")
+    NS.RollTestClear()
+    FlushTimers()
+    Check(#NS.Pending() == 0 and pinList.visible == 1 and pin.empty:IsShown(), "test: the test items can be taken off again")
+    -- nothing to hand out: the pinned list is its title bar alone
+    Check(pin.compact and pin:GetHeight() == 44 and pin:GetWidth() < 500 and not pinList:IsShown() and not pin.de:IsShown()
+        and not pin.deLabel:IsShown() and not pin.nsTitle:IsShown() and pin.full:IsShown() and pin.death:IsShown() and pin.close:IsShown(),
+        "pin: with nothing to hand out it is a short bar with its buttons (" .. tostring(pin:GetWidth()) .. " x " .. tostring(pin:GetHeight()) .. ")")
+    NS.RollTest()
+    FlushTimers()
+    Check(not pin.compact and pin:GetWidth() == 760 + 36 and pin:GetHeight() == 44 + 16 + #pinList.data * 28 + 4 and pinList:IsShown()
+        and pin.de:IsShown() and pin.deLabel:IsShown() and pin.nsTitle:IsShown() and not pin.empty:IsShown(),
+        "pin: full size again when there is loot")
+    NS.RollTestClear()
+    FlushTimers()
+    Check(pin.compact and pin:GetHeight() == 44, "pin: and short again when it is gone")
+    -- Simulate a roll: test items, the pinned list and a roll in one click
+    NS.ShowMasterPin(false)
+    NS.ConfigPage().tests.simulate:Click("LeftButton")
+    local sim = NS.RollSession()
+    Check(#NS.Pending() == 4 and sim and sim.test and sim.pid == NS.Pending()[1].id and pin:IsShown() and #SENT == 0 and #SAID == 0
+        and #pinList.data == 5 and pinList.data[2].note == "Waiting for rolls.", "simulate: one click adds the test items, pins the list and starts a roll")
+    Check(NS.RollSimulate() == false, "simulate: not while a roll is open")
+    NS.EndRoll()
+    FlushTimers()
+    NS.RollAward(NS.Pending()[1], "Mira Ashgrove")
+    Check(NS.RollSimulate() == true and NS.RollSession().pid == NS.Pending()[2].id and #NS.Pending() == 4, "simulate: the next one is on the next test item still to hand out")
+    NS.RollTestClear()
+    FlushTimers()
+    Check(NS.RollSession() == nil and #NS.Pending() == 0, "simulate: taking the test items off ends it")
+    NS.ShowMasterPin(false)
+    -- a test roll's chat lines: shown here only, in the chat window and the raid warning frame
+    ;(function()
+        local lines, warned, sounds = {}, {}, 0
+        -- three chat tabs: General without raid chat, one with all of it, one with raid warnings only
+        local general, onlyWarn = {}, {}
+        NUM_CHAT_WINDOWS = 3
+        ChatFrame1 = { AddMessage = function(_, text) general[#general + 1] = text end }
+        ChatFrame2 = { AddMessage = function(_, text) lines[#lines + 1] = text end }
+        ChatFrame3 = { AddMessage = function(_, text) onlyWarn[#onlyWarn + 1] = text end, messageTypeList = { "SYSTEM", "RAID_WARNING" } }
+        DEFAULT_CHAT_FRAME = ChatFrame1
+        function GetChatWindowMessages(i)
+            if i == 2 then return "RAID", "RAID_LEADER", "RAID_WARNING" end
+            return "SAY", "SYSTEM"
+        end
+        RaidWarningFrame = {}
+        function RaidNotice_AddMessage(frame, text) if frame == RaidWarningFrame then warned[#warned + 1] = text end end
+        SOUNDKIT = { RAID_WARNING = 8959 }
+        function PlaySound(id) if id == 8959 then sounds = sounds + 1 end end
+        function ChatFrame_ReplaceIconAndGroupExpressions(text) return (text:gsub("{rt(%d)}", "<icon %1>")) end
+        SENT, SAID, PRINTED = {}, {}, {}
+        Check(NS.RollSimulate() == true and #lines == 4 and table.concat(PRINTED, " | "):find("shown to you only", 1, true),
+            "preview: a test roll says its lines are for this screen only")
+        local link = NS.RollSession().link
+        FlushTimers() -- every second of it goes by
+        local head = "[Raid] [" .. me .. "]: "
+        local warn = "[Raid Warning] [" .. me .. "]: "
+        Check(NS.RollSession() == nil and #SENT == 0 and #SAID == 0 and #lines == 12
+            and lines[1] == head .. NS.CHAT_RULE and lines[2] == warn .. "<icon 1> ROLL: " .. link .. " <icon 1>"
+            and lines[3] == head .. "/roll 100 for Main spec, /roll 99 for Off spec. 12 seconds to roll." and lines[4] == lines[1]
+            and lines[5] == warn .. "5 seconds left to roll." and lines[6] == head .. "4 seconds left to roll." and lines[9] == head .. "1 second left to roll."
+            and lines[10] == lines[1] and lines[11] == warn .. "<icon 7> ROLL CLOSED: " .. link .. ". Nobody rolled." and lines[12] == lines[1],
+            "preview: the chat window gets the lines of a real roll, raid markers drawn; nothing is sent")
+        Check(#warned == 3 and warned[1] == "<icon 1> ROLL: " .. link .. " <icon 1>" and warned[2] == "5 seconds left to roll."
+            and warned[3]:find("ROLL CLOSED", 1, true) and sounds == 3, "preview: the start, the countdown's first line and the close are raid warnings, with the sound")
+        Check(#general == 0 and #onlyWarn == 3 and onlyWarn[1] == lines[2] and onlyWarn[3] == lines[11],
+            "preview: each line goes to the chat tabs set to show that kind of chat, and to no other")
+        LootLedgerDB.rollAnnounce = false
+        lines, warned, sounds, PRINTED = {}, {}, 0, {}
+        NS.RollSimulate()
+        FlushTimers()
+        Check(#lines == 0 and #warned == 0 and sounds == 0 and #PRINTED == 0, "preview: nothing with the chat setting off")
+        LootLedgerDB.rollAnnounce = true
+        -- a game without the raid warning frame or the icon call still gets the chat lines
+        RaidNotice_AddMessage, RaidWarningFrame, PlaySound, SOUNDKIT, ChatFrame_ReplaceIconAndGroupExpressions = nil, nil, nil, nil, nil
+        -- nor the tabs' settings: the main chat window gets them
+        GetChatWindowMessages, NUM_CHAT_WINDOWS, ChatFrame1, ChatFrame2, ChatFrame3 = nil, nil, nil, nil, nil
+        DEFAULT_CHAT_FRAME = { AddMessage = function(_, text) lines[#lines + 1] = text end }
+        lines = {}
+        NS.RollSimulate()
+        FlushTimers()
+        Check(#lines == 12 and lines[2]:find(warn .. "{rt1} ROLL: ", 1, true) == 1 and lines[5] == warn .. "5 seconds left to roll.",
+            "preview: without those calls the lines still show")
+        DEFAULT_CHAT_FRAME = nil
+        NS.RollTestClear()
+        FlushTimers()
+        NS.ShowMasterPin(false)
+        SENT, SAID, PRINTED = {}, {}, {}
+    end)()
+
+    -- for real: in a raid, as its master looter
+    RAID, GROUPED, MASTER = true, true, 1
+    FireEvent("GROUP_ROSTER_UPDATE")
+    Wait(86400)
+    Enter({ name = "Molten Core", kind = "raid", map = 409 })
+    local boots = L(4, 16800, "Arcanist Boots")
+    Chat("You receive loot: " .. boots .. ".")
+    Check(#NS.Pending() == 0 and not NS.IAmLootMaster(), "list: loot handed to me by another master looter is mine, not to hand out")
+    MASTER = 0
+    Check(NS.IAmLootMaster(), "list: the game says who the master looter is")
+    local shaker = L(4, 17073, "Earthshaker")
+    Chat("You receive loot: " .. shaker .. ".")
+    Chat("You receive loot: " .. L(1, 2589, "Linen Cloth") .. ".")
+    local run = NS.CurrentRun()
+    local e = run.loot[#run.loot - 1]
+    local p = NS.Pending()[1]
+    Check(#NS.Pending() == 1 and p.item == 17073 and e.item == 17073 and e.pid == p.id and e.to == me and e.how == "ml" and p.from == "Trash",
+        "list: what I loot as master looter goes on the list, tied to its line in the log")
+    Check(pin:IsShown() and LootLedgerDB.masterPinAuto == true and #pinList.data == 1, "pin: it opens by itself when loot lands on the list")
+    NS.ShowMasterPin(false)
+    LootLedgerDB.masterPinAuto = false
+    FlushTimers()
+    Check(mparts.status:GetText():find("You are the loot master", 1, true) and #mlist.data == 1, "list: and shows on the tab")
+    -- the trade time, read from the item
+    BAG[3] = 17073
+    TIPS[3] = { "Earthshaker", "Soulbound", (BIND_TRADE_TIME_REMAINING:gsub("%%s", "1 hour 52 min")) }
+    Check(NS.TradeSeconds("1 hour 52 min") == 6720 and NS.TradeSeconds("45 sec") == 45 and NS.TradeSeconds("soon") == nil
+        and NS.TradeTimeText(p) == "|cffffffff1 h 52 m|r", "time: the trade time is read from the item's tooltip")
+    -- a roll
+    Check(NS.StartRoll(p) == true, "roll: started")
+    s = NS.RollSession()
+    Check(#SENT == 2 and SENT[1] == "LootLedger/RAID/1\tT\t" .. s.sid .. "\t100=Main spec;99=Off spec"
+        and SENT[2] == "LootLedger/RAID/1\tS\t" .. s.sid .. "\t17073\t20\t" .. shaker and #SAID == 4
+        and SAID[1] == "RAID: " .. NS.CHAT_RULE and SAID[2] == "RAID_WARNING: {rt1} ROLL: " .. shaker .. " {rt1}"
+        and SAID[3] == "RAID: /roll 100 for Main spec, /roll 99 for Off spec. 20 seconds to roll." and SAID[4] == SAID[1],
+        "roll: the group's addons are told; a raid warning has the header with the item, raid chat how to roll")
+    Sys("Bob rolls 57 (1-100)")
+    Sys("Alice rolls 99 (1-99)")
+    Sys("Tessa rolls 12 (1-100)")
+    Sys("Bob rolls 100 (1-100)")
+    Sys("Alice rolls 5 (1-50)")
+    Sys("Bob has joined the raid group.")
+    Addon("Nobody-Atall", "P", s.sid, "pass")
+    Check(s.rolls["Bob Stonefist"] and s.rolls["Bob Stonefist"].n == 57 and s.rolls["Alice Dawn"].pick == "Off spec" and s.rolls["Alice Dawn"].hi == 99 and s.rolls["Tessa Quill"].n == 12
+        and s.passed["Nobody Atall"] and #mrolls.data == 4, "roll: /roll results are read, the first of each player, 1-100 as main spec and 1-99 as off spec")
+    pop.buttons[3]:Click("LeftButton")
+    Check(s.passed[me] and #SENT == 2 and #ROLLED == 0 and pop.note:GetText():find("You passed", 1, true), "roll: the loot master can pass too")
+    NS.EndRoll()
+    FlushTimers()
+    Check(NS.RollSession() == nil and SENT[3] == "LootLedger/RAID/1\tE\t" .. s.sid and #p.rolls == 3 and p.rolls[1].name == "Bob Stonefist"
+        and p.rolls[2].name == "Tessa Quill" and p.rolls[3].name == "Alice Dawn" and #p.passed == 2,
+        "roll: ended, best first: main spec over off spec, then the number")
+    Check(#SAID == 7 and SAID[5] == "RAID: " .. NS.CHAT_RULE
+        and SAID[6] == "RAID_WARNING: {rt7} ROLL CLOSED: " .. shaker .. ". Highest: Bob Stonefist (Main spec, 57)." and SAID[7] == SAID[5],
+        "roll: group chat is told it closed and who rolled highest; ended early, nothing was counted down")
+    Check(p.winner == nil and e.to == me, "roll: it decides nothing by itself")
+    mlist.selected = p
+    NS.RefreshMaster()
+    mrolls.rows[2]:Click("LeftButton")
+    Check(p.winner == "Tessa Quill" and p.roll == 12 and e.to == "Tessa Quill" and e.cls == "PRIEST" and e.how == "roll" and e.roll == 12 and e.pick == "Main spec"
+        and e.tag == nil and NS.HowText(e) == "Main spec roll 12" and #NS.Pending() == 1
+        and Said():find("goes to Tessa Quill (Main spec, rolled 12)", 1, true), "winner: named from the rolls, the log's line moves to them")
+    FlushTimers()
+    Check(mrolls.rows[2].text:GetText():find("winner", 1, true), "winner: marked in the list of rolls")
+    NS.RollUnaward(p)
+    Check(p.winner == nil and e.to == me and e.how == "ml" and e.roll == nil and e.pick == nil, "winner: the decision can be taken back")
+    -- re-roll
+    NS.StartRoll(p)
+    Check(p.rolls == nil and NS.RollSession() and NS.RollSession().sid ~= s.sid, "roll: a re-roll starts clean")
+    NS.EndRoll()
+    FlushTimers()
+    -- the last seconds in group chat, and the closing line
+    ;(function()
+        local rule = "RAID: " .. NS.CHAT_RULE
+        local function Run(from, ...)
+            LootLedgerDB.rollCountdown = from
+            SAID = {}
+            NS.StartRoll(p)
+            for i = 1, select("#", ...) do Sys((select(i, ...))) end
+            FlushTimers() -- every second of it goes by
+            return NS.RollSession() == nil
+        end
+        Check(Run(5, "Bob rolls 57 (1-100)", "Tessa rolls 57 (1-100)", "Alice rolls 90 (1-99)") and #SAID == 12 and SAID[1] == rule and SAID[4] == rule
+            and SAID[5] == "RAID_WARNING: 5 seconds left to roll." and SAID[6] == "RAID: 4 seconds left to roll." and SAID[8] == "RAID: 2 seconds left to roll."
+            and SAID[9] == "RAID: 1 second left to roll.", "countdown: the last five seconds, one line a second, the first of them a raid warning")
+        Check(SAID[10] == rule and SAID[11] == "RAID_WARNING: {rt7} ROLL CLOSED: " .. shaker .. ". Tie: Bob Stonefist, Tessa Quill (Main spec, 57)." and SAID[12] == rule,
+            "close: between rows of dashes; players level at the top are both named, and an off spec roll doesn't outrank them")
+        Check(Run(3) and #SAID == 10 and SAID[5] == "RAID_WARNING: 3 seconds left to roll." and SAID[9] == "RAID_WARNING: {rt7} ROLL CLOSED: " .. shaker .. ". Nobody rolled.",
+            "countdown: it starts where it is set to; a roll nobody rolled on says so")
+        Check(Run(0) and #SAID == 7 and SAID[6]:find("ROLL CLOSED", 1, true), "countdown: off, the header and the closing line are still said")
+        LootLedgerDB.rollTime = 10
+        Check(Run(10) and #SAID == 16 and SAID[3]:find("10 seconds to roll.", 1, true) and SAID[5] == "RAID_WARNING: 9 seconds left to roll."
+            and SAID[6] == "RAID: 8 seconds left to roll.", "countdown: one as long as the roll starts a second in, after the header")
+        LootLedgerDB.rollTime = 20
+        LootLedgerDB.rollAnnounce = false
+        Check(Run(5) and #SAID == 0, "countdown: nothing is said with the chat setting off")
+        LootLedgerDB.rollAnnounce, LootLedgerDB.rollCountdown = true, 5
+        -- a raid warning is the leader's and the assistants'
+        local wasLead = UnitIsGroupLeader
+        function UnitIsGroupLeader() return false end
+        Check(Run(5) and #SAID == 12 and SAID[2]:find("RAID: {rt1} ROLL: ", 1, true) and SAID[5] == "RAID: 5 seconds left to roll."
+            and SAID[11]:find("RAID: {rt7} ROLL CLOSED: ", 1, true), "warning: without lead or assist all of it goes to raid chat")
+        function UnitIsGroupAssistant() return true end
+        Check(Run(5) and SAID[2]:find("RAID_WARNING: {rt1} ROLL: ", 1, true) and SAID[5] == "RAID_WARNING: 5 seconds left to roll.", "warning: an assistant's are raid warnings")
+        function UnitIsGroupAssistant() return false end
+        UnitIsGroupLeader = wasLead
+    end)()
+    -- death roll: two players, turn about, each rolling 1 to what the last roll landed on
+    ;(function()
+        local rule = "RAID: " .. NS.CHAT_RULE
+        local bob, alice = "Bob Stonefist", "Alice Dawn"
+        SAID = {}
+        Check(NS.DeathRollProblem(bob, bob, 1000) ~= nil and NS.DeathRollProblem(bob, "Nobody Here", 1000) ~= nil and NS.DeathRollProblem(bob, "", 1000) ~= nil
+            and NS.DeathRollProblem(bob, alice, 1) ~= nil and NS.DeathRollProblem(bob, alice, 2000000) ~= nil and NS.DeathRollProblem(bob, alice, 10.5) ~= nil
+            and NS.DeathRollProblem(bob, alice, 1000) == nil, "death roll: two different players of the group, from a whole number, 2 to 1,000,000")
+        Check(NS.DeathRollStart(bob, bob, 1000) == false and NS.DeathRoll() == nil and #SAID == 0, "death roll: nothing starts or is said for a pair that can't play")
+        Check(NS.DeathRollStart(bob, alice, 1000, alice) == true and #SAID == 5 and SAID[1] == rule
+            and SAID[2] == "RAID: {rt8} DEATH ROLL: Bob Stonefist vs Alice Dawn, from 1000 {rt8}"
+            and SAID[3] == "RAID: Take turns to /roll the number the last roll landed on. Whoever rolls 1 loses."
+            and SAID[4] == "RAID: Alice Dawn goes first: /roll 1000" and SAID[5] == rule, "death roll: group chat gets a header, how to play and who goes first")
+        local g = NS.DeathRoll()
+        Check(g.turn == alice and g.max == 1000 and NS.DeathRollStart(bob, "Tessa Quill", 50) == false and NS.DeathRoll() == g, "death roll: one game at a time")
+        SAID = {}
+        Sys("Tessa rolls 5 (1-1000)")
+        Check(#SAID == 0 and #g.rolls == 0, "death roll: another player's roll is nothing to it")
+        Sys("Alice rolls 437 (1-1000)")
+        Check(#g.rolls == 1 and g.max == 437 and g.turn == bob and #SAID == 0,
+            "death roll: a roll that counts is read, and nothing is said about it")
+        SAID = {}
+        Sys("Bob rolls 80 (1-100)")
+        Check(#g.rolls == 1 and g.turn == bob and g.max == 437 and SAID[1] == "RAID: Bob Stonefist, that was /roll 100 and doesn't count. Roll again: /roll 437",
+            "death roll: the wrong number doesn't count, and they are told to roll again")
+        SAID = {}
+        Sys("Bob rolls 80 (2-437)")
+        Check(#g.rolls == 1 and SAID[1] == "RAID: Bob Stonefist, that was /roll 2-437 and doesn't count. Roll again: /roll 437", "death roll: nor a roll that doesn't start at 1")
+        SAID = {}
+        Sys("Alice rolls 12 (1-437)")
+        Check(#g.rolls == 1 and g.turn == bob and SAID[1] == "RAID: Alice Dawn, it's Bob Stonefist's turn, that roll doesn't count. Bob Stonefist: /roll 437",
+            "death roll: a roll out of turn doesn't count either")
+        SAID = {}
+        Sys("Bob rolls 20 (1-437)")
+        Sys("Alice rolls 1 (1-20)")
+        Check(g.over and g.loser == alice and g.winner == bob and #g.rolls == 3 and #SAID == 3 and SAID[1] == rule
+            and SAID[2] == "RAID: {rt8} DEATH ROLL: Alice Dawn rolled 1. Bob Stonefist wins! {rt8}" and SAID[3] == rule, "death roll: whoever rolls 1 loses, and the winner is named")
+        SAID = {}
+        Sys("Bob rolls 1 (1-20)")
+        Check(#SAID == 0 and #g.rolls == 3, "death roll: over, nothing more is read")
+        -- with an item being rolled on, that roll's /rolls aren't the game's mistakes
+        NS.DeathRollStart(bob, alice, 500, bob)
+        g = NS.DeathRoll()
+        NS.StartRoll(p)
+        SAID = {}
+        Sys("Bob rolls 44 (1-100)")
+        Check(#SAID == 0 and #g.rolls == 0 and NS.RollSession().rolls[bob] ~= nil, "death roll: a roll for the item on the table is left alone")
+        Sys("Bob rolls 44 (1-500)")
+        Check(g.max == 44 and g.turn == alice and NS.RollSession().rolls[bob].n == 44 and NS.RollSession().rolls[bob].hi == 100, "death roll: and the game's own goes on beside it")
+        NS.EndRoll()
+        FlushTimers()
+        SAID = {}
+        Check(NS.DeathRollCancel() == true and g.over and g.cancelled and g.winner == nil and SAID[1] == "RAID: {rt8} DEATH ROLL: Bob Stonefist vs Alice Dawn is off."
+            and NS.DeathRollCancel() == false, "death roll: a game can be called off")
+        -- the window, from the pinned list's button
+        NS.ShowMasterPin(true)
+        local pinw = NS.MasterPin()
+        TIP = {}
+        pinw.death:GetScript("OnEnter")(pinw.death)
+        Check(pinw.death:GetText() == "Death roll" and TIP[1] == "Click to set up a death roll." and select(2, pinw.death:GetPoint(1)) == pinw.full,
+            "death roll: its button is next to Full list")
+        TIP = nil
+        pinw.death:Click("LeftButton")
+        local w = NS.DeathRollWindow()
+        Check(w and w:IsShown() and LootLedgerDeathRoll == w and not w.start:IsEnabled() and w.note:GetText() == "Pick two players." and not w.cancel:IsShown(),
+            "death roll window: nothing to start until two players are picked")
+        w.a:Click("LeftButton")
+        Check(FindMenu().data[1].label == "(pick a player)" and #FindMenu().data == 1 + #NS.RosterNames() and FindMenu().data[2].label:find("^|c%x%x%x%x%x%x%x%x") ~= nil,
+            "death roll window: the players are the group's, in class colour")
+        FindMenu().onPick(bob)
+        w.b:Click("LeftButton")
+        FindMenu().onPick(bob)
+        Check(not w.start:IsEnabled() and w.note:GetText() == "Pick two different players.", "death roll window: not the same player twice")
+        w.b:Click("LeftButton")
+        FindMenu().onPick(alice)
+        Check(w.start:IsEnabled() and w.note:GetText() == "" and w.from:GetText() == "1000", "death roll window: two players and the number to start from")
+        w.from:SetText("250000")
+        w.from:GetScript("OnEnterPressed")(w.from)
+        Check(LootLedgerDB.deathStart == 250000 and w.start:IsEnabled(), "death roll window: the starting number is kept")
+        w.from:SetText("1")
+        w.from:GetScript("OnEnterPressed")(w.from)
+        Check(LootLedgerDB.deathStart == 2 and w.from:GetText() == "2", "death roll window: it can't go under 2")
+        w.from:SetText("250")
+        w.from:GetScript("OnEnterPressed")(w.from)
+        SAID = {}
+        w.start:Click("LeftButton")
+        g = NS.DeathRoll()
+        Check(g and not g.over and g.start == 250 and (g.turn == bob or g.turn == alice) and not w.start:IsShown() and w.cancel:IsShown()
+            and w.status:GetText():find("to roll: |cffffd100/roll 250|r", 1, true) and SAID[4] == "RAID: " .. g.turn .. " goes first: /roll 250",
+            "death roll window: Start says it in chat and picks who goes first")
+        Sys(g.turn:match("^%S+") .. " rolls 90 (1-250)")
+        Check(#w.list.data == 1 and w.list.data[1].n == 90 and w.status:GetText():find("/roll 90", 1, true), "death roll window: the rolls are listed, and whose turn it is")
+        Sys(g.turn:match("^%S+") .. " rolls 1 (1-90)")
+        Check(g.over and w.status:GetText():find("wins.", 1, true) and #w.list.data == 2 and w.list.data[1].n == 1 and w.start:IsShown() and w.start:IsEnabled()
+            and not w.cancel:IsShown(), "death roll window: the winner, and Start is back for the next game")
+        w.start:Click("LeftButton")
+        w.cancel:Click("LeftButton")
+        Check(NS.DeathRoll().cancelled and w.status:GetText():find("Cancelled", 1, true) and w.start:IsShown(), "death roll window: Cancel game calls it off")
+        w:Hide()
+        SlashCmdList.LOOTLEDGER("deathroll")
+        Check(w:IsShown(), "death roll: /ll deathroll opens the window")
+        w:Hide()
+        NS.ShowMasterPin(false)
+        LootLedgerDB.deathStart = 1000
+        SAID = {}
+    end)()
+    -- loot history: the recipes' box, and the dropdown it brings up
+    ;(function()
+        local d = LootLedgerDB
+        local check, dd, label = LootLedgerFrame.recipeFollow, LootLedgerFrame.recipeDD, LootLedgerFrame.recipeLabel
+        check:Refresh()
+        Check(check and check.label:GetText() == "Recipes follow the quality setting" and check:GetChecked() == true and not dd:IsShown() and not label:IsShown(),
+            "recipes: the box is ticked to begin with, and there is no dropdown")
+        check:SetChecked(false)
+        check:Click("LeftButton")
+        Check(d.recipeFollow == false and dd:IsShown() and label:IsShown() and label:GetText() == "Show recipes from" and dd.text:GetText():find(NS.QUALITY[0], 1, true),
+            "recipes: unticked, a dropdown for their own quality shows")
+        dd:Click("LeftButton")
+        Check(#FindMenu().data == 5 and FindMenu().data[5].label:find(NS.QUALITY[4], 1, true), "recipes: poor to epic")
+        FindMenu().onPick(3)
+        Check(d.recipeQuality == 3 and dd.text:GetText():find(NS.QUALITY[3], 1, true), "recipes: picked")
+        check:SetChecked(true)
+        check:Click("LeftButton")
+        Check(d.recipeFollow == true and not dd:IsShown() and not label:IsShown() and d.recipeQuality == 3, "recipes: ticked again, the dropdown goes and its pick is kept")
+        d.recipeQuality = 0
+    end)()
+    -- death roll: a wager, in gold, silver and copper
+    ;(function()
+        local rule = "RAID: " .. NS.CHAT_RULE
+        local bob, alice = "Bob Stonefist", "Alice Dawn"
+        local function Enter(box, text)
+            box:SetText(text)
+            box:GetScript("OnEnterPressed")(box)
+        end
+        Check(NS.DeathRollMoney(502005) == "50g 20s 5c" and NS.DeathRollMoney(120000) == "12g" and NS.DeathRollMoney(7) == "7c"
+            and NS.DeathRollMoney(10050, true) == "1|cffffd100g|r 50|cffeda55fc|r", "wager: an amount reads as gold, silver and copper, without the parts that are nothing")
+        SAID = {}
+        Check(NS.DeathRollStart(bob, alice, 100, bob, 502005) == true and NS.DeathRoll().wager == 502005 and #SAID == 6
+            and SAID[3]:find("Whoever rolls 1 loses", 1, true) and SAID[4] == "RAID: The wager is 50g 20s 5c: the loser pays the winner."
+            and SAID[5] == "RAID: Bob Stonefist goes first: /roll 100" and SAID[6] == rule, "wager: said with how to play")
+        SAID = {}
+        Sys("Bob rolls 1 (1-100)")
+        Check(#SAID == 4 and SAID[1] == rule and SAID[2] == "RAID: {rt8} DEATH ROLL: Bob Stonefist rolled 1. Alice Dawn wins! {rt8}"
+            and SAID[3] == "RAID: Bob Stonefist owes Alice Dawn 50g 20s 5c." and SAID[4] == rule, "wager: the result says who owes whom")
+        -- the window's three boxes
+        NS.ShowDeathRoll()
+        local w = NS.DeathRollWindow()
+        w.a:Click("LeftButton")
+        FindMenu().onPick(bob)
+        w.b:Click("LeftButton")
+        FindMenu().onPick(alice)
+        Check(w.gold:GetText() == "" and w.silver:GetText() == "" and w.copper:GetText() == "" and w.start:IsEnabled()
+            and select(2, w.silver:GetPoint(1)) == w.gold.unit and select(2, w.copper:GetPoint(1)) == w.silver.unit, "wager: gold, silver and copper boxes in a row, empty to begin with")
+        Enter(w.gold, "12")
+        Enter(w.copper, "7")
+        Check(w.gold:GetText() == "12" and w.silver:GetText() == "" and w.copper:GetText() == "7", "wager: what is typed stays in the boxes")
+        SAID = {}
+        w.start:Click("LeftButton")
+        local g = NS.DeathRoll()
+        Check(g.wager == 120007 and SAID[4] == "RAID: The wager is 12g 7c: the loser pays the winner." and w.note:GetText():find("Wager: ", 1, true)
+            and w.note:GetText():find("12|cffffd100g|r 7|cffeda55fc|r", 1, true) and not w.gold:IsEnabled(), "wager: Start takes it from the boxes, and the window shows it while the game runs")
+        Sys(g.turn:match("^%S+") .. " rolls 1 (1-1000)")
+        Check(g.over and w.status:GetText():find("wins |cffffffff12|cffffd100g|r 7|cffeda55fc|r|r.", 1, true) and w.note:GetText() == "" and w.gold:IsEnabled(),
+            "wager: the window's result has what was won")
+        -- emptied, there is none
+        Enter(w.gold, "")
+        Enter(w.copper, "")
+        SAID = {}
+        w.start:Click("LeftButton")
+        Check(NS.DeathRoll().wager == 0 and #SAID == 5 and SAID[4]:find("goes first", 1, true) and w.note:GetText() == "", "wager: emptied boxes, a game without one")
+        SAID = {}
+        Sys(NS.DeathRoll().turn:match("^%S+") .. " rolls 1 (1-1000)")
+        Check(#SAID == 3 and not SAID[3]:find("owes", 1, true) and w.status:GetText():find("wins.", 1, true), "wager: and nothing is owed")
+        w:Hide()
+        SAID = {}
+    end)()
+    -- the disenchanter: their own win is not for disenchanting, what is sent there is
+    local g = NS.Group(run.group)
+    local wasDE = g.de
+    g.de = "Bob Stonefist"
+    NS.RollAward(p, "Bob Stonefist", { pick = "ms", roll = 57 })
+    Check(e.to == "Bob Stonefist" and e.tag == nil and NS.HowText(e) == "Main spec roll 57", "de: what the disenchanter wins for themself isn't marked")
+    NS.RollSendToDE(p)
+    Check(e.to == "Bob Stonefist" and e.tag == "de" and e.how == "ml" and p.de and Said():find("(to disenchant)", 1, true), "de: what is sent to them is")
+    -- trading it
+    NS.RollTrade(p)
+    Check(#TRADES == 1 and TRADES[1] == "raid2", "trade: opens a trade with the winner")
+    UNITS.NPC = UNITS.raid2
+    FireEvent("TRADE_SHOW")
+    Check(#USED == 1 and USED[1] == "0:3", "trade: the item is put in the trade window")
+    TRADE_SLOTS[1] = shaker
+    FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+    PRINTED = {}
+    FireEvent("UI_INFO_MESSAGE", 1, "Something else.")
+    Check(#NS.Pending() == 1, "trade: only a finished trade counts")
+    FireEvent("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+    FlushTimers()
+    Check(#NS.Pending() == 0 and e.to == "Bob Stonefist" and table.concat(PRINTED, " | "):find("traded to Bob Stonefist", 1, true),
+        "trade: once traded, it is off the list")
+    -- traded to someone the list didn't name
+    Chat("You receive loot: " .. boots .. ".")
+    local p3 = NS.Pending()[1]
+    local e3 = run.loot[#run.loot]
+    BAG[3], BAG[4] = nil, 16800
+    UNITS.NPC = UNITS.raid3
+    FireEvent("TRADE_SHOW")
+    Check(#USED == 1, "trade: nothing is put in for a player who has won nothing")
+    TRADE_SLOTS[1] = boots
+    FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+    FireEvent("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+    Check(p3 and e3.pid == p3.id and #NS.Pending() == 0 and e3.to == "Alice Dawn" and e3.how == "ml", "trade: an item traded without a decision goes to who got it")
+    Check(not pin:IsShown(), "pin: with the setting off it stays away")
+    LootLedgerDB.masterPinAuto = true
+    g.de = wasDE
+
+    -- what a /roll means is the loot master's to set
+    local types = NS.RollTypes()
+    Check(#types == 2 and types[1].max == 100 and types[1].label == "Main spec" and types[2].max == 99 and types[2].label == "Off spec"
+        and NS.ROLL_TYPE_MAX == 6, "kinds: main spec on /roll 100 and off spec on /roll 99 to begin with")
+    Check(NS.SetRollType(2, nil, "Small upgrade") == true and NS.AddRollType() == true and NS.RollTypeRows()[3].max == 98
+        and NS.SetRollType(3, nil, " Off |spec; ") == true and NS.RollTypeRows()[3].label == "Off spec", "kinds: a kind can be renamed, and another added under the lowest")
+    local ok, why = NS.SetRollType(3, 100)
+    Check(ok == false and why:find("/roll 100 already stands for Main spec", 1, true) and NS.SetRollType(3, 1) == false and NS.SetRollType(3, 2.5) == false
+        and NS.SetRollType(3, nil, "  ") == false and NS.SetRollType(3, 98) == true and NS.SetRollType(9, 50) == false and NS.RollTypeRows()[3].max == 98,
+        "kinds: a number is used once, is a whole number from 2 up, and a kind has a name")
+    Check(NS.SetRollType(1, 97) == true and NS.RollTypeRows()[1].max == 97 and NS.RollTypes()[1].label == "Main spec" and NS.RollTypes()[1].max == 97
+        and NS.SetRollType(1, 100) == true, "kinds: the priority is the order of the lines, whatever the numbers are")
+    Check(NS.MoveRollType == nil and NS.MoveRollTypeTo(3, 2) == true and NS.RollTypes()[2].label == "Off spec" and NS.RollTypes()[3].label == "Small upgrade"
+        and NS.MoveRollTypeTo(1, 0) == false and NS.MoveRollTypeTo(3, 4) == false and NS.MoveRollTypeTo(9, 1) == false
+        and NS.MoveRollTypeTo(2, 3) == true and NS.RollTypes()[2].label == "Small upgrade"
+        and NS.MoveRollTypeTo(3, 1) == true and NS.RollTypes()[1].label == "Off spec" and NS.RollTypes()[2].label == "Main spec"
+        and NS.MoveRollTypeTo(1, 3) == true and NS.RollTypes()[1].label == "Main spec" and NS.RollTypes()[3].label == "Off spec",
+        "kinds: a roll type moves to any place in the priority, the ones between moving along")
+    local c1, c3 = NS.RollTypeRows()[1].color, NS.RollTypeRows()[3].color
+    Check(c1.r == 1 and c1.g == 0.55 and c1.b == 0.1 and c3.r == 0.75 and c3.b == 1, "kinds: each has a colour of its own to begin with")
+    LootLedgerDB.rollTypes[4] = { max = 98, label = "Twice" }
+    LootLedgerDB.rollTypes[5] = { max = "x", label = "Bad" }
+    Check(#NS.RollTypes() == 3, "kinds: what can't be used is left out")
+    NS.ShowHistory("settings")
+    FlushTimers()
+    local cfg = NS.ConfigPage()
+    Check(cfg:IsVisible() and cfg.rollRows[3]:IsShown() and not cfg.rollRows[4]:IsShown() and cfg.rollRows[1].num:GetText() == "100"
+        and cfg.rollRows[2].label:GetText() == "Small upgrade" and cfg.rollRows[1].pri:GetText() == "1" and cfg.rollRows[3].pri:GetText() == "3"
+        and cfg.rollRows[1].swatch and cfg.addType:GetText() == "Add Roll Type" and cfg.rollRows[1].up == nil and cfg.rollRows[1].down == nil
+        and cfg.rollRows[1].grip and cfg.rollRows[3].grip.on == true and cfg.typeDrag.at == nil,
+        "kinds: the settings have a line for each: priority, a handle, number, name and colour, and no arrows")
+    TIP = {}
+    cfg.rollRows[1].grip:GetScript("OnEnter")(cfg.rollRows[1].grip)
+    Check(table.concat(TIP, "|") == "Drag to reorder.", "kinds: the handle says what it is for")
+    TIP = nil
+    cfg.rollRows[3].grip:GetScript("OnMouseDown")(cfg.rollRows[3].grip)
+    Check(cfg.typeDrag.at == 3 and cfg.rollRows[3].sel:IsShown() and not cfg.rollRows[1].sel:IsShown(), "kinds: holding a handle picks the line up")
+    cfg.typeDrag:Over(2)
+    Check(NS.RollTypes()[2].label == "Off spec" and cfg.rollRows[2].label:GetText() == "Off spec" and cfg.rollRows[2].num:GetText() == "98"
+        and cfg.rollRows[3].label:GetText() == "Small upgrade" and cfg.typeDrag.at == 2 and cfg.rollRows[2].sel:IsShown()
+        and not cfg.rollRows[3].sel:IsShown(), "kinds: dragged over the line above, it takes that place and the other moves down")
+    cfg.typeDrag:Over(1)
+    cfg.typeDrag:Over(-4)
+    Check(NS.RollTypes()[1].label == "Off spec" and cfg.rollRows[1].pri:GetText() == "1" and cfg.rollRows[2].label:GetText() == "Main spec"
+        and cfg.typeDrag.at == 1, "kinds: all the way to the top, and no further")
+    cfg.typeDrag:Over(99)
+    cfg.rollRows[3].grip:GetScript("OnMouseUp")(cfg.rollRows[3].grip)
+    Check(NS.RollTypes()[3].label == "Off spec" and cfg.rollRows[2].label:GetText() == "Small upgrade" and cfg.typeDrag.at == nil
+        and not cfg.rollRows[3].sel:IsShown(), "kinds: let go at the bottom, it stays there")
+    cfg.typeDrag:Over(1)
+    Check(NS.RollTypes()[3].label == "Off spec", "kinds: nothing moves once the handle is let go")
+    cfg.addType:Click("LeftButton")
+    Check(#NS.RollTypeRows() == 4 and cfg.rollRows[4]:IsShown() and cfg.rollRows[4].num:GetText() == "97" and cfg.rollRows[4].label:GetText() == "New roll",
+        "kinds: Add puts a new line under them")
+    cfg.rollRows[4].remove:Click("LeftButton")
+    Check(#NS.RollTypeRows() == 3 and not cfg.rollRows[4]:IsShown(), "kinds: and Remove takes one off")
+    NS.ShowHistory("master")
+    FlushTimers()
+
+    -- a roll with those kinds, handled from the pinned list. What each roller
+    -- has on where the item goes is next to the roll.
+    local SLOT_OF = { [17073] = "INVTYPE_2HWEAPON" }
+    local wasInstant, wasVisible = GetItemInfoInstant, UnitIsVisible
+    GetItemInfoInstant = function(id) return id, "Type", "Sub", SLOT_OF[id] or "", "icon", 4, 0 end
+    local sulfuras, axe, plank, staff = L(4, 17182, "Sulfuras"), L(3, 12345, "Old Axe"), L(2, 2222, "Plank Shield"), L(4, 3333, "Tall Staff")
+    local WORN = { player = { [16] = sulfuras }, raid2 = { [16] = axe, [17] = plank } }
+    local INSPECTED = {}
+    GetInventoryItemLink = function(unit, slot) return WORN[unit] and WORN[unit][slot] end
+    CanInspect = function(unit) return unit ~= "raid4" end
+    UnitIsVisible = function() return true end
+    NotifyInspect = function(unit)
+        INSPECTED[#INSPECTED + 1] = unit
+        FireEvent("INSPECT_READY", UnitGUID(unit))
+    end
+    ClearInspectPlayer = function() end
+    SENT, SAID = {}, {}
+    Chat("You receive loot: " .. shaker .. ".")
+    local p4 = NS.Pending()[1]
+    local e4 = run.loot[#run.loot]
+    Check(#NS.Pending() == 1 and pin:IsShown() and #pinList.data == 1 and e4.pid == p4.id, "pin: the next item to hand out brings it up")
+    pinList.rows[1].parts.buttons.roll:Click("LeftButton")
+    s = NS.RollSession()
+    Check(s and SENT[1] == "LootLedger/RAID/1\tT\t" .. s.sid .. "\t100=Main spec;99=Small upgrade;98=Off spec"
+        and SAID[3] == "RAID: /roll 100 for Main spec, /roll 99 for Small upgrade, /roll 98 for Off spec. 20 seconds to roll.",
+        "kinds: the group's addons and group chat are told what each /roll stands for")
+    Check(pop.count == 4 and pop.buttons[1]:GetText() == "Main spec" and pop.buttons[2]:GetText() == "Small upgrade" and pop.buttons[3]:GetText() == "Off spec"
+        and pop.buttons[4]:GetText() == "Pass" and pop.buttons[4]:IsShown() and pop:GetHeight() == 220
+        and pop.note:GetText() == "Or type /roll 100, /roll 99, /roll 98.", "roll window: a button for each kind of roll, then Pass")
+    Addon("Alice-Dawn", "G", s.sid, "1", "1", staff)
+    Addon("Bob-Stonefist", "G", "nonsense", "1", "1", axe)
+    Addon("Bob-Stonefist", "G", s.sid, "1", "1", "not a link")
+    Sys("Alice rolls 97 (1-98)")
+    Sys("Bob rolls 3 (1-100)")
+    Sys("Tessa rolls 60 (1-99)")
+    Sys("Tester rolls 88 (1-100)")
+    Sys("Alice rolls 100 (1-100)")
+    Sys("Tessa rolls 50 (1-97)")
+    Addon("Nobody-Atall", "P", s.sid, "pass")
+    local function Shown()
+        local out = {}
+        for i = 2, #pinList.data do
+            local x = pinList.data[i]
+            out[#out + 1] = x.r and (x.i .. " " .. x.r.name:match("^%S+") .. " " .. x.r.pick .. " " .. x.r.n) or x.note
+        end
+        return table.concat(out, ", ")
+    end
+    Check(Shown() == "1 Tester Main spec 88, 2 Bob Main spec 3, 3 Tessa Small upgrade 60, 4 Alice Off spec 97",
+        "pin: who rolled, what for and what, the better kind first and then the higher roll; nobody who passed (" .. Shown() .. ")")
+    Check(#pinList.data == 5 and pinList.visible == 5 and pinList.rows[3].text:GetText():find("Bob Stonefist", 1, true)
+        and pinList.rows[3].parts.state:GetText():find("|cffff8c1aMain spec|r   |cffffffff3|r", 1, true)
+        and pinList.rows[4].parts.state:GetText():find("|cff66a6ffSmall upgrade|r   |cffffffff60|r", 1, true)
+        and not pinList.rows[3].parts.buttons.de:IsShown() and pinList.rows[1].parts.buttons.de:IsShown(),
+        "pin: a line for each, under the item, without the item's buttons, the roll type in its colour (" .. tostring(pinList.rows[3].parts.state:GetText()) .. ")")
+    Check(pinList.rows[2].parts.glow:IsShown() and pinList.rows[3].parts.glow:IsShown() and not pinList.rows[4].parts.glow:IsShown()
+        and not pinList.rows[5].parts.glow:IsShown() and not pinList.rows[1].parts.glow:IsShown(), "pin: the rolls of the first priority are lightly marked")
+    local gear = pinList.rows[2].parts.gear
+    Check(p4.gear[me] and p4.gear[me][1] == sulfuras and gear[1]:IsShown() and gear[1].link == sulfuras and gear[1].text:GetText() == sulfuras
+        and not gear[2]:IsShown() and not pinList.rows[1].parts.gear[1]:IsShown(), "gear: my own, read directly, is next to my roll")
+    Check(pinList.rows[5].parts.gear[1].link == staff and pinList.rows[5].parts.gear[1].who == "Alice Dawn" and #INSPECTED == 0
+        and pinList.rows[3].parts.gearNote:GetText():find("...", 1, true) and not pinList.rows[3].parts.gear[1]:IsShown(),
+        "gear: a roller with LootLedger says theirs; for the others it is asked")
+    pinList.rows[1].parts.buttons.roll:Click("LeftButton")
+    FlushTimers()
+    Check(NS.RollSession() == nil and #pinList.data == 5 and #p4.rolls == 4 and p4.rolls[3].hi == 99, "pin: the rolls stay under the item when the roll ends")
+    local bob = pinList.rows[3].parts
+    Check(#INSPECTED == 1 and INSPECTED[1] == "raid2" and bob.gear[1]:IsShown() and bob.gear[1].link == axe and bob.gear[2]:IsShown() and bob.gear[2].link == plank
+        and bob.gearNote:GetText() == "" and bob.gear[1]:GetWidth() == 144, "gear: a player without LootLedger is inspected; both hands for a two-hander")
+    Check(pinList.rows[4].parts.gearNote:GetText():find("not seen", 1, true) and not pinList.rows[4].parts.gear[1]:IsShown() and p4.gear["Tessa Quill"] == nil,
+        "gear: one who can't be inspected says so")
+    TIP = {}
+    bob.gear[2]:GetScript("OnEnter")(bob.gear[2])
+    Check(table.concat(TIP, " | "):find("Worn by Bob Stonefist", 1, true), "gear: its tooltip is the item's")
+    TIP = {}
+    pinList.rows[4]:GetScript("OnEnter")(pinList.rows[4])
+    Check(TIP[1] == "Tessa Quill: Small upgrade 60" and TIP[2]:find("winner", 1, true) and TIP[3]:find("couldn't be read", 1, true),
+        "pin: a roll's tooltip says what a click does, and why there is no gear")
+    TIP = nil
+    pinList.rows[4]:Click("LeftButton")
+    FlushTimers()
+    Check(p4.winner == "Tessa Quill" and p4.pick == "Small upgrade" and p4.roll == 60 and e4.to == "Tessa Quill" and e4.pick == "Small upgrade"
+        and NS.HowText(e4) == "Small upgrade roll 60" and #pinList.data == 1
+        and pinList.rows[1].parts.state:GetText():find("Small upgrade 60", 1, true) and Said():find("(Small upgrade, rolled 60)", 1, true),
+        "pin: a click on a roll names the winner, the log says what the roll was for, and the rolls fold away")
+    pinList.rows[1]:Click("LeftButton")
+    Check(#pinList.data == 5 and pinList.rows[4].parts.state:GetText():find("winner", 1, true), "pin: opened again, the winner's roll is marked")
+    -- the roll it was decided on stays with the drop, and is what its tooltip in the grid says first
+    Check(e4.rolls and #e4.rolls == 4 and e4.rolls[1].name == me and e4.rolls[1].pick == "Main spec" and e4.rolls[1].n == 88
+        and e4.rolls[3].name == "Tessa Quill" and e4.rolls[3].n == 60 and e4.rolls[1].hi == nil, "history: the rolls are on the drop's log entry")
+    local lines, passedLine = NS.RollHistory(e4)
+    Check(#lines == 4 and lines[1][1]:find("1.", 1, true) and lines[1][1]:find("Tester Mock", 1, true) and not lines[1][1]:find("won", 1, true)
+        and lines[3][1]:find("Tessa Quill", 1, true) and lines[3][1]:find("won", 1, true) and lines[3][2]:find("Small upgrade|r   |cffffffff60|r", 1, true)
+        and lines[1][2]:find("|cffff8c1aMain spec|r", 1, true) and passedLine == "Passed: Nobody Atall" and e4.passed[1] == "Nobody Atall" and NS.RollHistory(run.loot[1]) == nil,
+        "history: best first, each with its roll type and number, the winner marked, then who passed")
+    TIP = {}
+    NS.EntryTip(pinList, run, e4)
+    local etip = NS.EntryTipState()
+    local function Left(i) return etip.lines[i] and etip.lines[i][1] or "" end
+    local rollsAt
+    for i, line in ipairs(etip.lines) do
+        if line[1] == "Rolls" then rollsAt = i end
+    end
+    Check(etip:IsShown() and Left(1):find("Tessa Quill", 1, true) and Left(1):find("Small upgrade roll 60", 1, true) and rollsAt
+        and Left(rollsAt + 1):find("Tester Mock", 1, true) and etip.lines[rollsAt + 1][2]:find("88", 1, true) and Left(rollsAt + 4):find("Alice Dawn", 1, true)
+        and Left(rollsAt + 5) == "Passed: Nobody Atall" and Left(#etip.lines):find("Shift-click", 1, true) and etip.left[1]:GetText() == Left(1) and etip.right[rollsAt + 1]:IsShown()
+        and not etip.right[1]:IsShown(), "history: the loot's tooltip says who won and lists the rolls (" .. Left(1) .. ")")
+    Check(#TIP == 0 and etip.above == true, "history: the item's own tooltip is left to the game, with ours on top of it")
+    NS.EntryTip(pinList, run, run.loot[1])
+    Check(#etip.lines < rollsAt + 4 and not Left(3):find("Rolls", 1, true) and not etip.left[rollsAt + 4]:IsShown(), "history: a drop without a roll has no list")
+    TIP = nil
+    etip:Hide()
+    -- in the grid: a drop won on a roll type has that type's colour, and the legend names the types
+    local won = NS.RollTypeOf(e4)
+    Check(won and won.label == "Small upgrade" and NS.RollTypeOf(run.loot[1]) == nil and NS.RollPickLabel("os") == "Off spec", "kinds: a drop knows the roll type it was won on")
+    local _, _, _, _, g4 = NS.HistoryState()
+    local function Mark()
+        g4:SetRun(run)
+        for _, row in ipairs(g4.rows) do
+            for _, cell in ipairs(row.cells) do
+                for _, b in ipairs(cell.icons) do
+                    if b.e == e4 and b:IsShown() then return b end
+                end
+            end
+        end
+    end
+    local mark = Mark()
+    Check(mark and mark.roll and mark.roll[1] == won.color.r and mark.roll[3] == won.color.b and mark.mark == "icon", "grid: its corner mark is in the roll type's colour")
+    Check(#g4.legend.types == 3 and g4.legend.types[1].label == "Main spec" and g4.legend.types[2].label == "Small upgrade" and g4.legend.types[3].text:GetText() == "Off spec"
+        and g4.legend.types[2].rgb.r == won.color.r and #g4.legend.icons == 4, "grid: the legend names the roll types after the game's own")
+    LootLedgerDB.howMark = "color"
+    NS.RollTypeRows()[2].color.r = 0.2
+    mark = Mark()
+    Check(mark and mark.mark == "color" and mark.rgb and mark.rgb[1] == 0.2 and g4.legend.types[2].rgb.r == 0.2, "grid: as a square of colour too, in the colour set for it")
+    LootLedgerDB.howMark = "icon"
+    NS.RollAward(p4, me)
+    FlushTimers()
+    Check(#NS.Pending() == 0, "pin: kept by the loot master, it is off the list")
+    NS.ResetRollTypes()
+    Check(#NS.RollTypes() == 2 and NS.RollTypes()[2].label == "Off spec" and NS.RollTypes()[2].color.r == 0.4, "kinds: back to the two it began with")
+    g4:SetRun(run)
+    Check(not g4.legend.types[3].text:IsShown() and g4.legend.types[2].label == "Off spec", "grid: the legend follows the roll types")
+    NS.ShowMasterPin(false)
+
+    -- taking the loot as master looter
+    local green, purple = L(2, 4290, "Dust Bowl"), L(4, 16805, "Felheart Gloves")
+    LOOT_METHOD = "master"
+    Window({ { link = green, q = 2, guid = G(409, 5, 11658, 1) }, { link = L(1, 2589, "Linen Cloth"), q = 1, guid = G(409, 5, 11658, 1) },
+        { link = purple, q = 4, guid = G(409, 5, 11658, 1) } })
+    Check(table.concat(GIVEN, " ") == "3>3 1>3", "take: as master looter, what has to be handed out is taken (" .. table.concat(GIVEN, " ") .. ")")
+    GIVEN = {}
+    LootLedgerDB.rollTakeAll = false
+    FireEvent("LOOT_OPENED")
+    Check(#GIVEN == 0, "take: not with the setting off")
+    LootLedgerDB.rollTakeAll = true
+    MASTER = 1
+    FireEvent("LOOT_OPENED")
+    Check(#GIVEN == 0, "take: not when someone else is the master looter")
+    LOOT_METHOD = "group"
+
+    -- a player's side: someone else's roll
+    SENT, ROLLED = {}, {}
+    Addon("Bob-Stonefist", "S", "77.1", "16800", "30", boots)
+    s = NS.RollSession()
+    Check(s and s.open and not s.mine and s.by == "Bob Stonefist" and s.secs == 30 and s.item == 16800 and pop:IsShown()
+        and pop.by:GetText() == "Loot master: Bob Stonefist", "player: a roll someone else starts opens the window")
+    pop.buttons[2]:Click("LeftButton")
+    Check(#ROLLED == 1 and ROLLED[1] == "1-99" and #SENT == 0 and pop.note:GetText() == "Rolling...", "player: Off spec does /roll 99")
+    Sys("Tester rolls 40 (1-99)")
+    Check(s.myRoll and s.myRoll.n == 40 and pop.note:GetText():find("You rolled |cffffffff40|r, Off spec.", 1, true), "player: and the window shows the result")
+    Addon("Bob-Stonefist", "E", "other")
+    Check(NS.RollSession() == s, "player: another roll's end doesn't close this one")
+    Addon("Bob-Stonefist", "E", "77.1")
+    Check(NS.RollSession() == nil and pop.note:GetText():find("The roll is closed.", 1, true), "player: the loot master's end closes it")
+    FlushTimers()
+    Addon("Bob-Stonefist", "S", "77.2", "16800", "30", boots)
+    pop.buttons[3]:Click("LeftButton")
+    Check(#SENT == 1 and SENT[1] == "LootLedger/RAID/1\tP\t77.2\tpass" and #ROLLED == 1, "player: Pass tells the loot master, without a roll")
+    Addon("Bob-Stonefist", "S", "77.3", "17073", "30", shaker)
+    Check(NS.RollSession().sid == "77.2", "player: a second roll doesn't replace the open one")
+    FireEvent("CHAT_MSG_ADDON", "LootLedger", "2\tS\t78.1\t16800\t30\t" .. boots, "RAID", "Bob-Stonefist")
+    FireEvent("CHAT_MSG_ADDON", "Other", "1\tE\t77.2", "RAID", "Bob-Stonefist")
+    Check(NS.RollSession().sid == "77.2", "player: another addon's messages, or a newer format, are left alone")
+    FlushTimers() -- nobody ends it: the player's own timer does
+    Check(NS.RollSession() == nil and NS.rollError == nil, "player: a roll whose end never comes closes by itself (" .. tostring(NS.rollError) .. ")")
+    -- the loot master's own kinds of roll come with the roll
+    ROLLED = {}
+    SLOT_OF[16800], WORN.player[8] = "INVTYPE_FEET", boots
+    Addon("Bob-Stonefist", "T", "77.4", "50=Alt;100=Main spec;7=|;bad")
+    Addon("Bob-Stonefist", "S", "77.4", "16800", "30", boots)
+    s = NS.RollSession()
+    Check(s and #s.types == 2 and s.types[1].max == 50 and s.types[2].max == 100 and pop.count == 3 and pop.buttons[1]:GetText() == "Alt"
+        and pop.buttons[3]:GetText() == "Pass" and pop:GetHeight() == 190, "player: the window has the loot master's roll types, in their priority")
+    local sentBefore = #SENT
+    pop.buttons[1]:Click("LeftButton")
+    Sys("Tester rolls 9 (1-50)")
+    Check(#ROLLED == 1 and ROLLED[1] == "1-50" and s.myRoll and s.myRoll.pick == "Alt" and pop.note:GetText():find("You rolled |cffffffff9|r, Alt.", 1, true),
+        "player: and its buttons roll with the loot master's numbers")
+    Check(#SENT == sentBefore + 1 and SENT[#SENT] == "LootLedger/RAID/1\tG\t77.4\t1\t1\t" .. boots, "player: with the roll goes what I have on there")
+    Addon("Bob-Stonefist", "E", "77.4")
+    FlushTimers()
+    Addon("Bob-Stonefist", "T", "77.5", "50=Alt")
+    Addon("Bob-Stonefist", "S", "77.6", "16800", "30", boots)
+    Check(#NS.RollSession().types == 2 and NS.RollSession().types[2].label == "Off spec", "player: kinds sent for another roll don't count for this one")
+    Addon("Bob-Stonefist", "E", "77.6")
+    FlushTimers()
+
+    Enter(nil)
+    NS.DeleteRun(run)
+    UNITS.NPC = nil
+    -- the Settings tab's Testing section has every test button
+    do
+        local tests = NS.ConfigPage().tests
+        local keys = {}
+        for key in pairs(tests) do keys[#keys + 1] = key end
+        table.sort(keys)
+        Check(table.concat(keys, ",") == "items,itemsClear,sample,sampleClear,setup,simulate" and NS.ConfigPage().simulate == tests.simulate
+            and tests.items:GetText() == "Add test items" and tests.setup:GetText() == "Show master loot setup", "testing: the test buttons are one section of the settings")
+        TIP = {}
+        tests.simulate:GetScript("OnEnter")(tests.simulate)
+        Check(#TIP == 2 and TIP[2] == "Click to roll a test item with made-up players.", "testing: each says what a click does")
+        TIP = nil
+        local before = #NS.Pending()
+        tests.items:Click("LeftButton")
+        FlushTimers()
+        Check(#NS.Pending() == before + 4 and NS.TabShown("master"), "testing: Add test items puts them on the Loot master list")
+        tests.itemsClear:Click("LeftButton")
+        FlushTimers()
+        local left = 0
+        for _, p in ipairs(NS.Pending()) do
+            if p.test then left = left + 1 end
+        end
+        Check(left == 0, "testing: and Remove test items takes them off")
+        local runsBefore = #db.runs
+        tests.sample:Click("LeftButton")
+        FlushTimers()
+        Check(#db.runs == runsBefore + 1 and db.runs[#db.runs].test, "testing: a sample run")
+        tests.sampleClear:Click("LeftButton")
+        FlushTimers()
+        Check(#db.runs == runsBefore, "testing: and gone again")
+    end
+
+    -- becoming the master looter opens the setup window
+    do
+        local wasThreshold, wasSet, wasCombat = GetLootThreshold, SetLootThreshold, InCombatLockdown
+        local THRESHOLD, COMBAT = 2, false
+        GetLootThreshold = function() return THRESHOLD end
+        SetLootThreshold = function(q) THRESHOLD = q end
+        InCombatLockdown = function() return COMBAT end
+        local ag = NS.ActiveGroup()
+        local wasDe, wasBank, wasQuality = ag.de, ag.bank, db.minQuality
+        MASTER = nil
+        FireEvent("PARTY_LOOT_METHOD_CHANGED")
+        if NS.MasterSetup() then NS.MasterSetup():Hide() end
+        Check(not NS.IAmLootMaster() and not (NS.MasterSetup() and NS.MasterSetup():IsShown()), "setup: nothing while someone else is the master looter")
+        MASTER = 0
+        FireEvent("PARTY_LOOT_METHOD_CHANGED")
+        local st = NS.MasterSetup()
+        Check(st and st:IsShown() and LootLedgerSetup == st and st.intro:GetText():find("You are the master looter", 1, true)
+            and db.masterAsk == true, "setup: becoming the master looter opens it")
+        Check(st.group.text:GetText() == (ag.pickup and "No group (pick-up run)" or ag.name) and st.threshold.text:GetText():find("Uncommon", 1, true)
+            and st.time.text:GetText() == "20 seconds" and not st.thresholdNote:IsShown(), "setup: it shows the group tag, the threshold and the roll time")
+        st.count:Click("LeftButton")
+        Check(st.count.text:GetText() == "5 seconds" and #FindMenu().data == 4 and FindMenu().data[1].label == "Off", "setup: where the chat countdown starts, or off")
+        FindMenu().onPick(10)
+        Check(db.rollCountdown == 10 and st.count.text:GetText() == "10 seconds" and select(1, NS.MasterState()).count.text:GetText() == "10 seconds",
+            "setup: picked, and the Loot master tab's own dropdown shows the same")
+        db.rollCountdown = 5
+        st.threshold:Click("LeftButton")
+        Check(#FindMenu().data == 3, "setup: the threshold is uncommon, rare or epic")
+        FindMenu().onPick(4)
+        FireEvent("PARTY_LOOT_METHOD_CHANGED")
+        Check(THRESHOLD == 4 and st.threshold.text:GetText():find("Epic", 1, true), "setup: the leader sets the game's loot threshold from it")
+        st.de:Click("LeftButton")
+        FindMenu().onPick("Bob Stonefist")
+        FlushTimers()
+        st.bank:Click("LeftButton")
+        FindMenu().onPick("Alice Dawn")
+        FlushTimers()
+        Check(NS.ActiveGroup().de == "Bob Stonefist" and NS.ActiveGroup().bank == "Alice Dawn" and st.de.text:GetText():find("Bob Stonefist|r", 1, true),
+            "setup: the disenchanter and the trash holder are set in it")
+        Check(st.quality == nil and db.minQuality == wasQuality, "setup: the quality shown is not asked for; that is the loot history's")
+        if #NS.Groups() > 0 then
+            local g1 = NS.Groups()[1]
+            local wasRun = NS.GroupRun()
+            st.group:Click("LeftButton")
+            Check(FindMenu().data[1].label == "No group (pick-up run)" and #FindMenu().data == #NS.Groups() + 1, "setup: the tag is none or one of the raid groups")
+            NS.EndGroupRun()
+            FindMenu().onPick(g1.id)
+            FlushTimers()
+            Check(NS.GroupRun() == nil and st.group.text:GetText() == g1.name, "setup: a tag picked waits for Done")
+            -- in a function of its own: the main chunk is at its limit of locals
+            ;(function()
+                st.de:Click("LeftButton")
+                local who = FindMenu().data[2] and FindMenu().data[2].value
+                local g1De = g1.de
+                FindMenu().onPick(who)
+                FlushTimers()
+                Check(who and g1.de == who and st.de.text:GetText():find(who, 1, true), "setup: the disenchanter asked for is the tagged group's")
+                NS.SetRole("de", g1De, nil, g1)
+            end)()
+            TIP = {}
+            st.done:GetScript("OnEnter")(st.done)
+            Check(table.concat(TIP, "|") == "Click to start the session.", "setup: Done says what it does")
+            TIP = nil
+            st.done:Click("LeftButton")
+            Check(NS.GroupRun() == g1 and not st:IsShown(), "setup: Done starts the session for the tagged group and closes the window")
+            NS.ShowMasterSetup()
+            Check(st:IsShown() and st.group.text:GetText() == g1.name, "setup: opened again, the tag is the group being recorded for")
+            st.group:Click("LeftButton")
+            FindMenu().onPick(NS.PICKUP)
+            FlushTimers()
+            Check(NS.GroupRun() == g1 and st.group.text:GetText() == "No group (pick-up run)", "setup: no group waits for Done too")
+            st.done:Click("LeftButton")
+            Check(NS.GroupRun() == nil, "setup: Done with no group makes it a pick-up run")
+            NS.ShowMasterSetup()
+            st.group:Click("LeftButton")
+            FindMenu().onPick(g1.id)
+            FlushTimers()
+            st:Hide()
+            NS.ShowMasterSetup()
+            Check(NS.GroupRun() == nil and st.group.text:GetText() == "No group (pick-up run)", "setup: closed without Done, the tag picked is dropped")
+            if wasRun then NS.StartGroupRun(wasRun.id) end
+            st:Hide()
+            NS.ShowMasterSetup()
+        end
+        st.done:Click("LeftButton")
+        Check(not st:IsShown(), "setup: Done closes it")
+        -- not the leader: the game's threshold is not ours to set
+        local wasLead = UnitIsGroupLeader
+        function UnitIsGroupLeader() return false end
+        NS.ConfigPage().tests.setup:Click("LeftButton")
+        Check(st:IsShown() and st.thresholdNote:IsShown() and st.threshold.on ~= true, "setup: the test button opens it; the threshold is the leader's")
+        THRESHOLD = 2
+        st.threshold:GetScript("OnClick")(st.threshold)
+        FindMenu().onPick(3)
+        Check(THRESHOLD == 2, "setup: someone who isn't the leader changes nothing in the game")
+        UnitIsGroupLeader = wasLead
+        st:Hide()
+        -- in combat it waits
+        MASTER = nil
+        FireEvent("PARTY_LOOT_METHOD_CHANGED")
+        COMBAT = true
+        MASTER = 0
+        FireEvent("PARTY_LOOT_METHOD_CHANGED")
+        Check(not st:IsShown(), "setup: not in the middle of a fight")
+        COMBAT = false
+        FireEvent("PLAYER_REGEN_ENABLED")
+        Check(st:IsShown(), "setup: but right after it")
+        st.intro:SetText("")
+        MASTER = nil
+        FireEvent("PARTY_LOOT_METHOD_CHANGED")
+        Check(st.intro:GetText():find("Test:", 1, true), "setup: open while not the master looter, it says it is a test")
+        st:Hide()
+        -- switched off
+        db.masterAsk = false
+        MASTER = 0
+        FireEvent("PARTY_LOOT_METHOD_CHANGED")
+        Check(db.masterAsk == false and not st:IsShown(), "setup: unticked, it stays away")
+        db.masterAsk = true
+        MASTER = nil
+        FireEvent("PARTY_LOOT_METHOD_CHANGED")
+        NS.SetRole("de", wasDe, nil, NS.ActiveGroup())
+        NS.SetRole("bank", wasBank, nil, NS.ActiveGroup())
+        db.minQuality = wasQuality
+        GetLootThreshold, SetLootThreshold, InCombatLockdown = wasThreshold, wasSet, wasCombat
+        FlushTimers()
+    end
+    RAID, GROUPED, GetLootMethod = wasRaid, wasGrouped, wasMethod
+    UnitIsUnit, C_ChatInfo, SendChatMessage, RandomRoll, InitiateTrade, GetTradePlayerItemLink = nil, nil, nil, nil, nil, nil
+    GetMasterLootCandidate, GiveMasterLoot, C_Container, C_TooltipInfo = nil, nil, nil, nil
+    GetItemInfoInstant, UnitIsVisible = wasInstant, wasVisible
+    GetInventoryItemLink, CanInspect, NotifyInspect, ClearInspectPlayer = nil, nil, nil, nil
+    FireEvent("GROUP_ROSTER_UPDATE")
+    FlushTimers()
+    LootLedgerFrame:Hide()
+end
+
+---------------------------------------------------------
+--  Arranging the raid by the layout
+---------------------------------------------------------
+do
+    local keepUnits, wasRaid, wasGrouped = {}, RAID, GROUPED
+    for k, v in pairs(UNITS) do keepUnits[k] = v end
+    local SUB, ROLE, CALLS, REFUSE = {}, {}, {}, false
+    -- twelve in the raid: raidN is the game's Nth member
+    local people = { { "Tester", "Mock", "HUNTER" } }
+    for i = 2, 12 do people[i] = { "P" .. i, "Raider", i <= 4 and "WARRIOR" or (i <= 8 and "PRIEST" or "MAGE") } end
+    for k in pairs(UNITS) do UNITS[k] = nil end
+    UNITS.player = people[1]
+    for i, who in ipairs(people) do
+        UNITS["raid" .. i] = who
+        SUB[i] = math.ceil(i / 5) -- as they joined: 5, 5, 2
+    end
+    function GetRaidRosterInfo(i)
+        local u = UNITS["raid" .. i]
+        if u then return u[1] .. "-" .. u[2], 0, SUB[i] end
+    end
+    local function InParty(n)
+        local c = 0
+        for i in ipairs(people) do
+            if SUB[i] == n then c = c + 1 end
+        end
+        return c
+    end
+    function SetRaidSubgroup(i, to)
+        CALLS[#CALLS + 1] = "set " .. i .. ">" .. to
+        if not REFUSE and InParty(to) < 5 then SUB[i] = to end
+    end
+    function SwapRaidSubgroup(a, b)
+        CALLS[#CALLS + 1] = "swap " .. a .. "<>" .. b
+        if not REFUSE then SUB[a], SUB[b] = SUB[b], SUB[a] end
+    end
+    function UnitGroupRolesAssigned(unit) return ROLE[unit] or "NONE" end
+    function UnitSetRole(unit, role)
+        CALLS[#CALLS + 1] = "role " .. unit .. "=" .. role
+        if not REFUSE then ROLE[unit] = role end
+    end
+    RAID, GROUPED = true, true
+
+    local ag = NS.NewGroup("Arrangers")
+    NS.SetGroupSize(ag, 15)
+    for i, who in ipairs(people) do NS.AddMember(ag, who[1] .. " " .. who[2], who[3]) end
+    NS.AddMember(ag, "Not Here", "ROGUE")
+    local function N(i) return people[i][1] .. " " .. people[i][2] end
+    -- the layout: party 1 = raiders 12, 11, 2, 3 and me; party 2 = 6, 7; party 3 = 4, 5 and one who isn't here.
+    -- 8, 9 and 10 are on the bench.
+    NS.PlaceMember(ag, N(12), 1)
+    NS.PlaceMember(ag, N(11), 2)
+    NS.PlaceMember(ag, N(2), 3)
+    NS.PlaceMember(ag, N(3), 4)
+    NS.PlaceMember(ag, N(1), 5)
+    NS.PlaceMember(ag, N(6), 6)
+    NS.PlaceMember(ag, N(7), 7)
+    NS.PlaceMember(ag, N(4), 11)
+    NS.PlaceMember(ag, N(5), 12)
+    NS.PlaceMember(ag, "Not Here", 13)
+    NS.SetSpec(ag, N(2), "protection")
+    NS.SetSpec(ag, N(3), "fury")
+    NS.SetSpec(ag, N(6), "holy")
+    NS.SetSpec(ag, N(9), "frost") -- on the bench: still gets the role
+    ROLE.raid3 = "DAMAGER"        -- already right
+    PRINTED = {}
+    Check(NS.ArrangeRaid(ag) == true and NS.Arranging(), "arrange: it starts")
+    Check(NS.ArrangeRaid(ag) == false and table.concat(PRINTED, " | "):find("still arranging", 1, true), "arrange: not twice at once")
+    FlushTimers()
+    local function Party(i) return SUB[i] end
+    Check(not NS.Arranging() and Party(12) == 1 and Party(11) == 1 and Party(2) == 1 and Party(3) == 1 and Party(1) == 1
+        and Party(6) == 2 and Party(7) == 2 and Party(4) == 3 and Party(5) == 3,
+        "arrange: everyone of the layout who is here is in their party (" .. table.concat(CALLS, ", ") .. ")")
+    Check(InParty(1) == 5 and InParty(2) <= 5 and InParty(3) <= 5 and InParty(1) + InParty(2) + InParty(3) == 12, "arrange: nobody is lost and no party is over five")
+    local moves, roles = 0, 0
+    for _, c in ipairs(CALLS) do
+        if c:find("^role") then roles = roles + 1 else moves = moves + 1 end
+    end
+    Check(moves <= 4 and CALLS[1] == "swap 12<>4", "arrange: by swaps where the party is full, the fewest it takes (" .. moves .. ")")
+    Check(ROLE.raid2 == "TANK" and ROLE.raid3 == "DAMAGER" and ROLE.raid6 == "HEALER" and ROLE.raid9 == "DAMAGER" and ROLE.raid1 == nil and roles == 3,
+        "arrange: each player's role in the game is their main one here; one already right isn't asked again")
+    local said = table.concat(PRINTED, " | ")
+    Check(said:find("Arrangers: 4 moved to their party, 3 roles set.", 1, true) and said:find("1 of the layout isn't here.", 1, true),
+        "arrange: it says what it did (" .. said .. ")")
+    -- again: nothing to do
+    CALLS, PRINTED = {}, {}
+    NS.ArrangeRaid(ag)
+    FlushTimers()
+    Check(#CALLS == 0 and table.concat(PRINTED, " | "):find("everyone is where the layout has them", 1, true), "arrange: a second click does nothing")
+    -- the game not taking it
+    NS.PlaceMember(ag, N(8), 8)
+    NS.SetSpec(ag, N(8), "discipline")
+    SUB[8] = 3
+    REFUSE = true
+    CALLS, PRINTED = {}, {}
+    NS.ArrangeRaid(ag)
+    FlushTimers()
+    said = table.concat(PRINTED, " | ")
+    Check(not NS.Arranging() and #CALLS == 5 and SUB[8] == 3 and said:find("didn't take the move of " .. N(8), 1, true)
+        and said:find("didn't take 1 of the roles", 1, true), "arrange: a move the game doesn't take is given up on and said (" .. said .. ")")
+    REFUSE = false
+    -- not the leader
+    local wasLeader = UnitIsGroupLeader
+    function UnitIsGroupLeader() return false end
+    CALLS, PRINTED = {}, {}
+    Check(NS.ArrangeRaid(ag) == false and #CALLS == 0 and table.concat(PRINTED, " | "):find("leader or an assistant", 1, true), "arrange: only for the leader or an assistant")
+    UnitIsGroupLeader = wasLeader
+    -- a game without the calls
+    local keepSet = SetRaidSubgroup
+    SetRaidSubgroup = nil
+    CALLS, PRINTED = {}, {}
+    NS.ArrangeRaid(ag)
+    FlushTimers()
+    Check(SUB[8] == 3 and ROLE.raid8 == "HEALER" and table.concat(PRINTED, " | "):find("no call for moving raid members", 1, true),
+        "arrange: without the game's call for moving, it says so and still sets roles")
+    SetRaidSubgroup = keepSet
+    -- a party: roles only
+    RAID = false
+    for i = 1, 4 do UNITS["party" .. i] = people[i + 1] end
+    ROLE.party1 = nil
+    CALLS, PRINTED = {}, {}
+    NS.ArrangeRaid(ag)
+    FlushTimers()
+    Check(#CALLS == 2 and CALLS[1] == "role party1=TANK" and CALLS[2] == "role party2=DAMAGER" and ROLE.party1 == "TANK", "arrange: in a party it sets the roles (" .. table.concat(CALLS, ", ") .. ")")
+    -- the button
+    NS.ShowMembers(ag)
+    FlushTimers()
+    local _, _, _, _, _, parts = NS.MembersState()
+    Check(parts.arrange and parts.arrange:IsVisible() and parts.arrange:GetText() == "Arrange raid", "arrange: the button is on the group's page")
+    TIP = {}
+    parts.arrange:GetScript("OnEnter")(parts.arrange)
+    Check(TIP[1] == "Arrange raid" and table.concat(TIP, " "):find("place inside a party can't be set", 1, true), "arrange: its tooltip says what it can't do")
+    TIP = nil
+    RAID = true
+    SUB[8] = 3
+    CALLS = {}
+    parts.arrange:Click("LeftButton")
+    FlushTimers()
+    Check(SUB[8] == 2, "arrange: a click arranges the group shown")
+    NS.SetGroupKind(ag, "dungeon")
+    FlushTimers()
+    NS.RefreshMembers()
+    Check(parts.arrange:GetText() == "Set roles", "arrange: for a dungeon group the button sets roles")
+
+    NS.DeleteGroup(ag.id)
+    for k in pairs(UNITS) do UNITS[k] = nil end
+    for k, v in pairs(keepUnits) do UNITS[k] = v end
+    RAID, GROUPED = wasRaid, wasGrouped
+    GetRaidRosterInfo, SetRaidSubgroup, SwapRaidSubgroup, UnitGroupRolesAssigned, UnitSetRole = nil, nil, nil, nil, nil
+    FireEvent("GROUP_ROSTER_UPDATE")
+    FlushTimers()
+    LootLedgerFrame:Hide()
+end
+
+---------------------------------------------------------
+--  Bosses the game has no encounter for
+---------------------------------------------------------
+do
+    NS.ENCOUNTERS = REAL_ENCOUNTERS
+    local keep = ForeverDungeonJournal_NS
+    local Q = "0.5 Quest Event"
+    ForeverDungeonJournal_NS = {
+        DB = {
+            ["Lower Blackrock Spire"] = { bosses = {
+                { name = "Highlord Omokk", npcID = 9196 }, { name = "Shadow Hunter Vosh'gajin", npcID = 9236 },
+                { name = "War Master Voone", npcID = 9237 }, { name = "Mother Smolderweb", npcID = 10596 },
+                { name = "Urok Doomhowl", npcID = 10584 }, { name = "Quartermaster Zigris", npcID = 9736 },
+                { name = "Mor Grayhoof", npcID = 16080, rare = true, rareLabel = Q, loot = { { 71004, "Mor Thing", "Staff", 3 } } },
+                { name = "Halycon", npcID = 10220 }, { name = "Gizrul the Slavener", npcID = 10268 },
+                { name = "Overlord Wyrmthalak", npcID = 9568 },
+                { name = "Spirestone Butcher", npcID = 9219, rare = true, loot = { { 71009, "Butcher Thing", "Axe", 3 } } },
+            } },
+            ["Upper Blackrock Spire"] = { bosses = {
+                { name = "Pyroguard Emberseer", npcID = 9816 },
+                { name = "Warchief Rend Blackhand", npcID = 10429, loot = { { 71001, "Rend Thing", "Axe", 4 } } },
+                { name = "Gyth", npcID = 10339, loot = { { 71002, "Gyth Thing", "Chest", 4 } } },
+                { name = "The Beast", npcID = 10430 }, { name = "General Drakkisath", npcID = 10363 },
+                { name = "Lord Valthalak", npcID = 16042, rare = true, rareLabel = Q },
+            } },
+            ["Stratholme: Living"] = { bosses = {
+                { name = "Timmy the Cruel", npcID = 10808 },
+                { name = "Jarien and Sothos", npcID = 16101, pairNpcID = 16102, rare = true, rareLabel = Q, loot = { { 71005, "Twin Thing", "Sword", 3 } } },
+            } },
+            ["Zul'Farrak"] = { bosses = {
+                { name = "Chief Ukorz Sandscalp", npcID = 7267, loot = { { 71010, "Ukorz Thing", "Axe", 3 } } },
+                { name = "Ruuzlu", npcID = 7797, loot = { { 71006, "Ruuzlu Thing", "Axe", 3 } } },
+            } },
+            ["Blackrock Depths"] = { bosses = {
+                { name = "Gorosh the Dervish", npcID = 9027, fightGroup = "Ring of Law", loot = { { 71007, "Gorosh Thing", "Axe", 3 } } },
+                { name = "Theldren", npcID = 16059, rare = true, rareLabel = Q },
+            } },
+            ["Sunken Temple"] = { bosses = {
+                { name = "Altar Bosses" },
+                { name = "Gasher", npcID = 5713, childOf = "Altar Bosses", loot = { { 71008, "Gasher Thing", "Axe", 3 } } },
+                { name = "Hukku", npcID = 5715, childOf = "Altar Bosses" },
+            } },
+        },
+        RUNLOG_ENCOUNTERS = { [267] = { "Lower Blackrock Spire", "Highlord Omokk" },
+            [3063] = { "Upper Blackrock Spire", "Warchief Rend Blackhand", also = { "Gyth" } } },
+    }
+    local function Names(run)
+        local t = {}
+        for i, col in ipairs((NS.Columns(run))) do t[i] = (col.trash and "Trash" or col.name) .. (col.missing and "-" or "") end
+        return table.concat(t, ", ")
+    end
+    local function Got(link, guid)
+        if guid then Window({ { link = link, q = 3, guid = guid } }) end
+        Chat("Bob-Stonefist receives loot: " .. link .. ".")
+        local r = NS.CurrentRun()
+        return r.loot[#r.loot]
+    end
+
+    -- which is which
+    Check(NS.LoneBoss(16080) == "Mor Grayhoof" and select(2, NS.LoneBoss(16080)) == true and NS.LoneBoss(16102) == "Jarien and Sothos"
+        and NS.LoneBoss(9219) == "Spirestone Butcher" and NS.LoneBoss(5715) == "Altar Bosses", "lone: a Journal boss with no encounter of the game's is a kill by its creature")
+    Check(NS.LoneBoss(10339) == nil and NS.LoneBoss(7797) == nil and NS.LoneBoss(9027) == nil and NS.LoneBoss(10429) == nil
+        and NS.LoneBoss(16042) == nil and NS.LoneBoss(9196) == nil and NS.LoneBoss(634) == nil,
+        "lone: not one that is part of another's fight, one the game has an encounter for, or a creature the Journal doesn't list")
+    Check(NS.BossLabel("Blackrock Spire", "Mor Grayhoof") == Q and NS.BossLabel("Blackrock Spire", "Spirestone Butcher") == nil
+        and NS.BossLabel("Blackrock Spire", "Nobody") == nil, "lone: the Journal's own word for a quest boss")
+    local ev = NS.EventBosses("Blackrock Spire")
+    Check(#ev == 1 and ev[1].name == "Mor Grayhoof" and #NS.EventBosses("Stratholme") == 1 and NS.EventBosses("Blackrock Depths")[1].name == "Theldren"
+        and #NS.EventBosses("Zul'Farrak") == 0 and #NS.EventBosses("Sunken Temple") == 0,
+        "lone: an instance's quest bosses are the labelled ones the game has no encounter for (Valthalak has one)")
+
+    -- Gyth is part of Rend's fight
+    Wait(86400)
+    Enter({ name = "Blackrock Spire", kind = "party", map = 229 })
+    local r = NS.CurrentRun()
+    Check(r and #r.bosses == 0 and #r.loot == 0, "part: a new session")
+    local rend, gyth = G(229, 5, 10429, 1), G(229, 5, 10339, 2)
+    Check(NS.PartOfBoss(r, 10339) == nil, "part: before the boss is killed there is nothing to be part of")
+    FireEvent("UNIT_DIED", gyth) -- seen, but outside the encounter: no kill of its own
+    Check(#r.bosses == 0, "part: Gyth's death alone is no kill")
+    Kill(3063, "Warchief Rend Blackhand", rend)
+    Check(#r.bosses == 1 and NS.PartOfBoss(r, 10339) == 1 and NS.PartOfBoss(r, nil, "Gyth") == 1 and NS.PartOfBoss(r, 10429) == nil
+        and NS.PartOfBoss(r, 16080) == nil, "part: Gyth is part of Warchief Rend Blackhand's fight, by the Journal's own table")
+    local e = Got(L(4, 71002, "Gyth Thing"), gyth)
+    Check(e and e.item == 71002 and e.src == "boss" and e.boss == 1, "part: a drop from Gyth's corpse is under Rend")
+    Wait(600)
+    local e2 = Got(L(4, 71002, "Gyth Thing"))
+    local kind, index = NS.LookUp(r, 71002)
+    Check(kind == "boss" and index == 1 and e2 and e2 ~= e and e2.src == "boss" and e2.boss == 1, "part: and so is one never seen on a corpse, by Gyth's loot list")
+    Check(not Names(r):find("Gyth", 1, true) and Names(r):find("Warchief Rend Blackhand, ", 1, true), "part: Gyth has no column of its own")
+
+    -- a boss summoned for a quest: listed with the instance's, killed or not
+    Check(Names(r) == "Pyroguard Emberseer-, Warchief Rend Blackhand, The Beast-, General Drakkisath-, Lord Valthalak-, Trash",
+        "quest: with only the upper part run, the lower part's quest boss isn't listed as skipped (" .. Names(r) .. ")")
+    Kill(267, "Highlord Omokk", G(229, 5, 9196, 3))
+    Check(Names(r) == "Highlord Omokk, Shadow Hunter Vosh'gajin-, War Master Voone-, Mother Smolderweb-, Urok Doomhowl-, Quartermaster Zigris-, "
+        .. "Halycon-, Gizrul the Slavener-, Overlord Wyrmthalak-, Mor Grayhoof-, Pyroguard Emberseer-, Warchief Rend Blackhand, The Beast-, "
+        .. "General Drakkisath-, Lord Valthalak-, Trash", "quest: Mor Grayhoof is listed after the lower part's bosses, not killed (" .. Names(r) .. ")")
+    do
+        NS.ShowHistory("loot")
+        local _, _, _, _, grid = NS.HistoryState()
+        grid:SetRun(r)
+        local colMor
+        for _, col in ipairs(grid.cols) do
+            if col.name == "Mor Grayhoof" then colMor = col end
+        end
+        Check(colMor and colMor.missing and colMor.rare, "quest: its column is there, marked as the Journal marks it")
+        TIP = {}
+        local head = grid.heads[1]
+        local was = head.col
+        head.col = colMor
+        head:GetScript("OnEnter")(head)
+        Check(TIP[1] == "Mor Grayhoof" and TIP[2] == Q and TIP[3] == "Not killed", "quest: the tooltip says what it is, in the Journal's words (" .. table.concat(TIP, " | ") .. ")")
+        head.col = was
+        TIP = nil
+        LootLedgerFrame:Hide()
+    end
+    Wait(600)
+    local mor = G(229, 5, 16080, 4)
+    FireEvent("UNIT_DIED", mor)
+    FireEvent("PARTY_KILL", "Player-1-1", mor) -- the same death, reported twice
+    FlushTimers()
+    local b = r.bosses[3]
+    Check(#r.bosses == 3 and b and b.name == "Mor Grayhoof" and b.lone and b.npc == 16080 and b.rare and b.id == nil and r.guids[mor] == 3,
+        "quest: its creature's death is the kill, once")
+    Check(Names(r):find("Overlord Wyrmthalak-, Mor Grayhoof, ", 1, true) and not Names(r):find("Mor Grayhoof-", 1, true),
+        "quest: killed, it stands where it was listed, once (" .. Names(r) .. ")")
+    e = Got(L(3, 71004, "Mor Thing"), mor)
+    Check(e and e.src == "boss" and e.boss == 3, "quest: a drop from its corpse is under it")
+    Check(NS.BossRare(r, 3) and NS.BossNpc(r, 3) == 16080 and NS.BossWing(r, 3) == "Lower Blackrock Spire", "quest: it has its portrait and its part of the instance")
+    -- a plain rare spawn: a kill when it dies, never listed as skipped
+    Check(not Names(r):find("Spirestone Butcher", 1, true), "rare: a plain rare spawn isn't listed until it is killed")
+    Wait(600)
+    local butcher = G(229, 5, 9219, 5)
+    FireEvent("UNIT_DIED", butcher)
+    FlushTimers()
+    Check(#r.bosses == 4 and r.bosses[4].name == "Spirestone Butcher" and r.bosses[4].rare and Names(r):find("Mor Grayhoof, Spirestone Butcher, ", 1, true),
+        "rare: killed, it is a boss after the listed ones (" .. Names(r) .. ")")
+    -- a death during an encounter belongs to that encounter
+    Wait(600)
+    BOSS1 = G(229, 5, 9237, 6)
+    FireEvent("ENCOUNTER_START", 269, "War Master Voone", 1, 5)
+    FireEvent("UNIT_DIED", G(229, 5, 9219, 7))
+    FireEvent("ENCOUNTER_END", 269, "War Master Voone", 1, 5, 1)
+    BOSS1 = nil
+    FlushTimers()
+    Check(#r.bosses == 5 and r.bosses[5].name == "War Master Voone" and r.guids[G(229, 5, 9219, 7)] == 5, "rare: one that dies during an encounter is part of that encounter")
+    Enter(nil)
+    NS.DeleteRun(r)
+
+    -- two creatures that are one boss, with a chest
+    Wait(86400)
+    Enter({ name = "Stratholme", kind = "party", map = 329 })
+    r = NS.CurrentRun()
+    Check(Names(r):find("Timmy the Cruel-, Jarien and Sothos-, ", 1, true) and select(2, Names(r):gsub("Jarien", "")) == 1, "pair: listed for the instance before anything is killed (" .. Names(r) .. ")")
+    local jarien, sothos = G(329, 5, 16101, 1), G(329, 5, 16102, 2)
+    FireEvent("UNIT_DIED", jarien)
+    Wait(20)
+    FireEvent("UNIT_DIED", sothos)
+    FlushTimers()
+    Check(#r.bosses == 1 and r.bosses[1].name == "Jarien and Sothos" and r.guids[jarien] == 1 and r.guids[sothos] == 1,
+        "pair: Jarien and Sothos are one kill")
+    Wait(30)
+    kind, index = NS.LookUp(r, 71005)
+    e = Got(L(3, 71005, "Twin Thing"))
+    Check(kind == "boss" and index == 1 and e and e.src == "boss" and e.boss == 1, "pair: what their chest holds is under them, by their loot list")
+    Enter(nil)
+    NS.DeleteRun(r)
+
+    -- the pairs the Journal only describes in words, and a fight group
+    local zf = { group = 0, inst = "Zul'Farrak", map = 209, roster = {}, guids = {}, loot = {},
+        bosses = { { id = 600, name = "Chief Ukorz Sandscalp", t = 0 } } }
+    kind, index = NS.LookUp(zf, 71006)
+    Check(NS.PartOfBoss(zf, 7797) == 1 and kind == "boss" and index == 1, "part: Ruuzlu's loot is under Chief Ukorz Sandscalp")
+    local brd = { group = 0, inst = "Blackrock Depths", map = 230, roster = {}, guids = {}, loot = {},
+        bosses = { { id = 227, name = "High Interrogator Gerstahn", t = 0 }, { id = 230, name = "Ring of Law", t = 0 } } }
+    kind, index = NS.LookUp(brd, 71007)
+    Check(NS.PartOfBoss(brd, 9027) == 2 and kind == "boss" and index == 2 and Names(brd):find("Theldren-", 1, true),
+        "part: a Ring of Law challenger's loot is under the Ring of Law, and Theldren is listed")
+    local st = { group = 0, inst = "Sunken Temple", map = 109, roster = {}, guids = {}, loot = {}, bosses = {} }
+    Check(NS.PartOfBoss(st, 5713) == nil and NS.LookUp(st, 71008) == nil, "part: a small boss of a set is part of no other fight")
+
+    ForeverDungeonJournal_NS = keep
+    NS.RefreshHistory()
+    FlushTimers()
+end
+
+---------------------------------------------------------
+--  The grid's player order
+---------------------------------------------------------
+do
+    local sg = NS.NewGroup("Sorting")
+    local classes = { ["Zed Tank"] = "WARRIOR", ["Yan Heal"] = "PRIEST", ["Bix Melee"] = "ROGUE", ["Abe Ranged"] = "MAGE", ["Cat None"] = "MAGE" }
+    for name, cls in pairs(classes) do NS.AddMember(sg, name, cls) end
+    NS.SetRaidRole(sg, "Zed Tank", "tank")
+    NS.SetRaidRole(sg, "Yan Heal", "heal")
+    NS.SetRaidRole(sg, "Bix Melee", "melee")
+    NS.SetRaidRole(sg, "Abe Ranged", "ranged")
+    NS.PlaceMember(sg, "Cat None", 1)
+    NS.PlaceMember(sg, "Abe Ranged", 6)
+    NS.PlaceMember(sg, "Zed Tank", 7)
+    local r = NS.NewRun({ group = sg.id, inst = "Molten Core", map = 409, kind = "raid" })
+    for name, cls in pairs(classes) do r.roster[name] = cls end
+    r.loot[1] = { item = 70101, name = "Sort One", q = 4, to = "Abe Ranged", src = "trash", t = NOW }
+    r.loot[2] = { item = 70102, name = "Sort Two", q = 4, to = "Abe Ranged", src = "trash", t = NOW }
+    r.loot[3] = { item = 70103, name = "Sort Three", q = 4, to = "Bix Melee", src = "trash", t = NOW }
+    r.loot[4] = { item = 70104, name = "Sort Four", q = 4, to = "Yan Heal", src = "trash", tag = "de", t = NOW }
+    FlushTimers()
+    local _, _, _, _, sgrid = NS.HistoryState()
+    local function Order(mode)
+        LootLedgerDB.gridSort = mode
+        sgrid:SetRun(r)
+        local out = {}
+        for i, p in ipairs(sgrid.people) do out[i] = p.name:match("^%S+") end
+        return table.concat(out, " ")
+    end
+    local function RowOf(name)
+        for i, p in ipairs(sgrid.people) do
+            if p.name == name then return sgrid.rows[i].name:GetText() end
+        end
+    end
+    local got = Order(nil)
+    Check(got == "Zed Yan Bix Abe Cat Disenchanted" and sgrid.sort and sgrid.sort:IsShown() ~= nil, "sort: by role to begin with: tanks, healers, melee, ranged, then the rest (" .. got .. ")")
+    Check((function()
+        local p, row = sgrid.people[6], sgrid.rows[6]
+        if not (p and p.de and p.sent == 1 and p.kept == 0) then return false end
+        if not (row.name:GetText():find("Disenchanted", 1, true) and row.kept:GetText() == "|cff8888881|r" and row.divider:IsShown()) then return false end
+        local found
+        for _, cell in ipairs(row.cells) do
+            local b = cell.icons[1]
+            if b and b:IsShown() and b.e and b.e.item == 70104 then found = b end
+        end
+        if not (found and found.grey == false and found.e.to == "Yan Heal") then return false end
+        for i, q in ipairs(sgrid.people) do
+            if q.name == "Yan Heal" then
+                for _, cell in ipairs(sgrid.rows[i].cells) do
+                    local b = cell.icons[1]
+                    if b and b:IsShown() then return false end
+                end
+            end
+        end
+        return true
+    end)(), "grid: what was disenchanted is on its own line under the players, counted there, and not in the disenchanter's row")
+    Check(RowOf("Zed Tank"):find("PORTRAITROLES", 1, true) and RowOf("Abe Ranged"):find("Bow_07", 1, true) and RowOf("Cat None"):find("spacer", 1, true),
+        "sort: by role, each name has its role's icon in front")
+    local function Lines()
+        local out = {}
+        for i, p in ipairs(sgrid.people) do
+            out[i] = ((p.first and "|" or "") .. p.name:match("^%S+"))
+            if (sgrid.rows[i].divider:IsShown() and true or false) ~= (p.first and true or false) then out[i] = out[i] .. "?" end
+        end
+        return table.concat(out, " ")
+    end
+    Check(Lines() == "Zed |Yan |Bix |Abe |Cat |Disenchanted", "sort: by role, a line between the roles (" .. Lines() .. ")")
+    got = Order("name")
+    Check(got == "Abe Bix Cat Yan Zed Disenchanted" and RowOf("Zed Tank"):sub(1, 2) == "|c" and Lines() == "Abe Bix Cat Yan Zed |Disenchanted",
+        "sort: by name, with nothing in front and no lines but the one over what was disenchanted (" .. got .. ")")
+    got = Order("class")
+    Check(got == "Abe Cat Yan Bix Zed Disenchanted" and Lines() == "Abe Cat |Yan |Bix |Zed |Disenchanted", "sort: by class, then name, a line between the classes (" .. Lines() .. ")")
+    got = Order("party")
+    Check(got == "Cat Abe Zed Bix Yan Disenchanted" and RowOf("Cat None"):find("|cff8888881|r", 1, true) and RowOf("Zed Tank"):find("|cff8888882|r", 1, true)
+        and RowOf("Yan Heal"):find("|cff888888-|r", 1, true) and Lines() == "Cat |Abe Zed |Bix Yan |Disenchanted",
+        "sort: by the layout's parties, the bench last, a line between them (" .. Lines() .. ")")
+    got = Order("most")
+    Check(got == "Abe Bix Cat Yan Zed Disenchanted", "sort: most loot first; what was disenchanted counts for nobody and stays last (" .. got .. ")")
+    got = Order("least")
+    Check(got == "Cat Yan Zed Bix Abe Disenchanted", "sort: least loot first, the disenchanted line still last (" .. got .. ")")
+    got = Order("nonsense")
+    Check(got == "Zed Yan Bix Abe Cat Disenchanted", "sort: an order it doesn't know is by role")
+    -- its dropdown
+    LootLedgerDB.gridSort = "class"
+    sgrid.sort:Refresh()
+    Check(sgrid.sort.text:GetText() == "Class" and #NS.GRID_SORTS == 6 and NS.GRID_SORTS[5].label == "Most loot", "sort: the dropdown over the grid says which")
+    -- a group with no roles and no layout: by name, nothing in front
+    local plain = NS.NewRun({ group = NS.PICKUP, inst = "Scholomance", map = 289, kind = "party" })
+    plain.roster = { ["Vic Nobody"] = "ROGUE", ["Uma Nobody"] = "MAGE" }
+    LootLedgerDB.gridSort = "role"
+    sgrid:SetRun(plain)
+    Check(sgrid.people[1].name == "Uma Nobody" and sgrid.rows[1].name:GetText():sub(1, 2) == "|c", "sort: nobody with a role: by name, with nothing in front")
+    LootLedgerDB.gridSort = "party"
+    sgrid:SetRun(plain)
+    Check(sgrid.people[1].name == "Uma Nobody" and sgrid.rows[1].name:GetText():sub(1, 2) == "|c", "sort: no layout: the same")
+    NS.DeleteRun(plain)
+    NS.DeleteRun(r)
+    LootLedgerDB.gridSort = "role"
+    NS.RefreshHistory()
+    FlushTimers()
+end
+
+-- the sessions list in days, months and years. In a function of its own: the
+-- main chunk is at its limit of locals.
+;(function()
+    local wasNow, wasShown, wasAll, wasView = NOW, LootLedgerFrame:IsShown(), NS.ViewAll(), NS.ViewGroup().id
+    NOW = os.time({ year = 2026, month = 12, day = 20, hour = 19, min = 0, sec = 0 })
+    local fg = NS.NewGroup("Folding")
+    local function Run(y, m, d, h, drops)
+        local r = NS.NewRun({ group = fg.id, inst = "Molten Core", map = 409, kind = "raid" })
+        r.start = os.time({ year = y, month = m, day = d, hour = h, min = 0, sec = 0 })
+        r.last = r.start
+        for i = 1, drops or 0 do
+            r.loot[i] = { item = 71000 + i, name = "Fold " .. i, q = 4, to = "Tester Mock", src = "trash", t = r.start }
+        end
+        return r
+    end
+    -- oldest first, as sessions are made
+    local J = Run(2025, 8, 3, 20, 1)
+    local I = Run(2026, 11, 14, 20)
+    local G = Run(2026, 11, 28, 20)
+    local H = Run(2026, 11, 28, 21)
+    local D = Run(2026, 12, 12, 20, 1)
+    local E = Run(2026, 12, 12, 22, 2)
+    local F = Run(2026, 12, 13, 1) -- past midnight: still the night of the 12th
+    local C = Run(2026, 12, 19, 20)
+    local A = Run(2026, 12, 20, 18)
+    local B = Run(2026, 12, 20, 18)
+    local wasQuality = db.minQuality
+    db.minQuality = 2
+    db.groupDays = true
+    NS.ShowHistory("loot")
+    NS.SetViewGroup(fg.id)
+    FlushTimers()
+    local function Data() return (select(4, NS.HistoryState())) end
+    local function Sel() return (select(2, NS.HistoryState())) end
+    local function RowOf(item)
+        for i, it in ipairs(Data()) do
+            if it == item then return runList.rows[i], i end
+        end
+    end
+    local function Head(key)
+        for _, it in ipairs(Data()) do
+            if it.fold == key then return it end
+        end
+    end
+    local function Shape()
+        local out = {}
+        for i, it in ipairs(Data()) do
+            out[i] = it.summary and "S" or it.fold and ((it.open and "-" or "+") .. it.fold) or it == A and "A" or it == B and "B" or it == C and "C"
+                or it == D and "D" or it == E and "E" or it == F and "F" or it == G and "G" or it == H and "H" or it == I and "I" or it == J and "J" or "?"
+        end
+        return table.concat(out, " ")
+    end
+    Check(Shape() == "S -d:2026-12-20 B A C +d:2026-12-12 +m:2026-11 +y:2025",
+        "fold: today's sessions are under an open day line, a night alone is one line, older nights, months and years are closed (" .. Shape() .. ")")
+    local today, old, month, year = Head("d:2026-12-20"), Head("d:2026-12-12"), Head("m:2026-11"), Head("y:2025")
+    Check(today.n == 2 and today.open and old.n == 3 and old.drops == 3 and not old.open and month.n == 3 and year.n == 1 and year.drops == 1
+        and today.draft and old.level == "day" and month.level == "month" and year.level == "year",
+        "fold: a line counts its sessions and their loot; a session past midnight is the evening's")
+    local line = RowOf(today).line
+    Check(line:find("|cffffd100-|r ", 1, true) and line:find("20 Dec", 1, true) and line:find("2 sessions", 1, true) and RowOf(today).foldBack:IsShown()
+        and not RowOf(A).foldBack:IsShown() and RowOf(old).line:find("|cffffd100+|r ", 1, true) and RowOf(old).line:find("12 Dec", 1, true)
+        and RowOf(month).line:find("Nov 2026", 1, true) and RowOf(year).line:find("2025", 1, true) and RowOf(year).line:find("1 session|r", 1, true),
+        "fold: a line shows + or -, its date, its sessions and its loot (" .. line .. ")")
+    TIP = {}
+    RowOf(old):GetScript("OnEnter")(RowOf(old))
+    Check(table.concat(TIP, "|"):find("Saturday 12 December 2026|3 sessions, 3 loot|Click to expand.", 1, true), "fold: its tooltip (" .. table.concat(TIP, "|") .. ")")
+    TIP = nil
+    -- a click opens a line, and what is shown on the right stays
+    RowOf(A):Click("LeftButton")
+    FlushTimers()
+    RowOf(old):Click("LeftButton")
+    FlushTimers()
+    Check(Shape() == "S -d:2026-12-20 B A C -d:2026-12-12 F E D +m:2026-11 +y:2025" and Sel() == A and NS.FoldState("d:2026-12-12") == false
+        and runList.selected == A, "fold: a click opens a day; the session shown stays (" .. Shape() .. ")")
+    RowOf(today):Click("LeftButton")
+    FlushTimers()
+    Check(Shape() == "S +d:2026-12-20 C -d:2026-12-12 F E D +m:2026-11 +y:2025" and Sel() == A and NS.FoldState("d:2026-12-20") == true
+        and select(5, NS.HistoryState()):IsShown(), "fold: today's line can be closed; the session picked is still on the right (" .. Shape() .. ")")
+    RowOf(month):Click("LeftButton")
+    RowOf(year):Click("RightButton")
+    FlushTimers()
+    Check(Shape() == "S +d:2026-12-20 C -d:2026-12-12 F E D -m:2026-11 +d:2026-11-28 I -y:2025 +m:2025-08",
+        "fold: a month opens to its nights, a year to its months (" .. Shape() .. ")")
+    RowOf(Head("m:2025-08")):Click("LeftButton")
+    RowOf(Head("d:2026-11-28")):Click("LeftButton")
+    FlushTimers()
+    Check(Shape() == "S +d:2026-12-20 C -d:2026-12-12 F E D -m:2026-11 -d:2026-11-28 H G I -y:2025 -m:2025-08 J", "fold: all the way down to the sessions (" .. Shape() .. ")")
+    -- picking sessions still works under the lines
+    RowOf(F):Click("LeftButton")
+    FlushTimers()
+    Check(Sel() == F and #(select(8, NS.HistoryState())) == 1, "fold: a session under a line is picked like any other")
+    -- a new day: yesterday's line is closed unless it was opened by hand
+    NOW = os.time({ year = 2026, month = 12, day = 21, hour = 19, min = 0, sec = 0 })
+    LootLedgerCharDB.fold = nil
+    NS.RefreshHistory()
+    FlushTimers()
+    Check(Shape() == "S +d:2026-12-20 C +d:2026-12-12 +m:2026-11 +y:2025", "fold: the next day, yesterday's sessions are closed too (" .. Shape() .. ")")
+    -- next month: December is a month line
+    NOW = os.time({ year = 2027, month = 1, day = 2, hour = 19, min = 0, sec = 0 })
+    NS.RefreshHistory()
+    FlushTimers()
+    Check(Shape() == "S +y:2026 +y:2025" and Head("y:2026").n == 9, "fold: in a new year, last year is one line (" .. Shape() .. ")")
+    -- switched off: one line per session
+    NOW = os.time({ year = 2026, month = 12, day = 20, hour = 19, min = 0, sec = 0 })
+    db.groupDays = false
+    NS.RefreshHistory()
+    FlushTimers()
+    Check(Shape() == "S B A C F E D H G I J", "fold: switched off in the settings, the list is one line per session (" .. Shape() .. ")")
+    NS.DeleteGroup(fg.id)
+    LootLedgerCharDB.fold = nil
+    db.minQuality = wasQuality
+    NOW = wasNow
+    NS.SetViewGroup(wasView)
+    NS.SetViewAll(wasAll)
+    FlushTimers()
+    NS.RefreshHistory()
+    if not wasShown then LootLedgerFrame:Hide() end
+end)()
+
+if LOOK == "none" and OUT_DIR then
+    local out = {}
+    local function Ser(v, depth)
+        if type(v) == "table" then
+            out[#out + 1] = "{\n"
+            local n = #v
+            for i = 1, n do
+                Ser(v[i], depth + 1)
+                out[#out + 1] = ", -- [" .. i .. "]\n"
+            end
+            for k, val in pairs(v) do
+                if not (type(k) == "number" and k >= 1 and k <= n and k % 1 == 0) then
+                    out[#out + 1] = (type(k) == "number") and ("[" .. k .. "] = ") or ("[" .. ("%q"):format(k) .. "] = ")
+                    Ser(val, depth + 1)
+                    out[#out + 1] = ",\n"
+                end
+            end
+            out[#out + 1] = "}"
+        elseif type(v) == "string" then
+            out[#out + 1] = ("%q"):format(v)
+        else
+            out[#out + 1] = tostring(v)
+        end
+    end
+    out[#out + 1] = "\nLootLedgerDB = "
+    Ser(db, 0)
+    out[#out + 1] = "\n"
+    local fh = assert(io.open(OUT_DIR .. "/LootLedger.lua", "wb"))
+    fh:write(table.concat(out))
+    fh:close()
+end
+
+Say(fails == 0 and "  all passed" or ("  " .. fails .. " FAILED"))
+FAILS = fails

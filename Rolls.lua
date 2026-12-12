@@ -1,0 +1,2257 @@
+---------------------------------------------------------
+--  LootLedger - loot master: items to hand out, rolls, trades
+--  Author: Dranged
+---------------------------------------------------------
+-- For a master looter who takes the loot and hands it out afterwards.
+--
+-- The list. What this character loots as the group's master looter is put on
+-- a list (db.pending) and stays there until it is handed out. Each item can
+-- be rolled for, given to a winner picked from the rolls, given to anyone by
+-- hand, or sent to the group's disenchanter; then traded. The list is the
+-- "Loot master" tab of the main window, and a small window of its own that
+-- stays on screen (the pinned list), with the same actions on each item.
+--
+-- A roll. The loot master starts one for an item; one roll is open at a time,
+-- because the game's roll message doesn't say what it is for. Players roll
+-- with the game's own /roll and a number that says what for: /roll 100 for
+-- main spec and /roll 99 for off spec to begin with. The loot master sets
+-- the numbers and what they stand for (the Settings tab). What is rolled
+-- comes from the server and is in everyone's chat, so nobody's addon
+-- decides it. A player who has LootLedger gets a window with the item and
+-- a button for each that does the /roll for them (or say they pass); a player who
+-- doesn't types /roll, told how by a line in group chat. The loot master's
+-- side reads the rolls from the system messages.
+-- Nothing is decided by the roll: the loot master names the winner.
+--
+-- Between addons, by addon message to the party or raid, fields split by tabs:
+--   1  T  session  100=Main spec;99=Off spec what each /roll stands for, before S
+--   1  S  session  itemID  seconds  link     a roll opened
+--   1  G  session  i  n  link                the sender's i-th of n items worn where the item goes
+--   1  E  session                            it closed
+--   1  P  session  pass                      the sender passes
+-- The first field is the version of this format.
+--
+-- The log. The item was written down as the loot master's when it was looted
+-- (Capture.lua); the entry carries the list item's id (e.pid). Naming a
+-- winner moves the entry to that player: how = "roll" with the number and
+-- pick (what the roll stood for), or "ml" for one given by hand, and the tag "de" only
+-- for one sent to the disenchanter. So what the disenchanter won for
+-- themself and what they hold to disenchant are told apart.
+--
+-- Unverified in the game: all of it. The game calls used here are the ones
+-- Gargul uses on Forever for the same things (RandomRoll, GiveMasterLoot,
+-- InitiateTrade, UseContainerItem into the trade window, the trade time line
+-- of an item's tooltip).
+local ADDON, NS = ...
+local UI = NS.UI
+local Plain = NS.Plain
+
+local PREFIX, PROTO = "LootLedger", "1"
+local TYPE_MAX = 6 -- how many kinds of roll there can be
+NS.ROLL_TYPE_MAX = TYPE_MAX
+local TRADE_WINDOW = 2 * 3600 -- how long the game lets a bound drop be traded on, when its tooltip can't be read
+local TEST_SECS = 12
+local OLD_PICK = { ms = { "Main spec", 100 }, os = { "Off spec", 99 } } -- how 0.32 and 0.33 wrote a roll's kind
+NS.ROLL_TIMES = { 10, 15, 20, 30, 45, 60 }
+NS.ROLL_COUNTS = { 0, 3, 5, 10 } -- where the countdown in group chat can start; 0 = no countdown
+
+local db
+local session        -- the roll that is open, or nil
+local page, list, rollList, statusText, detailTitle, detailInfo
+local popup
+
+local function Clock() return GetTime and GetTime() or 0 end
+local function InRaid() return (IsInRaid and IsInRaid()) and true or false end
+local function Grouped() return (InRaid() or (IsInGroup and IsInGroup())) and true or false end
+local function After(delay, fn)
+    if C_Timer and C_Timer.After then C_Timer.After(delay, fn) else fn() end
+end
+
+local function Refresh()
+    if page and page:IsVisible() then NS.RefreshMaster() end
+    if NS.RefreshMasterPin then NS.RefreshMasterPin() end
+end
+
+---------------------------------------------------------
+--  SECTION: What a /roll means
+---------------------------------------------------------
+-- db.rollTypes = { { max = 100, label = "Main spec" }, ... }: the numbers
+-- players roll with (/roll 100, /roll 99) and what each stands for. They are
+-- the loot master's: the roll window on the other players' screens gets them
+-- with the roll. Their order is their priority: any roll of a type higher up
+-- is over every roll of a type below it. A /roll with a number that isn't
+-- listed isn't counted. Each has a colour (color = { r, g, b }), which marks
+-- the loot won on it in the grid and its rolls in the pinned list.
+-- The colours roll types start with, by their place.
+local TYPE_COLORS = { { 1, 0.55, 0.1 }, { 0.4, 0.65, 1 }, { 0.75, 0.5, 1 }, { 1, 1, 1 }, { 1, 0.35, 0.35 }, { 0.3, 0.85, 0.7 } }
+local function ColorAt(i)
+    local c = TYPE_COLORS[(i - 1) % #TYPE_COLORS + 1]
+    return { r = c[1], g = c[2], b = c[3] }
+end
+
+local function DefaultTypes()
+    return { { max = 100, label = "Main spec", color = ColorAt(1) }, { max = 99, label = "Off spec", color = ColorAt(2) } }
+end
+
+local function CleanLabel(text)
+    if type(text) ~= "string" then return nil end
+    text = text:gsub("[|;=%c]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if text == "" then return nil end
+    return text:sub(1, 18)
+end
+
+local function CleanColor(c, i)
+    if type(c) == "table" and type(c.r) == "number" and type(c.g) == "number" and type(c.b) == "number" then
+        local function In(v) return math.max(0, math.min(1, v)) end
+        return { r = In(c.r), g = In(c.g), b = In(c.b) }
+    end
+    return ColorAt(i)
+end
+
+local function ValidMax(n)
+    return type(n) == "number" and n % 1 == 0 and n >= 2 and n <= 9999
+end
+
+-- The list as it is kept, first priority first, with whatever can't be used
+-- taken out.
+local function Stored()
+    local out, seen = {}, {}
+    for _, t in ipairs(type(db.rollTypes) == "table" and db.rollTypes or {}) do
+        local max = type(t) == "table" and tonumber(t.max) or nil
+        local label = type(t) == "table" and CleanLabel(t.label) or nil
+        if ValidMax(max) and label and not seen[max] and #out < TYPE_MAX then
+            seen[max] = true
+            out[#out + 1] = { max = max, label = label, color = CleanColor(t.color, #out + 1) }
+        end
+    end
+    if #out == 0 then out = DefaultTypes() end
+    db.rollTypes = out
+    return out
+end
+
+-- For the settings: the list itself.
+function NS.RollTypeRows() return Stored() end
+
+-- For a roll: first priority first.
+function NS.RollTypes()
+    local out = {}
+    for i, t in ipairs(Stored()) do out[i] = { max = t.max, label = t.label, color = t.color } end
+    return out
+end
+
+local function TypeLabel(types, max)
+    for _, t in ipairs(types or {}) do
+        if t.max == max then return t.label end
+    end
+    return nil
+end
+
+-- What a log entry's pick says: the roll type's name ("ms" and "os" are how
+-- 0.32 and 0.33 wrote it).
+function NS.RollPickLabel(pick)
+    local old = OLD_PICK[pick]
+    return old and old[1] or pick
+end
+
+-- The roll type a drop was won on, as the settings have it now. Nil when it
+-- wasn't won on a loot master's roll, or that type is no longer listed.
+function NS.RollTypeOf(e)
+    if not (db and e.how == "roll" and e.pick) then return nil end
+    local label = NS.RollPickLabel(e.pick)
+    for _, t in ipairs(Stored()) do
+        if t.label == label then return t end
+    end
+    return nil
+end
+
+-- Changes line i: its number, its name, or both (nil = leave it). False and
+-- the reason when it can't be.
+function NS.SetRollType(i, max, label)
+    local rows = Stored()
+    local t = rows[i]
+    if not t then return false end
+    if max ~= nil and max ~= t.max then
+        if not ValidMax(max) then return false, "a /roll number is a whole number from 2 to 9999." end
+        local taken = TypeLabel(rows, max)
+        if taken then return false, ("/roll %d already stands for %s."):format(max, taken) end
+        t.max = max
+    end
+    if label ~= nil then
+        label = CleanLabel(label)
+        if not label then return false, "a roll type needs a name." end
+        t.label = label
+    end
+    NS.Changed()
+    return true
+end
+
+-- A new line at the bottom, on the number under the lowest there is.
+function NS.AddRollType()
+    local rows = Stored()
+    if #rows >= TYPE_MAX then return false, ("there can be %d roll types at most."):format(TYPE_MAX) end
+    local max = 10000
+    for _, t in ipairs(rows) do max = math.min(max, t.max) end
+    max = max - 1
+    if max < 2 then return false, "there is no number left under the lowest one." end
+    rows[#rows + 1] = { max = max, label = "New roll", color = ColorAt(#rows + 1) }
+    NS.Changed()
+    return true
+end
+
+-- Moves a roll type to another place in the priority; the ones between move
+-- one along. False when it is there already.
+function NS.MoveRollTypeTo(i, place)
+    local rows = Stored()
+    place = math.max(1, math.min(#rows, math.floor(tonumber(place) or 0)))
+    if not rows[i] or i == place then return false end
+    table.insert(rows, place, table.remove(rows, i))
+    NS.Changed()
+    return true
+end
+
+function NS.RemoveRollType(i)
+    local rows = Stored()
+    if not rows[i] then return false end
+    if #rows == 1 then return false, "a roll needs at least one roll type." end
+    table.remove(rows, i)
+    NS.Changed()
+    return true
+end
+
+-- Back to main spec on 100 and off spec on 99.
+function NS.ResetRollTypes()
+    db.rollTypes = nil
+    Stored()
+    NS.Changed()
+end
+
+-- For the addon message: "100=Main spec;99=Off spec".
+local function EncodeTypes(types)
+    local parts = {}
+    for i, t in ipairs(types) do parts[i] = t.max .. "=" .. t.label end
+    return table.concat(parts, ";")
+end
+
+local function DecodeTypes(text)
+    local out, seen = {}, {}
+    for part in (tostring(text or "") .. ";"):gmatch("(.-);") do
+        local max, label = part:match("^(%d+)=(.+)$")
+        max, label = tonumber(max), CleanLabel(label)
+        if ValidMax(max) and label and not seen[max] and #out < TYPE_MAX then
+            seen[max] = true
+            out[#out + 1] = { max = max, label = label }
+        end
+    end
+    return #out > 0 and out or nil
+end
+
+---------------------------------------------------------
+--  SECTION: Who is here
+---------------------------------------------------------
+-- A name as the game gives it in a roll or an addon message, as the name the
+-- group has that player under: Forever's characters have two names, and not
+-- every message carries both.
+local function Resolve(raw)
+    local name = NS.Name(raw)
+    if not name then return nil end
+    local roster = NS.ReadRoster()
+    if roster[name] ~= nil then return name end
+    local hit, n = nil, 0
+    for full in pairs(roster) do
+        if full:match("^(%S+)") == name then hit, n = full, n + 1 end
+    end
+    return n == 1 and hit or name
+end
+
+local function UnitOf(name)
+    local function Is(unit) return NS.UnitFull(unit) == name end
+    if Is("player") then return "player" end
+    if InRaid() then
+        for i = 1, 40 do
+            if Is("raid" .. i) then return "raid" .. i end
+        end
+    else
+        for i = 1, 4 do
+            if Is("party" .. i) then return "party" .. i end
+        end
+    end
+    return nil
+end
+
+-- Whether this character is the group's master looter.
+function NS.IAmLootMaster()
+    local fn = GetLootMethod or (C_PartyInfo and C_PartyInfo.GetLootMethod)
+    if type(fn) ~= "function" then return false end
+    local ok, method, partyMaster, raidMaster = pcall(fn)
+    if not ok then return false end
+    method, partyMaster, raidMaster = Plain(method), Plain(partyMaster), Plain(raidMaster)
+    if not (method == "master" or method == 2) then return false end
+    if partyMaster == 0 then return true end
+    if type(raidMaster) == "number" and raidMaster > 0 and UnitIsUnit then
+        local okU, same = pcall(UnitIsUnit, "raid" .. raidMaster, "player")
+        return okU and Plain(same) and true or false
+    end
+    return false
+end
+
+---------------------------------------------------------
+--  SECTION: The list
+---------------------------------------------------------
+-- An item of the list:
+--   id, item, link, q, n, t = when it was looted, from = "Lucifron" or "Trash"
+--   rolls  = { { name, pick, n } } of the last roll, best first; passed = { names }
+--   winner, pick, roll, de, given   who it goes to and why
+-- When it is given to someone, the rolls and the passes go on its log entry
+-- too (e.rolls, e.passed): the loot's tooltip in the grid shows them.
+--   test   a made-up one: nothing of it is sent, traded or logged
+local function Items()
+    db.pending = db.pending or {}
+    return db.pending
+end
+function NS.Pending() return Items() end
+
+local function AddItem(fields)
+    db.pendingSeq = (db.pendingSeq or 0) + 1
+    fields.id = db.pendingSeq
+    fields.t = fields.t or NS.Now()
+    local items = Items()
+    items[#items + 1] = fields
+    if list and not list.selected then list.selected = fields end
+    NS.Changed()
+    return fields
+end
+
+local function EntryOf(p)
+    if p.test then return nil end
+    local runs = NS.AllRuns()
+    for i = #runs, 1, -1 do
+        for _, e in ipairs(runs[i].loot) do
+            if e.pid == p.id then return e, runs[i] end
+        end
+    end
+    return nil
+end
+
+local function Remove(p)
+    local items = Items()
+    for i, x in ipairs(items) do
+        if x == p then table.remove(items, i) break end
+    end
+    if list and list.selected == p then list.selected = items[1] end
+    NS.Changed()
+end
+
+-- From Capture.lua, right after a drop this character received was written down.
+function NS.NoteMasterLoot(run, e)
+    if not db or e.to ~= NS.Me() or e.how ~= "ml" or not NS.IAmLootMaster() then return end
+    local p = AddItem({ item = e.item, link = e.link, q = e.q, n = e.n, t = e.t, from = NS.SourceText(run, e) })
+    e.pid = p.id
+    -- held to be handed out: not the disenchanter's until it is sent there
+    if e.tag == "de" then e.tag = nil end
+    if db.masterPinAuto and NS.ShowMasterPin then NS.ShowMasterPin(true) end
+end
+
+---------------------------------------------------------
+--  SECTION: Bags and the trade time
+---------------------------------------------------------
+local function BagCall(name, ...)
+    local fn = (C_Container and C_Container[name]) or _G[name]
+    if type(fn) ~= "function" then return nil end
+    local ok, a = pcall(fn, ...)
+    return ok and Plain(a) or nil
+end
+
+-- The bag and slot of the nth item of this ID. skip = { "bag:slot" = true }.
+local function FindInBags(itemID, skip)
+    for bag = 0, 4 do
+        local slots = BagCall("GetContainerNumSlots", bag)
+        for slot = 1, type(slots) == "number" and slots or 0 do
+            if BagCall("GetContainerItemID", bag, slot) == itemID and not (skip and skip[bag .. ":" .. slot]) then
+                return bag, slot
+            end
+        end
+    end
+    return nil
+end
+
+local scan
+local function TipLines(bag, slot)
+    local out = {}
+    if C_TooltipInfo and C_TooltipInfo.GetBagItem then
+        local ok, data = pcall(C_TooltipInfo.GetBagItem, bag, slot)
+        if ok and type(data) == "table" and type(data.lines) == "table" then
+            for _, line in ipairs(data.lines) do
+                local text = type(line) == "table" and Plain(line.leftText)
+                if type(text) == "string" then out[#out + 1] = text end
+            end
+            return out
+        end
+    end
+    scan = scan or CreateFrame("GameTooltip", "LootLedgerScanTip", nil, "GameTooltipTemplate")
+    local ok = pcall(function()
+        scan:SetOwner(UIParent, "ANCHOR_NONE")
+        scan:ClearLines()
+        scan:SetBagItem(bag, slot)
+    end)
+    if not ok then return out end
+    for i = 1, tonumber(scan:NumLines()) or 0 do
+        local fs = _G["LootLedgerScanTipTextLeft" .. i]
+        local text = fs and Plain(fs:GetText())
+        if type(text) == "string" then out[#out + 1] = text end
+    end
+    return out
+end
+
+-- "1 hour 52 min" as seconds; nil when nothing in it reads as a time.
+local function Seconds(text)
+    local total, any = 0, false
+    for n, unit in text:gmatch("(%d+)%s*(%a+)") do
+        local per = ({ d = 86400, h = 3600, m = 60, s = 1 })[unit:sub(1, 1):lower()]
+        if per then total, any = total + tonumber(n) * per, true end
+    end
+    return any and total or nil
+end
+NS.TradeSeconds = Seconds
+
+local tradePattern
+local function TradePattern()
+    if tradePattern == nil then
+        local fmt = rawget(_G, "BIND_TRADE_TIME_REMAINING")
+        tradePattern = type(fmt) == "string"
+            and fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%s", "(.+)") or false
+    end
+    return tradePattern
+end
+
+-- How long the item can still be traded: seconds, and whether that was read
+-- from the item itself (true) or is 2 hours from when it was looted (false).
+-- nil when the item is in the bags and says nothing of a time: it isn't bound.
+local left = {} -- id -> { at, secs, exact, inBags }
+local function TradeLeft(p)
+    if p.test then return math.max(0, (p.testLeft or TRADE_WINDOW) - (NS.Now() - p.t)), true, true end
+    local c = left[p.id]
+    if c and Clock() - c.at < 5 then return c.secs, c.exact, c.inBags end
+    local secs, exact = math.max(0, p.t + TRADE_WINDOW - NS.Now()), false
+    local bag, slot = FindInBags(p.item)
+    if bag then
+        local pattern, lines, found = TradePattern(), TipLines(bag, slot), false
+        for _, line in ipairs(lines) do
+            local rest = pattern and line:match(pattern)
+            local s = rest and Seconds(rest)
+            if s then secs, exact, found = s, true, true end
+        end
+        -- its tooltip was read and has no such line: it can be traded for good
+        if pattern and not found and #lines > 0 then secs, exact = nil, true end
+    end
+    -- not kept while it isn't in the bags: a drop takes a moment to arrive there
+    left[p.id] = bag and { at = Clock(), secs = secs, exact = exact, inBags = true } or nil
+    return secs, exact, bag ~= nil
+end
+
+local function TimeText(p)
+    local secs, exact, inBags = TradeLeft(p)
+    if not inBags then return "|cff808080not in bags|r" end
+    if not secs then return "|cff808080no limit|r" end
+    local text
+    if secs >= 3600 then
+        text = ("%d h %02d m"):format(math.floor(secs / 3600), math.floor(secs % 3600 / 60))
+    elseif secs >= 60 then
+        text = ("%d m"):format(math.floor(secs / 60))
+    else
+        text = ("%d s"):format(secs)
+    end
+    if not exact then text = "~" .. text end
+    local hex = secs < 600 and "ffff5555" or (secs < 1800 and "ffff9933" or "ffffffff")
+    return "|c" .. hex .. text .. "|r"
+end
+NS.TradeTimeText = TimeText
+
+---------------------------------------------------------
+--  SECTION: Talking to the group
+---------------------------------------------------------
+local function Send(...)
+    if not Grouped() then return end
+    local fn = (C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
+    if type(fn) ~= "function" then return end
+    pcall(fn, PREFIX, table.concat({ PROTO, ... }, "\t"), InRaid() and "RAID" or "PARTY")
+end
+
+local function IAm(fn)
+    if type(fn) ~= "function" then return false end
+    local ok, v = pcall(fn, "player")
+    return (ok and Plain(v)) and true or false
+end
+
+-- A raid warning is the raid leader's and the assistants' to send.
+local function CanWarn()
+    return InRaid() and (IAm(UnitIsGroupLeader) or IAm(UnitIsGroupAssistant))
+end
+
+-- warn: as a raid warning (its sound, the line across the screen) when this
+-- character can send one; in group chat like the rest when it can't.
+local function Announce(text, warn)
+    if not (db.rollAnnounce and Grouped() and SendChatMessage) then return end
+    local channel = InRaid() and "RAID" or "PARTY"
+    if warn and CanWarn() then channel = "RAID_WARNING" end
+    pcall(SendChatMessage, text, channel)
+end
+
+-- The raid marker tags as the chat window draws them, by the game's own call.
+local function Icons(text)
+    local fn = (C_ChatInfo and C_ChatInfo.ReplaceIconAndGroupExpressions) or ChatFrame_ReplaceIconAndGroupExpressions
+    if type(fn) ~= "function" then return text end
+    local ok, out = pcall(fn, text)
+    return (ok and type(out) == "string") and out or text
+end
+
+-- The chat windows (tabs) set to show a kind of chat, "RAID" or
+-- "RAID_WARNING", as each tab's own settings have it. The main one when that
+-- can't be read.
+local function ChatWindows(kind)
+    local out = {}
+    for i = 1, tonumber(NUM_CHAT_WINDOWS) or 10 do
+        local frame = _G["ChatFrame" .. i]
+        if type(frame) == "table" and frame.AddMessage then
+            local groups = {}
+            if type(GetChatWindowMessages) == "function" then
+                pcall(function() groups = { GetChatWindowMessages(i) } end)
+            end
+            local has = false
+            for _, list in ipairs({ groups, type(frame.messageTypeList) == "table" and frame.messageTypeList or {} }) do
+                for _, group in ipairs(list) do
+                    if group == kind then has = true end
+                end
+            end
+            if has then out[#out + 1] = frame end
+        end
+    end
+    if #out == 0 and DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then out[1] = DEFAULT_CHAT_FRAME end
+    return out
+end
+
+-- A test roll's lines are sent nowhere. They are shown on this screen only,
+-- the way a raid would get them: a line in raid chat's colour in every chat
+-- tab that shows raid chat, and for a warning the raid warning frame and its
+-- sound too.
+local function Preview(text, warn)
+    if not db.rollAnnounce then return end
+    local kind = warn and "RAID_WARNING" or "RAID"
+    local info = (type(ChatTypeInfo) == "table" and ChatTypeInfo[kind]) or (warn and { r = 1, g = 0.28, b = 0 } or { r = 1, g = 0.5, b = 0 })
+    local shown = Icons(text)
+    local line = ("[%s] [%s]: %s"):format(warn and "Raid Warning" or "Raid", NS.Me(), shown)
+    for _, chat in ipairs(ChatWindows(kind)) do
+        pcall(chat.AddMessage, chat, line, info.r, info.g, info.b)
+    end
+    if not warn then return end
+    if RaidNotice_AddMessage and RaidWarningFrame then pcall(RaidNotice_AddMessage, RaidWarningFrame, shown, info) end
+    if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then pcall(PlaySound, SOUNDKIT.RAID_WARNING) end
+end
+
+-- A line of a roll: said to the group, or for a test roll shown here.
+local function Say(s, text, warn)
+    if s.test then Preview(text, warn) else Announce(text, warn) end
+end
+
+local function LinkOf(p)
+    return NS.ItemLink({ item = p.item, link = p.link, q = p.q })
+end
+
+-- What group chat is told about a roll: a header line with the item, how to
+-- roll, each of the last seconds, and a closing line with the highest roll.
+-- Three of them are raid warnings, for the sound: the header, the first line
+-- of the countdown and the closing line. Rows of dashes set the start and the
+-- close apart from the rest of the chat.
+-- Chat sent to other players can't carry colour. What it can carry is the
+-- item's link and the raid marker tags ({rt1} is the star, {rt7} the cross),
+-- which every player's chat window draws as the marker's icon.
+local MARK_OPEN, MARK_CLOSED = "{rt1}", "{rt7}"
+local CHAT_MAX = 250
+local RULE = ("-"):rep(40)
+NS.CHAT_RULE = RULE
+NS.GroupSay = Announce -- the death roll's lines go the same way
+
+function NS.RollCountItems()
+    local out = {}
+    for i, n in ipairs(NS.ROLL_COUNTS) do out[i] = { value = n, label = n == 0 and "Off" or (n .. " seconds") } end
+    return out
+end
+
+local function AnnounceStart(s)
+    local how = {}
+    for i, t in ipairs(s.types) do how[i] = ("/roll %d for %s"):format(t.max, t.label) end
+    Say(s, RULE)
+    Say(s, ("%s ROLL: %s %s"):format(MARK_OPEN, s.link, MARK_OPEN), true)
+    local text = ("%s. %d seconds to roll."):format(table.concat(how, ", "), s.secs)
+    if #text <= CHAT_MAX then
+        Say(s, text)
+    else -- too long for one chat line
+        Say(s, table.concat(how, ", ") .. ".")
+        Say(s, ("%d seconds to roll."):format(s.secs))
+    end
+    Say(s, RULE)
+end
+
+local function AnnounceLeft(s, n, warn)
+    Say(s, n == 1 and "1 second left to roll." or (n .. " seconds left to roll."), warn)
+end
+
+-- ranked: the rolls, best first. Players level at the top are all named.
+local function AnnounceEnd(s, ranked)
+    local top, result = ranked[1], "Nobody rolled."
+    if top then
+        local names = {}
+        for _, r in ipairs(ranked) do
+            if r.hi ~= top.hi or r.n ~= top.n then break end
+            names[#names + 1] = r.name
+        end
+        result = ("%s: %s (%s, %d)."):format(#names > 1 and "Tie" or "Highest", table.concat(names, ", "), top.pick, top.n)
+    end
+    local head = ("%s ROLL CLOSED: %s."):format(MARK_CLOSED, s.link)
+    Say(s, RULE)
+    if #head + 1 + #result <= CHAT_MAX then
+        Say(s, head .. " " .. result, true)
+    else
+        Say(s, head, true)
+        Say(s, result)
+    end
+    Say(s, RULE)
+end
+
+---------------------------------------------------------
+--  SECTION: Naming who gets it
+---------------------------------------------------------
+local function Why(p)
+    if p.de then return "to disenchant" end
+    if p.roll then return ("%s, rolled %d"):format(p.pick or "roll", p.roll) end
+    return "given by the loot master"
+end
+
+local function Done(p, how)
+    Remove(p)
+    NS.Print(("%s: %s%s."):format(LinkOf(p), how, p.test and " (test)" or ""))
+end
+
+-- opts: pick and roll for a roll's winner; de for the disenchanter; neither
+-- for one given by hand.
+function NS.RollAward(p, name, opts)
+    opts = opts or {}
+    if not name then return end
+    p.winner, p.pick, p.roll, p.de = name, opts.pick, opts.roll, opts.de and true or nil
+    p.open = nil -- decided: its rolls fold away
+    local e, run = EntryOf(p)
+    if e then
+        e.to, e.cls = name, NS.ClassOf(name)
+        e.how, e.roll, e.pick = opts.roll and "roll" or "ml", opts.roll, opts.pick
+        -- the roll it was decided on, for the loot's tooltip
+        e.rolls, e.passed = nil, nil
+        if type(p.rolls) == "table" and #p.rolls > 0 then
+            e.rolls = {}
+            for i, r in ipairs(p.rolls) do e.rolls[i] = { name = r.name, pick = r.pick, n = r.n } end
+        end
+        if type(p.passed) == "table" and #p.passed > 0 then
+            e.passed = {}
+            for i, name in ipairs(p.passed) do e.passed[i] = name end
+        end
+        -- "de" only when sent there; a trash drop for the trash holder keeps its mark
+        e.tag = opts.de and "de" or (NS.TagFor(run, e) == "bank" and "bank" or nil)
+    end
+    if not p.test then
+        Announce(("%s goes to %s (%s)."):format(LinkOf(p), name, Why(p)))
+    end
+    if name == NS.Me() then
+        Done(p, "yours (" .. Why(p) .. ")")
+    else
+        NS.Print(("%s goes to %s (%s). Trade it when you can."):format(LinkOf(p), name, Why(p)))
+    end
+    NS.Changed()
+end
+
+-- Takes the decision back: the item is the loot master's again.
+function NS.RollUnaward(p)
+    if not p.winner then return end
+    p.winner, p.pick, p.roll, p.de = nil, nil, nil, nil
+    local e, run = EntryOf(p)
+    if e then
+        e.to, e.cls = NS.Me(), NS.ClassOf(NS.Me())
+        e.how, e.roll, e.pick = "ml", nil, nil
+        e.rolls, e.passed = nil, nil
+        e.tag = NS.TagFor(run, e) == "bank" and "bank" or nil
+    end
+    NS.Changed()
+end
+
+function NS.RollSendToDE(p)
+    local e, run = EntryOf(p)
+    local g = (run and NS.Group(run.group)) or NS.ActiveGroup()
+    local name = g and g.de
+    if not name and p.test then name = "Tessa Quillfeather" end
+    if not name then
+        NS.Print("this group has no disenchanter. Set one in a player's menu on the Groups tab.")
+        return
+    end
+    NS.RollAward(p, name, { de = true })
+end
+
+---------------------------------------------------------
+--  SECTION: What a roller has on
+---------------------------------------------------------
+-- Next to a roll, the pinned list shows what that player wears where the item
+-- would go, to judge the upgrade. p.gear[name] = the links, in the order of
+-- the slots (none = nothing on). Known in three ways, the ones Gargul uses on
+-- Forever: the loot master's own gear is read directly; a roller who has
+-- LootLedger sends theirs with the roll ("G"); anyone else is inspected, one
+-- at a time, which the game allows only for a player close by.
+local SLOTS = {
+    INVTYPE_HEAD = { 1 }, INVTYPE_NECK = { 2 }, INVTYPE_SHOULDER = { 3 }, INVTYPE_CHEST = { 5 }, INVTYPE_ROBE = { 5 },
+    INVTYPE_WAIST = { 6 }, INVTYPE_LEGS = { 7 }, INVTYPE_FEET = { 8 }, INVTYPE_WRIST = { 9 }, INVTYPE_HAND = { 10 },
+    INVTYPE_FINGER = { 11, 12 }, INVTYPE_TRINKET = { 13, 14 }, INVTYPE_CLOAK = { 15 },
+    INVTYPE_WEAPON = { 16, 17 }, INVTYPE_2HWEAPON = { 16, 17 }, INVTYPE_WEAPONMAINHAND = { 16 },
+    INVTYPE_WEAPONOFFHAND = { 17 }, INVTYPE_SHIELD = { 17 }, INVTYPE_HOLDABLE = { 17 },
+    INVTYPE_RANGED = { 18 }, INVTYPE_RANGEDRIGHT = { 18 }, INVTYPE_THROWN = { 18 }, INVTYPE_RELIC = { 18 },
+}
+
+-- The inventory slots an item goes in; nil for one that isn't worn.
+local function SlotsOf(itemID)
+    local fn = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if type(fn) ~= "function" or not itemID then return nil end
+    local ok, _, _, _, loc = pcall(fn, itemID)
+    loc = ok and Plain(loc)
+    return type(loc) == "string" and SLOTS[loc] or nil
+end
+
+local gearState = {} -- [item id, name] = "wait" (asked) or "none" (couldn't be read)
+local gearIn = {}    -- "G" messages that are still short of their n
+local function GearKey(p, name) return p.id .. "\0" .. name end
+
+local function Worn(unit, slots)
+    local out = {}
+    if type(GetInventoryItemLink) ~= "function" then return out end
+    for _, slot in ipairs(slots) do
+        local ok, link = pcall(GetInventoryItemLink, unit, slot)
+        link = ok and Plain(link)
+        if type(link) == "string" and NS.ItemID(link) then out[#out + 1] = link end
+    end
+    return out
+end
+
+local function StoreGear(p, name, links)
+    p.gear = type(p.gear) == "table" and p.gear or {}
+    p.gear[name] = links
+    gearState[GearKey(p, name)] = nil
+    Refresh()
+end
+
+local function ForgetGear(p)
+    p.gear = nil
+    local prefix = p.id .. "\0"
+    for key in pairs(gearState) do
+        if key:sub(1, #prefix) == prefix then gearState[key] = nil end
+    end
+end
+
+-- For a roll's line: the links; "wait" or "none" when there are none to show;
+-- nil when the item isn't one that is worn.
+local function GearOf(p, name)
+    if not SlotsOf(p.item) then return nil end
+    return (type(p.gear) == "table" and p.gear[name]) or gearState[GearKey(p, name)] or "none"
+end
+
+local inspectQueue, inspecting = {}, nil
+local NextInspect
+
+local function InspectDone(job, links)
+    if inspecting ~= job then return end
+    inspecting = nil
+    if ClearInspectPlayer then pcall(ClearInspectPlayer) end
+    if links then
+        StoreGear(job.p, job.name, links)
+    else
+        gearState[GearKey(job.p, job.name)] = "none"
+        Refresh()
+    end
+    NextInspect()
+end
+
+local function Yes(fn, ...)
+    if type(fn) ~= "function" then return false end
+    local ok, v = pcall(fn, ...)
+    return (ok and Plain(v)) and true or false
+end
+
+function NextInspect()
+    if inspecting then return end
+    local job = table.remove(inspectQueue, 1)
+    if not job then return end
+    local p, name = job.p, job.name
+    if type(p.gear) == "table" and p.gear[name] then return NextInspect() end
+    local unit = UnitOf(name)
+    if not (unit and NotifyInspect and Yes(UnitIsVisible, unit) and Yes(CanInspect, unit)) then
+        gearState[GearKey(p, name)] = "none"
+        Refresh()
+        return NextInspect()
+    end
+    local ok, guid = pcall(UnitGUID, unit)
+    job.unit, job.guid = unit, ok and Plain(guid) or nil
+    inspecting = job
+    pcall(NotifyInspect, unit)
+    -- no answer: out of range after all
+    After(3, function() InspectDone(job, nil) end)
+end
+
+local function OnInspectReady(guid)
+    local job = inspecting
+    if not job then return end
+    guid = Plain(guid)
+    if job.guid and guid and guid ~= job.guid then return end
+    InspectDone(job, Worn(job.unit, job.slots))
+end
+
+-- Asks for what name has on where p goes, unless it is known or being asked.
+-- test: a made-up player, who wears what this character does.
+local function WantGear(p, name, test)
+    local slots = SlotsOf(p.item)
+    if not slots or (type(p.gear) == "table" and p.gear[name]) then return end
+    local key = GearKey(p, name)
+    if gearState[key] == "wait" then return end
+    if test or name == NS.Me() then return StoreGear(p, name, Worn("player", slots)) end
+    gearState[key] = "wait"
+    -- a moment for their own LootLedger to say; then a look at them
+    After(2, function()
+        if (type(p.gear) == "table" and p.gear[name]) or gearState[key] ~= "wait" then return end
+        inspectQueue[#inspectQueue + 1] = { p = p, name = name, slots = slots }
+        NextInspect()
+    end)
+end
+
+-- A roller's side: tells the loot master what this character has on there.
+local function SendGear(s)
+    local slots = SlotsOf(s.item)
+    if not slots then return end
+    local links = Worn("player", slots)
+    if #links == 0 then return Send("G", s.sid, "0", "0") end
+    for i, link in ipairs(links) do Send("G", s.sid, tostring(i), tostring(#links), link) end
+end
+
+---------------------------------------------------------
+--  SECTION: A roll
+---------------------------------------------------------
+-- session = { sid, item, link, by, secs, ends, open, mine = started here,
+--   pid = the list item (loot master's side), test,
+--   types = what each /roll stands for, best first: { { max, label } },
+--   rolls = { name = { n, hi = the /roll number, pick = what that stands for } },
+--   passed = { name = true },
+--   chose = what this player clicked, myRoll }
+function NS.RollSession() return session end
+
+-- The rolls so far, best first: by the roll type's priority (main spec over
+-- off spec), then what was rolled.
+local function Ranked(s)
+    local place = {}
+    for i, t in ipairs(s.types) do place[t.max] = i end
+    local out = {}
+    for name, r in pairs(s.rolls) do out[#out + 1] = { name = name, pick = r.pick, hi = r.hi, n = r.n } end
+    table.sort(out, function(a, b)
+        local pa, pb = place[a.hi] or 99, place[b.hi] or 99
+        if pa ~= pb then return pa < pb end
+        if a.n ~= b.n then return a.n > b.n end
+        return a.name < b.name
+    end)
+    return out
+end
+
+local function PassedList(s)
+    local out = {}
+    for name in pairs(s.passed) do
+        if not s.rolls[name] then out[#out + 1] = name end
+    end
+    table.sort(out)
+    return out
+end
+
+local function ItemOf(s)
+    for _, p in ipairs(Items()) do
+        if p.id == s.pid then return p end
+    end
+    return nil
+end
+
+local function Close(s, note)
+    if session ~= s then return end
+    s.open = false
+    session = nil
+    if s.mine then
+        local p = ItemOf(s)
+        local ranked = Ranked(s)
+        if p then p.rolls, p.passed = ranked, PassedList(s) end
+        if not s.test then Send("E", s.sid) end
+        AnnounceEnd(s, ranked)
+    end
+    if NS.RollPopupClosed then NS.RollPopupClosed(s, note) end
+    NS.Changed()
+    Refresh()
+end
+
+-- Ends the roll that was started here. The rolls are kept on the item.
+function NS.EndRoll()
+    if session and session.mine then Close(session) end
+end
+
+-- A /roll of 1 to hi: counted when hi is one of the roll's numbers.
+local function Record(s, name, n, hi)
+    local label = TypeLabel(s.types, hi)
+    if not (name and label and s.open) or s.rolls[name] or s.passed[name] then return end
+    s.rolls[name] = { n = n, hi = hi, pick = label }
+    if name == NS.Me() then s.myRoll = s.rolls[name] end
+    -- what they have on where the item goes: asked for here, told from there
+    if s.mine then
+        local p = ItemOf(s)
+        if p then WantGear(p, name, s.test) end
+    elseif name == NS.Me() and not s.test then
+        SendGear(s)
+    end
+    Refresh()
+    if NS.RollPopupUpdate then NS.RollPopupUpdate() end
+end
+
+local function Open(s)
+    s.types = s.types or NS.RollTypes()
+    s.rolls, s.passed, s.open, s.ends = {}, {}, true, Clock() + s.secs
+    session = s
+    if NS.RollPopupShow then NS.RollPopupShow(s) end
+    -- the loot master's chat counts the last seconds, unless the roll ended
+    -- before; the first of them is a raid warning
+    if s.mine then
+        local from = math.min(tonumber(db.rollCountdown) or 5, s.secs - 1)
+        for n = from, 1, -1 do
+            After(s.secs - n, function()
+                if session == s and s.open then AnnounceLeft(s, n, n == from) end
+            end)
+        end
+    end
+    -- the loot master's end closes it for everyone; a player's own end is for
+    -- when that message never comes
+    After(s.mine and s.secs or (s.secs + 5), function() Close(s) end)
+    Refresh()
+end
+
+local SAMPLE = { { "Mira Ashgrove", "MAGE" }, { "Dunmar Vale", "WARLOCK" }, { "Kargan Holt", "WARRIOR" }, { "Ivo Brandt", "ROGUE" },
+    { "Yara Stonewind", "SHAMAN" }, { "Tessa Quillfeather", "PRIEST" }, { "Selene Marsh", "MAGE" } }
+NS.ROLL_SAMPLE = SAMPLE
+
+-- Starts a roll for an item of the list (again, for one that was rolled).
+function NS.StartRoll(p)
+    if session then
+        NS.Print("a roll is already open. End it first.")
+        return false
+    end
+    if not p.test and not Grouped() then
+        NS.Print("you aren't in a group. The test items show how a roll goes.")
+        return false
+    end
+    if p.winner then NS.RollUnaward(p) end
+    p.rolls, p.passed = nil, nil
+    p.open = true -- the pinned list shows the rolls under the item
+    ForgetGear(p)
+    db.rollSeq = (db.rollSeq or 0) + 1
+    local s = { sid = p.id .. "." .. db.rollSeq, item = p.item, link = LinkOf(p), by = NS.Me(), mine = true, pid = p.id,
+        secs = p.test and TEST_SECS or (tonumber(db.rollTime) or 20), test = p.test, types = NS.RollTypes() }
+    if list then list.selected = p end
+    p.top = s.types[1].max -- the first priority: its rolls are highlighted
+    Open(s)
+    if s.test then
+        if db.rollAnnounce then NS.Print("test roll: its chat lines and raid warnings are shown to you only.") end
+        AnnounceStart(s)
+        -- made-up players roll over the next seconds; nothing is sent anywhere
+        for i, who in ipairs(SAMPLE) do
+            After(0.5 + i * 1.1, function()
+                if session ~= s then return end
+                local kind = math.random(1, 10)
+                if kind <= 2 then
+                    s.passed[who[1]] = true
+                    Refresh()
+                else
+                    -- mostly the first kind, the others now and then
+                    local t = s.types[1]
+                    if kind > 7 and #s.types > 1 then t = s.types[math.random(2, #s.types)] end
+                    Record(s, who[1], math.random(1, t.max), t.max)
+                end
+            end)
+        end
+    else
+        Send("T", s.sid, EncodeTypes(s.types))
+        Send("S", s.sid, tostring(s.item), tostring(s.secs), s.link)
+        AnnounceStart(s)
+    end
+    return true
+end
+
+-- What this player clicked in the roll window: a kind of roll, by its /roll
+-- number, or "pass".
+function NS.RollChoose(kind)
+    local s = session
+    if not (s and s.open) or s.chose then return end
+    if kind ~= "pass" and not TypeLabel(s.types, kind) then return end
+    s.chose = kind
+    local me = NS.Me()
+    if kind == "pass" then
+        if s.mine then s.passed[me] = true else Send("P", s.sid, "pass") end
+    elseif s.test then
+        Record(s, me, math.random(1, kind), kind)
+    elseif RandomRoll then
+        pcall(RandomRoll, 1, kind)
+    end
+    Refresh()
+    if NS.RollPopupUpdate then NS.RollPopupUpdate() end
+end
+
+-- A made-up roll to look at: on the first test item that has no winner, with
+-- the test items added when there are none. Made-up players roll on it, each
+-- for one of the roll types set up; what they "have on" is this character's.
+function NS.RollSimulate()
+    if session then
+        NS.Print("a roll is already open. End it first.")
+        return false
+    end
+    -- one that is worn, when there is one: its rolls show what the players have on
+    local function Pick()
+        local first
+        for _, p in ipairs(NS.Pending()) do
+            if p.test and not p.winner then
+                if SlotsOf(p.item) then return p end
+                first = first or p
+            end
+        end
+        return first
+    end
+    local p = Pick()
+    if not p then
+        NS.RollTest()
+        p = Pick()
+    end
+    if not p then return false end
+    NS.ShowMasterPin(true)
+    return NS.StartRoll(p)
+end
+
+-- "%s rolls %d (%d-%d)" as a pattern.
+local rollPattern
+local function RollPattern()
+    if rollPattern == nil then
+        local fmt = rawget(_G, "RANDOM_ROLL_RESULT")
+        rollPattern = type(fmt) == "string"
+            and ("^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%s", "(.+)"):gsub("%%d", "(%%d+)") .. "$") or false
+    end
+    return rollPattern
+end
+
+-- A /roll line of system chat: who (as the group knows them), what they
+-- rolled, and out of what. Nothing for any other line.
+function NS.RollParse(text)
+    text = Plain(text)
+    local pattern = RollPattern()
+    if not pattern or type(text) ~= "string" then return nil end
+    local who, n, lo, hi = text:match(pattern)
+    n, lo, hi = tonumber(n), tonumber(lo), tonumber(hi)
+    if not (who and n and lo and hi) then return nil end
+    return Resolve(who), n, lo, hi
+end
+
+local function OnSystem(text)
+    local s = session
+    text = Plain(text)
+    if not (s and s.open and not s.test) or type(text) ~= "string" then return end
+    local pattern = RollPattern()
+    if not pattern then return end
+    local who, n, lo, hi = text:match(pattern)
+    n, lo, hi = tonumber(n), tonumber(lo), tonumber(hi)
+    if not (who and n and lo == 1 and hi) then return end
+    Record(s, Resolve(who), n, hi)
+end
+
+local heard -- the last "T": { sid, from, types }
+
+local function OnAddon(prefix, text, _, sender)
+    prefix, text, sender = Plain(prefix), Plain(text), Plain(sender)
+    if prefix ~= PREFIX or type(text) ~= "string" then return end
+    local f = {}
+    for part in (text .. "\t"):gmatch("(.-)\t") do f[#f + 1] = part end
+    if f[1] ~= PROTO then return end
+    local from = Resolve(sender)
+    if not from or from == NS.Me() then return end
+    local kind, sid = f[2], f[3]
+    if kind == "T" then
+        heard = { sid = sid, from = from, types = DecodeTypes(f[4]) }
+    elseif kind == "S" then
+        local item, secs = tonumber(f[4]), tonumber(f[5])
+        if session or not (item and secs) then return end
+        -- the loot master's kinds of roll; without them, main spec and off spec
+        local types = heard and heard.sid == sid and heard.from == from and heard.types or DefaultTypes()
+        Open({ sid = sid, item = item, link = (f[6] and f[6] ~= "") and f[6] or nil, by = from, secs = math.max(5, math.min(120, secs)),
+            types = types })
+    elseif kind == "G" then
+        -- only the loot master has the item on a list; the roll's name starts with its id
+        local pid = type(sid) == "string" and tonumber(sid:match("^(%d+)%.")) or nil
+        local i, n, link = tonumber(f[4]), tonumber(f[5]), f[6]
+        local p
+        for _, x in ipairs(Items()) do
+            if x.id == pid then p = x end
+        end
+        if not (p and i and n and n >= 0 and n <= 2 and i <= n) then return end
+        if n == 0 then return StoreGear(p, from, {}) end
+        if not (i >= 1 and type(link) == "string" and link:find("|Hitem:", 1, true) and NS.ItemID(link)) then return end
+        local key = GearKey(p, from)
+        gearIn[key] = gearIn[key] or {}
+        gearIn[key][i] = link
+        for k = 1, n do
+            if not gearIn[key][k] then return end
+        end
+        local links = gearIn[key]
+        gearIn[key] = nil
+        StoreGear(p, from, links)
+    elseif kind == "E" then
+        if session and not session.mine and session.sid == sid then Close(session) end
+    elseif kind == "P" then
+        if session and session.mine and session.sid == sid and not session.rolls[from] then
+            session.passed[from] = true
+            Refresh()
+        end
+    end
+end
+
+---------------------------------------------------------
+--  SECTION: Taking the loot as the loot master
+---------------------------------------------------------
+-- With the setting on, every item of a corpse that the master looter has to
+-- hand out goes to the master looter's own bags, to be handed out from the
+-- list. Items under the group's threshold are looted the usual way.
+local function TakeAll()
+    if not (db and db.rollTakeAll and GetNumLootItems and GetLootSlotInfo and GetMasterLootCandidate and GiveMasterLoot) then return end
+    if not NS.IAmLootMaster() then return end
+    local okN, n = pcall(GetNumLootItems)
+    n = okN and Plain(n)
+    if type(n) ~= "number" then return end
+    local threshold = 2
+    if GetLootThreshold then
+        local ok, t = pcall(GetLootThreshold)
+        t = ok and Plain(t)
+        if type(t) == "number" then threshold = t end
+    end
+    local me, short = NS.Me(), UnitName and Plain((UnitName("player"))) or nil
+    for slot = n, 1, -1 do
+        local ok, _, _, _, _, quality = pcall(GetLootSlotInfo, slot)
+        quality = ok and Plain(quality)
+        if type(quality) == "number" and quality >= threshold then
+            for index = 1, 40 do
+                local okC, who = pcall(GetMasterLootCandidate, slot, index)
+                who = okC and Plain(who)
+                if type(who) == "string" and (who == short or Resolve(who) == me) then
+                    pcall(GiveMasterLoot, slot, index)
+                    break
+                end
+            end
+        end
+    end
+end
+
+---------------------------------------------------------
+--  SECTION: Trading it out
+---------------------------------------------------------
+local trade = { items = {} } -- partner, and the item IDs in this side of the window
+
+-- Opens a trade with the item's winner; the item is put in when the window opens.
+function NS.RollTrade(p)
+    if not p.winner then return end
+    if p.test then
+        Done(p, "traded to " .. p.winner)
+        return
+    end
+    local unit = UnitOf(p.winner)
+    if not unit then
+        NS.Print(p.winner .. " isn't in the group.")
+        return
+    end
+    if not InitiateTrade then
+        NS.Print("this game has no call for opening a trade; open it yourself and the item is put in.")
+        return
+    end
+    pcall(InitiateTrade, unit)
+end
+
+local function OnTradeShow()
+    trade.partner, trade.items = NS.UnitFull("NPC"), {}
+    if not trade.partner then return end
+    local use = (C_Container and C_Container.UseContainerItem) or UseContainerItem
+    if type(use) ~= "function" then return end
+    local used, n = {}, 0
+    for _, p in ipairs(Items()) do
+        if p.winner == trade.partner and not p.test and n < 6 then
+            local bag, slot = FindInBags(p.item, used)
+            if bag then
+                used[bag .. ":" .. slot] = true
+                n = n + 1
+                pcall(use, bag, slot)
+            end
+        end
+    end
+end
+
+local function ReadTrade()
+    if not GetTradePlayerItemLink then return end
+    local items = {}
+    for i = 1, 6 do
+        local ok, link = pcall(GetTradePlayerItemLink, i)
+        local id = ok and NS.ItemID(Plain(link))
+        if id then items[#items + 1] = id end
+    end
+    trade.items = items
+end
+
+local function OnTradeDone()
+    local partner = trade.partner
+    if not partner then return end
+    for _, id in ipairs(trade.items) do
+        local hit
+        for _, p in ipairs(Items()) do
+            if p.item == id and not p.test and p.winner == partner then hit = p break end
+        end
+        if not hit then
+            -- traded to someone the list didn't name: that is who got it
+            for _, p in ipairs(Items()) do
+                if p.item == id and not p.test and not p.winner then hit = p break end
+            end
+            if hit then NS.RollAward(hit, partner) end
+        end
+        if hit then Done(hit, "traded to " .. partner) end
+    end
+    trade.items = {}
+end
+
+---------------------------------------------------------
+--  SECTION: The roll window
+---------------------------------------------------------
+-- What a player sees when a roll opens: the item, the time left, and a button
+-- for each kind of roll, then Pass. Above the middle of the screen, where it
+-- isn't behind the unit frames.
+local BAR_W = 348
+
+local function BuildPopup()
+    popup = UI.Window({ name = "LootLedgerRoll", title = "Roll", width = 384, height = 190 })
+    popup:ClearAllPoints()
+    popup:SetPoint("CENTER", UIParent, "CENTER", 0, 220)
+    local body = popup.body
+    local icon = CreateFrame("Button", nil, body)
+    icon:SetSize(40, 40)
+    icon:SetPoint("TOPLEFT", 0, 0)
+    icon.tex = icon:CreateTexture(nil, "ARTWORK")
+    icon.tex:SetAllPoints()
+    icon:SetScript("OnEnter", function(self)
+        local s = popup.session
+        if not s then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if not pcall(GameTooltip.SetHyperlink, GameTooltip, s.link or ("item:" .. s.item)) then GameTooltip:AddLine(s.link or "") end
+        GameTooltip:Show()
+    end)
+    icon:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    popup.icon = icon
+    popup.name = UI.Text(body, "", "GameFontNormalLarge")
+    popup.name:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, -2)
+    popup.name:SetPoint("RIGHT", body, "RIGHT", 0, 0)
+    popup.name:SetWordWrap(false)
+    popup.by = UI.Text(body, "", "GameFontDisableSmall")
+    popup.by:SetPoint("TOPLEFT", popup.name, "BOTTOMLEFT", 0, -4)
+
+    local track = CreateFrame("Frame", nil, body)
+    track:SetSize(BAR_W, 8)
+    track:SetPoint("TOPLEFT", 0, -50)
+    local back = track:CreateTexture(nil, "BACKGROUND")
+    back:SetAllPoints()
+    back:SetColorTexture(0.1, 0.1, 0.11, 1)
+    popup.bar = track:CreateTexture(nil, "ARTWORK")
+    popup.bar:SetPoint("TOPLEFT")
+    popup.bar:SetPoint("BOTTOMLEFT")
+    popup.bar:SetWidth(BAR_W)
+    popup.timeText = UI.Text(body, "", "GameFontHighlightSmall")
+    popup.timeText:SetPoint("TOPRIGHT", track, "BOTTOMRIGHT", 0, -3)
+    popup.note = UI.Text(body, "", "GameFontHighlightSmall")
+    popup.note:SetPoint("TOPLEFT", track, "BOTTOMLEFT", 0, -3)
+    popup.note:SetWidth(BAR_W - 44)
+    popup.note:SetJustifyH("LEFT")
+    popup.note:SetWordWrap(true)
+
+    -- The buttons: the kinds of roll, best first, then Pass. Three to a line;
+    -- the window is as tall as its lines.
+    popup.buttons = {}
+    function popup:SetTypes(types)
+        local defs = {}
+        for i, t in ipairs(types) do defs[i] = { kind = t.max, text = t.label } end
+        defs[#defs + 1] = { kind = "pass", text = "Pass" }
+        local lines = math.ceil(#defs / 3)
+        for i, def in ipairs(defs) do
+            local b = self.buttons[i]
+            if not b then
+                b = UI.Button(body, "", 112, 26, function(btn) NS.RollChoose(btn.kind) end)
+                self.buttons[i] = b
+            end
+            b.kind = def.kind
+            b:SetText(def.text)
+            b:ClearAllPoints()
+            b:SetPoint("BOTTOMLEFT", ((i - 1) % 3) * 118, (lines - 1 - math.floor((i - 1) / 3)) * 30)
+            b:Show()
+        end
+        for i = #defs + 1, #self.buttons do self.buttons[i]:Hide() end
+        self.count = #defs
+        self:SetHeight(190 + (lines - 1) * 30)
+    end
+    popup:SetScript("OnUpdate", function(self, elapsed)
+        self.tick = (self.tick or 0) + (elapsed or 0)
+        if self.tick < 0.1 then return end
+        self.tick = 0
+        NS.RollPopupUpdate()
+    end)
+end
+
+function NS.RollPopupUpdate()
+    if not (popup and popup:IsShown()) then return end
+    local s = popup.session
+    if not s then return end
+    local open = s.open and session == s
+    local remain = open and math.max(0, s.ends - Clock()) or 0
+    local ar, ag, ab = NS.AccentColor()
+    popup.bar:SetColorTexture(ar, ag, ab, 1)
+    popup.bar:SetWidth(math.max(1, BAR_W * remain / s.secs))
+    popup.bar:SetShown(open)
+    popup.timeText:SetText(open and ("%d s"):format(math.ceil(remain)) or "")
+    local note
+    if s.myRoll then
+        note = ("You rolled |cffffffff%d|r, %s."):format(s.myRoll.n, s.myRoll.pick)
+    elseif s.chose == "pass" then
+        note = "You passed."
+    elseif s.chose then
+        note = "Rolling..."
+    elseif open then
+        local how = {}
+        for i, t in ipairs(s.types) do how[i] = "/roll " .. t.max end
+        note = "Or type " .. table.concat(how, ", ") .. "."
+    else
+        note = "You didn't roll."
+    end
+    if not open then note = note .. " " .. (popup.closed or "The roll is closed.") end
+    popup.note:SetText(note)
+    for _, b in ipairs(popup.buttons) do
+        local on = open and not s.chose
+        b:SetEnabled(on)
+        b:SetAlpha(on and 1 or 0.4)
+    end
+end
+
+function NS.RollPopupShow(s)
+    if not popup then BuildPopup() end
+    popup.session, popup.closed = s, nil
+    popup:SetTypes(s.types)
+    local shown = { item = s.item, link = s.link }
+    popup.icon.tex:SetTexture(NS.ItemIcon(s.item) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    popup.name:SetText(NS.ItemLink(shown))
+    popup.by:SetText(("Loot master: %s%s"):format(s.by or "?", s.test and "   (test: nothing is sent)" or ""))
+    popup:Show()
+    NS.RollPopupUpdate()
+end
+
+function NS.RollPopupClosed(s, note)
+    if not (popup and popup.session == s) then return end
+    popup.closed = note
+    NS.RollPopupUpdate()
+    After(4, function()
+        if popup.session == s and session ~= s then popup:Hide() end
+    end)
+end
+
+function NS.RollPopup() return popup end
+
+---------------------------------------------------------
+--  SECTION: The Loot master tab
+---------------------------------------------------------
+local LIST_W, ROW_H, ROWS, BTN = 984, 34, 13, 26
+local PIN_W, PIN_ROW_H, PIN_ROWS, PIN_BTN = 760, 28, 14, 24
+local GEAR_W = 300 -- the right end of a roll's line: what that player has on
+local TIME_W, GAP = 70, 4
+-- An item's actions are buttons with one of the game's own icons, all of them
+-- in this build's files: the dice and the red circle of the game's roll
+-- window, its disenchant symbol, a handshake for the trade, a gift for giving
+-- by hand. There is none for the winner: that is a click on a player's roll.
+local ICON = {
+    roll = "Interface\\Buttons\\UI-GroupLoot-Dice-Up",
+    stop = "Interface\\Buttons\\UI-GroupLoot-Pass-Up",
+    trade = "Interface\\Icons\\Achievement_Reputation_01",
+    give = "Interface\\Icons\\INV_Misc_Gift_01",
+    de = "Interface\\Buttons\\UI-GroupLoot-DE-Up",
+}
+NS.ROLL_ICON = ICON
+-- left to right; the last is against the row's right end
+local BUTTONS = { "roll", "trade", "de", "give" }
+local LABEL = { roll = "Roll", trade = "Trade", give = "Give", de = "Disenchant" }
+
+local function Colored(name)
+    return "|c" .. NS.ClassColor(NS.ClassOf(name)) .. name .. "|r"
+end
+
+local function Rolling(p) return session ~= nil and session.mine and session.pid == p.id end
+
+-- The rolls to show for an item: the open roll's so far, else the last one's.
+local function RollsOf(p)
+    if Rolling(p) then return Ranked(session), PassedList(session) end
+    return p.rolls or {}, p.passed or {}
+end
+
+local function StateText(p)
+    if p.winner then
+        return ("%s  |cff999999%s|r"):format(Colored(p.winner), p.de and "disenchant" or (p.roll and ("%s %d"):format(p.pick or "roll", p.roll) or "given"))
+    end
+    local rolls, passed = RollsOf(p)
+    if Rolling(p) then
+        return ("|cffffd100Rolling, %d s|r  |cff999999%d rolled|r"):format(math.ceil(math.max(0, session.ends - Clock())), #rolls)
+    end
+    if #rolls > 0 then
+        return ("Top: %s %d  |cff999999%d rolled|r"):format(Colored(rolls[1].name), rolls[1].n, #rolls)
+    end
+    if p.rolls then return ("|cff999999nobody rolled%s|r"):format(#passed > 0 and (", " .. #passed .. " passed") or "") end
+    return "|cff999999to hand out|r"
+end
+NS.RollStateText = StateText
+
+local function HereNames()
+    local names = {}
+    for name in pairs(NS.ReadRoster()) do names[#names + 1] = name end
+    table.sort(names)
+    return names
+end
+
+local function GiveMenu(button, p)
+    local items = {}
+    local names = p.test and {} or HereNames()
+    if p.test then
+        names[1] = NS.Me()
+        for _, who in ipairs(SAMPLE) do names[#names + 1] = who[1] end
+    end
+    for i, name in ipairs(names) do
+        items[i] = { value = name, label = name == NS.Me() and (Colored(name) .. "  |cff999999(me)|r") or Colored(name) }
+    end
+    if #items == 0 then return end
+    UI.OpenMenu(button, items, p.winner, function(name) NS.RollAward(p, name) end)
+end
+
+local ACTIONS = {
+    roll = function(_, p)
+        if Rolling(p) then NS.EndRoll() else NS.StartRoll(p) end
+    end,
+    trade = function(_, p) NS.RollTrade(p) end,
+    give = GiveMenu,
+    de = function(_, p) NS.RollSendToDE(p) end,
+}
+-- Short: what a click does, a line each.
+local TIPS = {
+    roll = { "Click to start roll.", "Click again to end roll early." },
+    trade = { "Click to open trade with the winner." },
+    de = { "Click to send to the disenchanter." },
+    give = { "Click to give to a player, no roll." },
+}
+
+local function IconButton(parent, size, onClick)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(size, size)
+    b.tex = b:CreateTexture(nil, "ARTWORK")
+    b.tex:SetPoint("TOPLEFT", 1, -1)
+    b.tex:SetPoint("BOTTOMRIGHT", -1, 1)
+    local hover = b:CreateTexture(nil, "HIGHLIGHT")
+    hover:SetAllPoints()
+    hover:SetColorTexture(1, 1, 1, 0.2)
+    b:SetScript("OnClick", onClick)
+    -- its tooltip also while it can't be clicked
+    if b.SetMotionScriptsWhileDisabled then b:SetMotionScriptsWhileDisabled(true) end
+    function b:SetIcon(path)
+        if self.iconOf == path then return end
+        self.iconOf = path
+        self.tex:SetTexture(path)
+        -- an item's icon has a frame of its own round it: cut that off
+        if path:find("\\Icons\\", 1, true) then self.tex:SetTexCoord(0.07, 0.93, 0.07, 0.93) else self.tex:SetTexCoord(0, 1, 0, 1) end
+    end
+    function b:SetActive(on)
+        self.on = on and true or false
+        self:SetEnabled(self.on)
+        self.tex:SetDesaturated(not self.on)
+        self:SetAlpha(self.on and 1 or 0.3)
+    end
+    return b
+end
+
+-- What a player has on, at the right end of their roll's line: its icon and
+-- name, with the item's tooltip. Shift-click puts its link in chat.
+local function GearButton(row)
+    local b = CreateFrame("Button", nil, row)
+    b:SetHeight(20)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetSize(18, 18)
+    b.icon:SetPoint("LEFT", 0, 0)
+    b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    b.text = UI.Text(b, "", "GameFontHighlightSmall")
+    b.text:SetPoint("LEFT", b.icon, "RIGHT", 4, 0)
+    b.text:SetPoint("RIGHT", 0, 0)
+    b.text:SetJustifyH("LEFT")
+    b.text:SetWordWrap(false)
+    b:SetScript("OnEnter", function(self)
+        if not self.link then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if not pcall(GameTooltip.SetHyperlink, GameTooltip, self.link) then GameTooltip:AddLine(self.link) end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(("Worn by %s"):format(self.who or "?"), 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    b:SetScript("OnClick", function(self)
+        if self.link and IsShiftKeyDown and IsShiftKeyDown() then NS.InsertLink({ link = self.link }) end
+    end)
+    b:Hide()
+    return b
+end
+
+local function RowParts(row)
+    if row.parts then return row.parts end
+    local owner = row:GetParent()
+    local parts = { buttons = {} }
+    -- behind a roll of the first priority, in its roll type's colour
+    parts.glow = row:CreateTexture(nil, "BACKGROUND")
+    parts.glow:SetAllPoints()
+    parts.glow:Hide()
+    if owner.inline then
+        parts.gear = { GearButton(row), GearButton(row) }
+        parts.gearNote = UI.Text(row, "", "GameFontDisableSmall")
+        parts.gearNote:SetPoint("LEFT", row, "RIGHT", -GEAR_W, 0)
+    end
+    row.text:ClearAllPoints()
+    row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+    row.text:SetWidth(owner.nameW)
+    -- Laid out from the right: the buttons, the trade time against them, and
+    -- the state in what is left after the name. Nothing can run under the
+    -- buttons, however wide the list is.
+    local x = 2
+    for i = #BUTTONS, 1, -1 do
+        local key = BUTTONS[i]
+        local b = IconButton(row, owner.btn, function(self)
+            if row.item and self.on then ACTIONS[key](self, row.item) end
+        end)
+        b.key, b.label = key, LABEL[key]
+        b:SetIcon(ICON[key])
+        b:SetPoint("RIGHT", row, "RIGHT", -x, 0)
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine(self.label)
+            for _, line in ipairs(TIPS[key]) do GameTooltip:AddLine(line, 1, 1, 1) end
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        x = x + owner.btn + GAP
+        parts.buttons[key] = b
+    end
+    parts.time = UI.Text(row, "", "GameFontHighlightSmall")
+    parts.time:SetPoint("RIGHT", parts.buttons[BUTTONS[1]], "LEFT", -8, 0)
+    parts.time:SetWidth(TIME_W)
+    parts.time:SetJustifyH("RIGHT")
+    parts.time:SetWordWrap(false)
+    parts.state = UI.Text(row, "", "GameFontHighlightSmall")
+    parts.state:SetPoint("LEFT", row.text, "RIGHT", 6, 0)
+    parts.state:SetPoint("RIGHT", parts.time, "LEFT", -4, 0)
+    parts.state:SetJustifyH("LEFT")
+    parts.state:SetWordWrap(false)
+    row:SetScript("OnEnter", function(self)
+        local p = self.item
+        if not p then return end
+        if p.of then -- a roll under its item
+            if p.r then
+                GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+                GameTooltip:AddLine(("%s: %s %d"):format(p.r.name, p.r.pick, p.r.n))
+                if not Rolling(p.of) then GameTooltip:AddLine("Click to make them the winner", 0.6, 0.6, 0.6) end
+                if GearOf(p.of, p.r.name) == "none" then
+                    GameTooltip:AddLine("What they have on couldn't be read: they aren't close enough to inspect, and don't have LootLedger to say it.",
+                        0.6, 0.6, 0.6, true)
+                end
+                GameTooltip:Show()
+            end
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+        if not pcall(GameTooltip.SetHyperlink, GameTooltip, p.link or ("item:" .. p.item)) then GameTooltip:AddLine(LinkOf(p)) end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(("From %s, looted %s"):format(p.from or "?", date("%H:%M", p.t)), 0.6, 0.6, 0.6)
+        if p.winner then GameTooltip:AddLine(("Goes to %s (%s)"):format(p.winner, Why(p)), 1, 0.82, 0) end
+        -- the rolls, for where there is no list of them next to it
+        local rolls, passed = RollsOf(p)
+        for i = 1, math.min(#rolls, 10) do
+            GameTooltip:AddLine(("%s  %s %d"):format(Colored(rolls[i].name), rolls[i].pick, rolls[i].n), 1, 1, 1)
+        end
+        if #rolls > 10 then GameTooltip:AddLine(("and %d more"):format(#rolls - 10), 0.6, 0.6, 0.6) end
+        if #passed > 0 then GameTooltip:AddLine(("%d passed"):format(#passed), 0.6, 0.6, 0.6) end
+        GameTooltip:AddLine(owner.inline and "Click to show or hide its rolls, right-click for more" or "Right-click for more", 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    row.parts = parts
+    return parts
+end
+
+local function Hex(c)
+    return ("|cff%02x%02x%02x"):format(math.floor(c.r * 255 + 0.5), math.floor(c.g * 255 + 0.5), math.floor(c.b * 255 + 0.5))
+end
+local NO_TYPE = { r = 0.69, g = 0.69, b = 0.69 } -- a roll type that is no longer listed
+
+-- A line under an item of the pinned list: one player's roll, or a note when
+-- there is none. x = { of = the item, r = the roll, i = its place, best = of
+-- the first priority, color = its roll type's } or { of, note }. The roll type
+-- is in its colour; a roll of the first priority has that colour faintly
+-- behind the whole line. At the right end, what the player has on.
+local function RenderRoll(row, parts, x)
+    for _, b in pairs(parts.buttons) do b:Hide() end
+    parts.time:SetText("")
+    parts.state:SetPoint("RIGHT", row, "RIGHT", -GEAR_W - 8, 0)
+    local r = x.r
+    local links, word
+    if r then
+        local c = x.color or NO_TYPE
+        local g = NS.ActiveGroup()
+        local spec = g and NS.Specs(g, r.name)
+        UI.RenderRow(row, ("|cff888888%d.|r  %s%s"):format(x.i, spec and (NS.SpecIcon(spec, 14) .. " ") or "", Colored(r.name)))
+        parts.state:SetText(("%s%s|r   |cffffffff%d|r%s"):format(Hex(c), r.pick, r.n, x.of.winner == r.name and "   |cff40ff40winner|r" or ""))
+        parts.glow:SetColorTexture(c.r, c.g, c.b, 0.13)
+        parts.glow:SetShown(x.best and true or false)
+        local got = GearOf(x.of, r.name)
+        if type(got) == "table" then
+            links = got
+            if #links == 0 then links, word = nil, "|cff888888nothing on|r" end
+        elseif got == "wait" then
+            word = "|cff888888...|r"
+        elseif got then
+            word = "|cff666666not seen|r"
+        end
+    else
+        UI.RenderRow(row, "|cff888888" .. x.note .. "|r")
+        parts.state:SetText("")
+        parts.glow:Hide()
+    end
+    if parts.gear then
+        for i, b in ipairs(parts.gear) do
+            local link = links and links[i]
+            b:SetShown(link ~= nil)
+            b.link, b.who = link, r and r.name
+            if link then
+                b:ClearAllPoints()
+                b:SetPoint("LEFT", row, "RIGHT", -GEAR_W + (i - 1) * (GEAR_W / 2), 0)
+                b:SetWidth((#links > 1 and GEAR_W / 2 or GEAR_W) - 6)
+                b.icon:SetTexture(NS.ItemIcon(NS.ItemID(link)) or "Interface\\Icons\\INV_Misc_QuestionMark")
+                b.text:SetText(link)
+            end
+        end
+        parts.gearNote:SetText(word or "")
+    end
+    -- under the item's name, not under its icon
+    row.icon:SetWidth(row:GetHeight() - 4)
+end
+
+-- For the loot's tooltip: the roll a drop was decided on, best first, as
+-- { left, right } lines; then who passed. Nil when there was no roll.
+function NS.RollHistory(e)
+    if type(e.rolls) ~= "table" or #e.rolls == 0 then return nil end
+    local colors = {}
+    for _, t in ipairs(NS.RollTypes()) do colors[t.label] = t.color end
+    local out = {}
+    for i, r in ipairs(e.rolls) do
+        local label = NS.RollPickLabel(r.pick) or "?"
+        out[i] = {
+            ("|cff888888%d.|r  %s%s"):format(i, Colored(r.name), r.name == e.to and "  |cff40ff40won|r" or ""),
+            ("%s%s|r   |cffffffff%d|r"):format(Hex(colors[label] or NO_TYPE), label, r.n or 0),
+        }
+    end
+    local passed
+    if type(e.passed) == "table" and #e.passed > 0 then passed = "Passed: " .. table.concat(e.passed, ", ") end
+    return out, passed
+end
+
+local function RenderItem(row, p)
+    local parts = RowParts(row)
+    if p.of then return RenderRoll(row, parts, p) end
+    for _, b in pairs(parts.buttons) do b:Show() end
+    parts.glow:Hide()
+    parts.state:SetPoint("RIGHT", parts.time, "LEFT", -4, 0)
+    if parts.gear then
+        for _, b in ipairs(parts.gear) do b:Hide() end
+        parts.gearNote:SetText("")
+    end
+    -- in the pinned list: whether its rolls are shown under it
+    local fold = ""
+    if row:GetParent().inline and (p.rolls or (session ~= nil and session.mine and session.pid == p.id)) then
+        fold = p.open and "|cffffd100-|r " or "|cffffd100+|r "
+    end
+    UI.RenderRow(row, fold .. LinkOf(p) .. ((p.n or 1) > 1 and (" x" .. p.n) or "") .. (p.test and "  |cff999999test|r" or ""),
+        NS.ItemIcon(p.item) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    parts.state:SetText(StateText(p))
+    parts.time:SetText(TimeText(p))
+    local rolling, b = Rolling(p), parts.buttons
+    b.roll:SetIcon(rolling and ICON.stop or ICON.roll)
+    b.roll.label = rolling and "End roll" or ((p.rolls or p.winner) and "Re-roll" or "Roll")
+    b.roll:SetActive(rolling or session == nil)
+    b.trade:SetActive(p.winner ~= nil and not rolling)
+    b.give:SetActive(not rolling)
+    b.de:SetActive(not rolling)
+end
+
+local function RowMenu(row, p)
+    local items = {}
+    if p.winner then items[#items + 1] = { value = "clear", label = "Take the decision back" } end
+    items[#items + 1] = { value = "remove", label = "Remove from this list" }
+    UI.OpenMenu(row, items, nil, function(v)
+        if v == "clear" then
+            NS.RollUnaward(p)
+        elseif v == "remove" then
+            if Rolling(p) then NS.EndRoll() end
+            Remove(p)
+        end
+    end)
+end
+
+local TEST_ITEMS = {
+    -- quality, item, name, where from, looted this many seconds ago
+    { 4, 16800, "Arcanist Boots", "Lucifron", 300 },
+    { 4, 17073, "Earthshaker", "Magmadar", 5700 },      -- 25 minutes left to trade
+    { 4, 18878, "Sorcerous Dagger", "Gehennas", 6700 }, -- 8 minutes left
+    { 3, 17011, "Lava Core", "Trash: Lava Annihilator", 60 },
+}
+
+-- Puts made-up items on the list, to see how it looks and try a roll alone.
+function NS.RollTest()
+    local now = NS.Now()
+    for _, t in ipairs(TEST_ITEMS) do
+        AddItem({ item = t[2], q = t[1], n = 1, from = t[4], t = now - t[5], test = true, testLeft = TRADE_WINDOW,
+            link = ("|cff%s|Hitem:%d::::::::60:::::|h[%s]|h|r"):format(NS.QUALITY_HEX[t[1]], t[2], t[3]) })
+    end
+    Refresh()
+end
+
+function NS.RollTestClear()
+    if session and session.test then NS.EndRoll() end
+    local items = Items()
+    for i = #items, 1, -1 do
+        if items[i].test then table.remove(items, i) end
+    end
+    if list then list.selected = items[1] end
+    NS.Changed()
+    Refresh()
+end
+
+-- A list of the items with their actions: the tab's, and the pinned one.
+-- inline: the pinned list, where an item's rolls are lines under it. A click
+-- on the item shows or hides them; a click on a roll names the winner.
+local function MakeList(parent, width, rowH, rows, nameW, btn, inline)
+    local l = UI.List(parent, width, rowH, rows, RenderItem, function(self, p, mouse)
+        if p.of then
+            if p.r and mouse ~= "RightButton" and not Rolling(p.of) then
+                NS.RollAward(p.of, p.r.name, { pick = p.r.pick, roll = p.r.n })
+            end
+            return
+        end
+        if not inline then self.selected = p end
+        if mouse == "RightButton" then
+            local anchor = self
+            for _, row in ipairs(self.rows) do
+                if row.item == p then anchor = row end
+            end
+            RowMenu(anchor, p)
+        elseif inline and (p.rolls or Rolling(p)) then
+            p.open = (not p.open) or nil
+        end
+        Refresh()
+    end)
+    l.nameW, l.btn, l.inline = nameW, btn, inline
+    return l
+end
+
+local pinButton
+
+function NS.RefreshMaster()
+    if not page then return end
+    local items = Items()
+    list:SetData(items)
+    local master = NS.IAmLootMaster()
+    statusText:SetText(master and "You are the loot master. What you loot is listed here until it is handed out."
+        or (Grouped() and "You are not this group's loot master. The list fills when you are."
+            or "Not in a group. The Settings tab has test items to try it with."))
+    page.empty:SetShown(#items == 0)
+    pinButton:SetText(db.masterPinShown and "Unpin the list" or "Pin the list")
+    -- the rolls of the item picked
+    local p = list.selected
+    local rows = {}
+    if p then
+        local rolls, passed = RollsOf(p)
+        for _, r in ipairs(rolls) do rows[#rows + 1] = { p = p, name = r.name, pick = r.pick, n = r.n } end
+        for _, name in ipairs(passed) do rows[#rows + 1] = { p = p, name = name, passed = true } end
+        detailTitle:SetText(LinkOf(p))
+        detailInfo:SetText(#rows == 0 and (Rolling(p) and "Waiting for rolls." or "No rolls for this item yet.")
+            or (Rolling(p) and "Rolls so far. Click a player once it has ended." or "Click a player to make them the winner."))
+    else
+        detailTitle:SetText("")
+        detailInfo:SetText("Pick an item on the left to see its rolls.")
+    end
+    rollList:SetData(rows)
+end
+
+local function Build(parent)
+    page = CreateFrame("Frame", nil, parent)
+    statusText = UI.Text(page, "", "GameFontHighlight")
+    statusText:SetPoint("TOPLEFT", 0, -4)
+
+    local timeDD = UI.Dropdown(page, 90, function()
+        local out = {}
+        for i, s in ipairs(NS.ROLL_TIMES) do out[i] = { value = s, label = s .. " seconds" } end
+        return out
+    end, function() return tonumber(db.rollTime) or 20 end, function(v) db.rollTime = v end)
+    local countDD = UI.Dropdown(page, 90, NS.RollCountItems, function() return tonumber(db.rollCountdown) or 5 end,
+        function(v) db.rollCountdown = v end)
+    countDD:SetPoint("TOPRIGHT", 0, 0)
+    local countLabel = UI.Text(page, "Count down from", "GameFontNormalSmall")
+    countLabel:SetPoint("RIGHT", countDD, "LEFT", -8, 0)
+    page.count = countDD
+    timeDD:SetPoint("RIGHT", countLabel, "LEFT", -18, 0)
+    local timeLabel = UI.Text(page, "A roll lasts", "GameFontNormalSmall")
+    timeLabel:SetPoint("RIGHT", timeDD, "LEFT", -8, 0)
+    pinButton = UI.Button(page, "Pin the list", 120, 22, function() NS.ShowMasterPin() end)
+    pinButton:SetPoint("RIGHT", timeLabel, "LEFT", -18, 0)
+    pinButton:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("Pinned list")
+        GameTooltip:AddLine("The same list in a small window of its own that stays on screen, with every item's actions. Drag it where you want it; Esc doesn't close it. /ll pin does the same.",
+            1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    pinButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    local announce = UI.Check(page, "Say rolls and winners in group chat", function() return db.rollAnnounce end,
+        function(v) db.rollAnnounce = v end)
+    announce:SetPoint("TOPLEFT", 0, -28)
+    local take = UI.Check(page, "As loot master, take every item myself when I open a corpse", function() return db.rollTakeAll end,
+        function(v) db.rollTakeAll = v end)
+    take:SetPoint("TOPLEFT", 300, -28)
+    local auto = UI.Check(page, "Open the pinned list when loot arrives", function() return db.masterPinAuto end,
+        function(v) db.masterPinAuto = v end)
+    auto:SetPoint("TOPLEFT", 790, -28)
+
+    list = MakeList(page, LIST_W, ROW_H, ROWS, 280, BTN)
+    list:SetPoint("TOPLEFT", 0, -58)
+    page.empty = UI.Text(list, "Nothing to hand out.", "GameFontDisable")
+    page.empty:SetPoint("CENTER", 0, 0)
+
+    detailTitle = UI.Text(page, "", "GameFontNormalLarge")
+    detailTitle:SetPoint("TOPLEFT", list, "TOPRIGHT", 12, 0)
+    detailTitle:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+    detailTitle:SetWordWrap(false)
+    detailInfo = UI.Text(page, "", "GameFontDisableSmall")
+    detailInfo:SetPoint("TOPLEFT", detailTitle, "BOTTOMLEFT", 0, -6)
+    rollList = UI.List(page, 328, 20, 20, function(row, r)
+        local label
+        if r.passed then
+            label = ("|cff808080%s  passed|r"):format(r.name)
+        else
+            local g = NS.ActiveGroup()
+            local spec = g and NS.Specs(g, r.name)
+            label = ("%s%s  |cff999999%s|r  |cffffffff%d|r"):format(spec and (NS.SpecIcon(spec, 14) .. " ") or "", Colored(r.name), r.pick, r.n)
+        end
+        if r.p.winner == r.name then label = label .. "  |cff40ff40winner|r" end
+        UI.RenderRow(row, label)
+    end, function(_, r)
+        if Rolling(r.p) then return end
+        if r.passed then NS.RollAward(r.p, r.name) else NS.RollAward(r.p, r.name, { pick = r.pick, roll = r.n }) end
+    end)
+    rollList:SetPoint("TOPLEFT", list, "TOPRIGHT", 12, -44)
+
+    local hint = UI.Text(page, "Test items and a made-up roll: Settings tab, Testing.", "GameFontDisableSmall")
+    hint:SetPoint("BOTTOMLEFT", 0, 4)
+
+    -- the countdowns and trade times move on their own
+    page:SetScript("OnUpdate", function(self, elapsed)
+        self.tick = (self.tick or 0) + (elapsed or 0)
+        if self.tick < 0.5 then return end
+        self.tick = 0
+        list:Update()
+    end)
+    page:SetScript("OnShow", function() NS.RefreshMaster() end)
+    return page
+end
+
+-- The page, for the main window's tab.
+function NS.MasterPage(parent)
+    return page or Build(parent)
+end
+
+-- For the tests: the page's parts.
+function NS.MasterState()
+    return page, list, rollList, { status = statusText, title = detailTitle, info = detailInfo, pin = pinButton }
+end
+
+---------------------------------------------------------
+--  SECTION: The pinned list
+---------------------------------------------------------
+-- The same list in a window of its own, for a loot master who doesn't want
+-- the main window open: it stays where it is put, through /reload too, and
+-- Esc doesn't close it (it has no name for the game to close it by). As tall
+-- as its lines, up to fourteen; more scroll. With nothing to hand out it is
+-- its title bar alone: the two buttons, a line that says so and the X
+-- (pin.compact). An item's rolls open under it
+-- when a roll is started: a line for each player who rolled, with what they
+-- rolled for, the number and what they have on, best first. Players who passed or didn't roll
+-- aren't listed. A click on the item folds them away or opens them again; a
+-- click on a roll names the winner, which folds them away too.
+local pin, pinList
+
+local function PinHeight(n) return 44 + 16 + n * PIN_ROW_H + 4 end
+local PIN_BAR_H = 44 -- with nothing to hand out: the title bar
+
+local function PinRows()
+    local rows, types = {}, NS.RollTypes()
+    local colors = {}
+    for _, t in ipairs(types) do colors[t.label] = t.color end
+    for _, p in ipairs(Items()) do
+        rows[#rows + 1] = p
+        if p.open and (p.rolls or Rolling(p)) then
+            local rolls = RollsOf(p)
+            local top = p.top or types[1].max
+            for i, r in ipairs(rolls) do rows[#rows + 1] = { of = p, r = r, i = i, best = r.hi == top, color = colors[r.pick] } end
+            if #rolls == 0 then rows[#rows + 1] = { of = p, note = Rolling(p) and "Waiting for rolls." or "Nobody rolled." } end
+        end
+    end
+    return rows
+end
+
+local function BuildPin()
+    pin = UI.Window({ title = "Loot to hand out", width = PIN_W + 36, height = PinHeight(1) })
+    pin:SetFrameStrata("MEDIUM")
+    pin:ClearAllPoints()
+    local at = db.masterPin
+    if type(at) == "table" and tonumber(at.x) and tonumber(at.y) then
+        pin:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", at.x, at.y)
+    else
+        pin:SetPoint("TOP", UIParent, "CENTER", 0, 420)
+    end
+    -- by its top left corner, so it grows downwards as items are added
+    pin:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local x, y = self:GetLeft(), self:GetTop()
+        if x and y then
+            db.masterPin = { x = x, y = y }
+            self:ClearAllPoints()
+            self:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
+        end
+    end)
+    pin.close:SetScript("OnClick", function() NS.ShowMasterPin(false) end)
+    local full = UI.Button(pin, "Full list", 80, 20, function() NS.ShowHistory("master") end)
+    full:SetPoint("TOPLEFT", 14, -12)
+    pin.full = full
+    local death = UI.Button(pin, "Death roll", 90, 20, function()
+        if NS.ShowDeathRoll then NS.ShowDeathRoll() end
+    end)
+    death:SetPoint("LEFT", full, "RIGHT", 6, 0)
+    death:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Click to set up a death roll.")
+        GameTooltip:Show()
+    end)
+    death:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    pin.death = death
+    -- Who the Disenchant button sends an item to: the disenchanter of the
+    -- group being recorded for. Changed here as on the Loot history tab.
+    local de = UI.Dropdown(pin, 170, function() return NS.RoleItems(NS.ActiveGroup(), "de") end,
+        function() return NS.ActiveGroup().de or "" end,
+        function(v) NS.SetRole("de", v ~= "" and v or nil, nil, NS.ActiveGroup()) end)
+    de:SetPoint("TOPRIGHT", -44, -11)
+    de:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Disenchanter")
+        GameTooltip:AddLine(("An item's Disenchant button sends it to this player. It is the disenchanter of %s, the group being recorded for.")
+            :format(NS.ActiveGroup().name or "the pick-up runs"), 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    de:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    local deLabel = UI.Text(pin, "Disenchanter", "GameFontNormalSmall")
+    deLabel:SetPoint("RIGHT", de, "LEFT", -8, 0)
+    pin.de, pin.deLabel = de, deLabel
+    pinList = MakeList(pin.body, PIN_W, PIN_ROW_H, PIN_ROWS, 200, PIN_BTN, true)
+    pinList:SetPoint("TOPLEFT", 0, 0)
+    -- instead of the list while there is nothing on it: in the title bar, after the buttons
+    pin.empty = UI.Text(pin, "Nothing to hand out.", "GameFontDisable")
+    pin.empty:SetPoint("LEFT", death, "RIGHT", 10, 0)
+    pin.empty:Hide()
+    pin:SetScript("OnUpdate", function(self, elapsed)
+        self.tick = (self.tick or 0) + (elapsed or 0)
+        if self.tick < 0.5 then return end
+        self.tick = 0
+        pinList:Update()
+    end)
+    pin:SetScript("OnShow", function(self)
+        NS.ApplyTheme(self)
+        NS.RefreshMasterPin()
+    end)
+end
+
+function NS.RefreshMasterPin()
+    if not (pin and pin:IsShown()) then return end
+    local rows = PinRows()
+    local n = math.max(1, math.min(PIN_ROWS, #rows))
+    local none = #rows == 0
+    pinList:SetData(rows)
+    pinList:SetVisibleRows(n)
+    pin.de:Refresh()
+    -- Nothing to hand out: the title bar alone, as wide as its buttons, the line
+    -- that says so and the X. The title, the disenchanter and the list come
+    -- back with the first item.
+    pin.compact = none
+    if none then
+        local text = math.max(120, math.ceil(pin.empty:GetStringWidth() or 0))
+        pin:SetSize(14 + 80 + 6 + 90 + 10 + text + 10 + 38, PIN_BAR_H)
+    else
+        pin:SetSize(PIN_W + 36, PinHeight(n))
+    end
+    pinList:SetShown(not none)
+    pin.nsTitle:SetShown(not none)
+    pin.de:SetShown(not none)
+    pin.deLabel:SetShown(not none)
+    pin.empty:SetShown(none)
+end
+
+-- on: true to show, false to hide, nil to switch.
+function NS.ShowMasterPin(on)
+    if not db then return end
+    if on == nil then on = not (pin ~= nil and pin:IsShown()) end
+    db.masterPinShown = on and true or false
+    if on then
+        if not pin then BuildPin() end
+        pin:Show()
+        NS.RefreshMasterPin()
+    elseif pin then
+        pin:Hide()
+    end
+    if page and page:IsVisible() then NS.RefreshMaster() end
+end
+
+function NS.MasterPin() return pin, pinList end
+
+---------------------------------------------------------
+--  SECTION: The master looter's setup
+---------------------------------------------------------
+-- When this character becomes the master looter a window asks for what
+-- matters from then on: the raid group the session is tagged with, its
+-- disenchanter and trash holder, the quality the game hands to the master
+-- looter, and how a roll goes. All of them are the settings found elsewhere;
+-- this only puts them in front at the right moment.
+-- The group tag waits for Done (setup.pick): Done starts the session, which is
+-- the picked group's run, or a pick-up run. Closing the window drops the pick.
+local setup
+local setupWaiting -- became master looter in combat: asked once it is over
+local wasMaster    -- nil until looked at once: nothing is asked for how things stood at login
+
+local function Threshold()
+    if type(GetLootThreshold) ~= "function" then return nil end
+    local ok, t = pcall(GetLootThreshold)
+    t = ok and Plain(t)
+    return type(t) == "number" and t or nil
+end
+
+local function CanSetThreshold()
+    return type(SetLootThreshold) == "function" and Yes(UnitIsGroupLeader, "player") and NS.IAmLootMaster()
+end
+
+-- The group picked in the window; until one is, the one being recorded for.
+local function SetupGroup()
+    return (setup and setup.pick and NS.Group(setup.pick)) or NS.ActiveGroup()
+end
+
+local function RefreshSetup()
+    if not (setup and setup:IsShown()) then return end
+    local master = NS.IAmLootMaster()
+    setup.intro:SetText(master and "You are the master looter. Set these, then Done starts the session."
+        or "|cffffd100Test:|r you aren't the master looter. These are your real settings.")
+    for _, w in ipairs(setup.widgets) do w:Refresh() end
+    setup.threshold:SetActive(CanSetThreshold())
+    setup.thresholdNote:SetShown(not CanSetThreshold())
+end
+
+local function BuildSetup()
+    local f = UI.Window({ name = "LootLedgerSetup", title = "Master loot setup", width = 500, height = 404 })
+    local body = f.body
+    f.widgets = {}
+    f.intro = UI.Text(body, "", "GameFontHighlight")
+    f.intro:SetPoint("TOPLEFT", 0, 0)
+    local y = -32
+    local function Row(label, widget, tip)
+        local fs = UI.Text(body, label, "GameFontNormalSmall")
+        fs:SetPoint("TOPLEFT", 0, y - 5)
+        widget:SetPoint("TOPLEFT", 170, y)
+        if widget.SetMotionScriptsWhileDisabled then widget:SetMotionScriptsWhileDisabled(true) end
+        widget:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine(label)
+            GameTooltip:AddLine(tip, 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        widget:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.widgets[#f.widgets + 1] = widget
+        y = y - 30
+        return widget
+    end
+    f.group = Row("Session's group tag", UI.Dropdown(body, 250, function()
+        local items = { { value = NS.PICKUP, label = "No group (pick-up run)" } }
+        for _, g in ipairs(NS.Groups()) do items[#items + 1] = { value = g.id, label = g.name } end
+        return items
+    end, function() return SetupGroup().id end, function(v)
+        f.pick = v
+        RefreshSetup()
+    end), "The raid group this run is recorded for. Set when you click Done.")
+    f.de = Row("Disenchanter", UI.Dropdown(body, 250, function() return NS.RoleItems(SetupGroup(), "de") end,
+        function() return SetupGroup().de or "" end,
+        function(v) NS.SetRole("de", v ~= "" and v or nil, nil, SetupGroup()) end), "Gets what you send to be disenchanted.")
+    f.bank = Row("Trash holder", UI.Dropdown(body, 250, function() return NS.RoleItems(SetupGroup(), "bank") end,
+        function() return SetupGroup().bank or "" end,
+        function(v) NS.SetRole("bank", v ~= "" and v or nil, nil, SetupGroup()) end), "Holds the trash drops.")
+    f.threshold = Row("Master loot from", UI.Dropdown(body, 250, function()
+        local items = {}
+        for q = 2, 4 do items[#items + 1] = { value = q, label = "|cff" .. NS.QUALITY_HEX[q] .. NS.QUALITY[q] .. "|r" } end
+        return items
+    end, function() return Threshold() or 2 end, function(v)
+        if CanSetThreshold() then pcall(SetLootThreshold, v) end
+    end), "The game's loot threshold: items of this quality and up go to the master looter. Leader only.")
+    f.thresholdNote = UI.Text(body, "leader only", "GameFontDisableSmall")
+    f.thresholdNote:SetPoint("LEFT", f.threshold, "RIGHT", 6, 0)
+    f.time = Row("A roll lasts", UI.Dropdown(body, 250, function()
+        local out = {}
+        for i, secs in ipairs(NS.ROLL_TIMES) do out[i] = { value = secs, label = secs .. " seconds" } end
+        return out
+    end, function() return tonumber(db.rollTime) or 20 end, function(v) db.rollTime = v end), "How long players have to roll.")
+    f.count = Row("Count down from", UI.Dropdown(body, 250, NS.RollCountItems, function() return tonumber(db.rollCountdown) or 5 end,
+        function(v) db.rollCountdown = v end), "Group chat counts each of a roll's last seconds, starting here.")
+    local function Tick(text, get, set)
+        local c = UI.Check(body, text, get, set)
+        c:SetPoint("TOPLEFT", 0, y)
+        f.widgets[#f.widgets + 1] = c
+        y = y - 26
+        return c
+    end
+    y = y - 4
+    f.announce = Tick("Say rolls and winners in group chat", function() return db.rollAnnounce end, function(v) db.rollAnnounce = v end)
+    f.take = Tick("Take every item myself when I open a corpse", function() return db.rollTakeAll end, function(v) db.rollTakeAll = v end)
+    f.ask = Tick("Show this window when I become master looter", function() return db.masterAsk ~= false end, function(v) db.masterAsk = v end)
+    -- Done starts the session: the picked group's run, or a pick-up run
+    f.done = UI.Button(body, "Done", 90, 22, function()
+        local g = SetupGroup()
+        f:Hide()
+        if g.pickup then
+            NS.EndGroupRun()
+        elseif NS.GroupRun() ~= g then
+            NS.StartGroupRun(g.id)
+        end
+    end)
+    f.done:SetPoint("BOTTOMRIGHT", 0, 0)
+    f.done:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Click to start the session.")
+        GameTooltip:Show()
+    end)
+    f.done:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    f:SetScript("OnShow", function(self)
+        NS.ApplyTheme(self)
+        RefreshSetup()
+    end)
+    setup = f
+end
+
+-- Opens it. From the Settings tab's test button it opens whoever the master looter is.
+function NS.ShowMasterSetup()
+    if not db then return end
+    if not setup then BuildSetup() end
+    -- opened afresh, the tag starts at the group being recorded for
+    if not setup.pick or not setup:IsShown() then setup.pick = NS.ActiveGroup().id end
+    setup:Show()
+    if setup.Raise then setup:Raise() end
+    RefreshSetup()
+end
+
+function NS.MasterSetup() return setup end
+
+-- Looked at whenever the loot method or the group changes.
+local function CheckMaster()
+    local now = NS.IAmLootMaster()
+    if wasMaster == false and now and db.masterAsk ~= false then
+        if InCombatLockdown and InCombatLockdown() then setupWaiting = true else NS.ShowMasterSetup() end
+    end
+    if not now then setupWaiting = nil end
+    wasMaster = now
+    RefreshSetup()
+end
+
+NS.OnChange(function()
+    Refresh()
+    RefreshSetup()
+end)
+
+---------------------------------------------------------
+--  SECTION: Events
+---------------------------------------------------------
+local handlers = {
+    CHAT_MSG_SYSTEM = function(text) OnSystem(text) end,
+    CHAT_MSG_ADDON = function(...) OnAddon(...) end,
+    INSPECT_READY = function(guid) OnInspectReady(guid) end,
+    LOOT_OPENED = function() TakeAll() end,
+    TRADE_SHOW = function() OnTradeShow() end,
+    TRADE_PLAYER_ITEM_CHANGED = function() ReadTrade() end,
+    TRADE_ACCEPT_UPDATE = function() ReadTrade() end,
+    UI_INFO_MESSAGE = function(_, msg)
+        local done = rawget(_G, "ERR_TRADE_COMPLETE")
+        if done and Plain(msg) == done then OnTradeDone() end
+    end,
+    GROUP_ROSTER_UPDATE = function()
+        Refresh()
+        CheckMaster()
+    end,
+    PARTY_LOOT_METHOD_CHANGED = function()
+        Refresh()
+        CheckMaster()
+    end,
+    PLAYER_REGEN_ENABLED = function()
+        if setupWaiting then
+            setupWaiting = nil
+            if NS.IAmLootMaster() then NS.ShowMasterSetup() end
+        end
+    end,
+}
+
+local ev = CreateFrame("Frame")
+ev:SetScript("OnEvent", function(_, event, ...)
+    local fn = handlers[event]
+    if not fn then return end
+    local ok, err = pcall(fn, ...)
+    if not ok then NS.rollError = event .. ": " .. tostring(err) end
+end)
+
+NS.onLoad[#NS.onLoad + 1] = function()
+    db = NS.db
+    -- 0.32 and 0.33 wrote a roll's kind as "ms" or "os"
+    for _, p in ipairs(type(db.pending) == "table" and db.pending or {}) do
+        if OLD_PICK[p.pick] then p.pick = OLD_PICK[p.pick][1] end
+        for _, r in ipairs(type(p.rolls) == "table" and p.rolls or {}) do
+            local old = OLD_PICK[r.pick]
+            if old then r.pick, r.hi = old[1], old[2] end
+            r.hi, r.pick = r.hi or 0, r.pick or "roll"
+        end
+    end
+    for event in pairs(handlers) do pcall(ev.RegisterEvent, ev, event) end
+    -- how things stand at login is not a change
+    After(3, function()
+        if wasMaster == nil then wasMaster = NS.IAmLootMaster() end
+    end)
+    local reg = (C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
+    if type(reg) == "function" then pcall(reg, PREFIX) end
+    -- pinned last time: back where it was
+    if db.masterPinShown then After(1, function() NS.ShowMasterPin(true) end) end
+end
