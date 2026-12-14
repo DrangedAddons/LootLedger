@@ -62,7 +62,8 @@ local function Journal()
 end
 
 -- Dungeon Journal's entry for a boss: by the encounter's ID (its own table of
--- those), else by name, in this instance when the name is in several.
+-- those), else by name, in this instance when the name is in several. The
+-- game's name may carry a title the Journal's doesn't (NS.Named, Lookup.lua).
 local function FromJournal(run, b)
     local index, F = Journal()
     if not index then return nil end
@@ -71,7 +72,7 @@ local function FromJournal(run, b)
         local entry = index.byKey[row[1] .. "\0" .. row[2]]
         if entry then return entry end
     end
-    local list = type(b.name) == "string" and index.byName[b.name:lower()]
+    local list = NS.Named(index.byName, b.name)
     if not list then return nil end
     -- a boss of a session combined from several instances carries its own
     local inst = b.inst or run.inst

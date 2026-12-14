@@ -9,14 +9,19 @@
 --   master looted .......... a "receives loot" line while the loot method is master
 --                            loot and the item is at or above the loot threshold
 --   boss or trash .......... the corpse an item sat on (GetLootSourceInfo, when this
---                            character opens it) against the units that died during
---                            an encounter. An item nobody showed us on a corpse goes
---                            by the clock: rare or better within 3 minutes of a boss
---                            kill counts as that boss's, and is marked as a guess.
+--                            character opens it): its creature against Dungeon
+--                            Journal's bosses, its name against the session's kills.
+--                            An item nobody showed us on a corpse goes by the loot
+--                            lists (Lookup.lua), then by the clock: rare or better
+--                            within 3 minutes of a boss kill counts as that boss's,
+--                            and is marked as a guess.
 --   which copy of the
 --   instance this is ....... the zone ID inside any creature's GUID there
 -- The combat log is closed to addons on Forever, so kills come from
--- ENCOUNTER_START / ENCOUNTER_END / BOSS_KILL and the UNIT_DIED event.
+-- ENCOUNTER_START / ENCOUNTER_END / BOSS_KILL. UNIT_DIED is listened to as well,
+-- but on Forever it has only ever reported players: the 17 sessions saved up to
+-- 2026-12-14 hold no creature's death. So a boss's corpse is not known by its
+-- death, and is recognised when it is opened (BossCorpse).
 local ADDON, NS = ...
 local Plain = NS.Plain
 
@@ -35,6 +40,12 @@ local DUNGEON_GAP = 30 * 60     -- a dungeon run continues within this
 local BOSS_WINDOW = 180         -- seconds after a kill that unseen rare+ drops count as the boss's
 
 local function Clock() return GetTime and GetTime() or 0 end
+
+-- A creature's GUID, as against a player's, a pet's or a chest's.
+local function IsCreature(guid)
+    local kind = type(guid) == "string" and guid:match("^(%a+)%-")
+    return kind == "Creature" or kind == "Vehicle"
+end
 
 ---------------------------------------------------------
 --  SECTION: Sessions
@@ -516,9 +527,12 @@ local function LoneDeath(guid)
     NS.Changed()
 end
 
+-- Only a creature's death counts. A player's is reported too, and used to be
+-- taken for "the boss's death was seen": after a fight somebody died in, the
+-- boss's own corpse then passed for trash.
 local function OnDied(guid)
     guid = Plain(guid)
-    if type(guid) ~= "string" or not where then return end
+    if not where or not IsCreature(guid) then return end
     NoteGUID(guid)
     if enc then
         enc.guids[guid] = true
@@ -572,6 +586,33 @@ local function NameOf(guid)
     end
 end
 
+-- A boss's corpse, told by the corpse itself: the session's kill it is.
+--   1. Dungeon Journal lists its creature under a boss, and the session has a
+--      kill of that boss: by the Journal's encounter table or by name, a title
+--      after a comma aside ("Bandalar, Summit Guardian" is the Journal's "Bandalar")
+--   2. the corpse has the name of a kill (name: it is the target or under the mouse)
+--   3. the Journal's name for the boss is no fight of the game's: the newest
+--      kill the Journal has no boss for is that fight under the game's name
+--   4. there is no such kill: a boss the game has no encounter for, and opening
+--      its corpse is the kill (LoneDeath)
+-- The corpse is then kept for the kill (run.guids), which also tells the loot
+-- lists and the portrait which creature the kill was.
+local function BossCorpse(r, guid, name)
+    if not IsCreature(guid) then return nil end
+    local idx, unnamed = NS.BossOfCreature(r, NS.NpcOf(guid))
+    idx = idx or NS.BossNamed(r, name)
+    if not idx and unnamed then idx = NS.UnlistedKill(r) end
+    if idx then
+        r.guids[guid] = idx
+        return idx
+    end
+    if unnamed then
+        LoneDeath(guid)
+        return r.guids[guid]
+    end
+    return nil
+end
+
 -- "boss", index, nil, guess  or  "trash", nil, mob name
 local function Classify(guids)
     local r = PeekRun()
@@ -580,12 +621,14 @@ local function Classify(guids)
         local idx = r and r.guids[guid]
         -- part of a boss's fight (Gyth, for Rend), when its death wasn't seen during it
         if not idx and r then idx = NS.PartOfBoss(r, NS.NpcOf(guid)) end
+        local name = NameOf(guid)
+        if not idx and r then idx = BossCorpse(r, guid, name) end
         if idx then
             if lastEnd and lastEnd.boss == idx then lastEnd.looted = true end
             return "boss", idx
         end
         kind = kind or guid:match("^(%a+)")
-        mob = mob or NameOf(guid)
+        mob = mob or name
     end
     if lastEnd then
         local age = Clock() - lastEnd.clock
@@ -703,6 +746,43 @@ local function Source(e)
     else
         e.src = "trash"
     end
+end
+
+-- Drops under Trash that no loot list put there are looked up again: by the
+-- name of the corpse they were seen on, then in the loot lists. What can have
+-- changed since they were written down is the matching (a fight's title) or a
+-- loot list. Only a boss that was dead by then takes a drop, and never as one
+-- of several that could have dropped it.
+local function Refile(r)
+    local n = 0
+    for _, e in ipairs(r.loot) do
+        if e.src == "trash" and not e.db and not e.inst and e.item then
+            local index, from = e.mob and NS.BossNamed(r, e.mob) or nil, nil
+            if not index then
+                local kind, i, source, several = NS.LookUp(r, e.item)
+                if kind == "boss" and not several then index, from = i, source end
+            end
+            local b = index and r.bosses[index]
+            if b and not b.inst and (b.t or 0) <= (e.t or 0) then
+                e.src, e.boss, e.db, e.mob = "boss", index, from, nil
+                n = n + 1
+            end
+        end
+    end
+    return n
+end
+
+-- At login and reload, for the sessions of the last 16 hours.
+function NS.RefileRecent()
+    local now, n = NS.Now(), 0
+    for _, r in ipairs(NS.AllRuns()) do
+        if not r.test and (r == run or now - (r.last or r.start or 0) < RAID_GAP) then n = n + Refile(r) end
+    end
+    if n > 0 then
+        Say(("%d drop%s moved from Trash to the boss: the loot lists were read again."):format(n, n == 1 and "" or "s"))
+        NS.Changed()
+    end
+    return n
 end
 
 local function OnHistoryDrop(encounterID, lootListID)
@@ -1072,4 +1152,6 @@ NS.onLoad[#NS.onLoad + 1] = function()
     end
     NS.ReadRoster()
     CheckInstance()
+    -- once the loot lists of the other addons are there to be read
+    C_Timer.After(5, NS.RefileRecent)
 end

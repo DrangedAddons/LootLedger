@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.69.2
+
+/reload is enough.
+
+- **Boss loot filed under Trash (Hyjal Summit's first boss).** WoW Forever tells an addon when a player dies, never when a creature does. A player dying in a boss fight was taken for the boss's death being seen, and the boss's own corpse then counted as trash. A player's death is ignored now.
+- **A boss's corpse is recognised when you open it:** by its creature in Dungeon Journal's boss list, or by its name when it is your target or under the mouse. No time limit: looting ten minutes after the kill, or after a /reload, still files the drop under the boss.
+- **Fight names with a title:** the game calls Hyjal's first fight "Bandalar, Summit Guardian", Dungeon Journal and the creature are "Bandalar". The two count as the same boss, for the loot lists (also when someone else loots) and for the portrait over the column.
+- A boss Dungeon Journal lists under a name the game uses for no fight has its corpse filed under the newest kill the Journal has no boss for. From then on that boss's loot list counts for the fight too.
+- A Journal boss the game has no encounter for (a rare spawn, a boss summoned for a quest) gets its column when you open its corpse. Before, that waited for a death the game never reports.
+- **Drops already under Trash are checked again** at login and /reload, for sessions of the last 16 hours: one seen on a corpse with a kill's name, or that a loot list places under a boss that was dead by then, moves to that boss. A chat line says how many moved.
+
 ## 0.69.1
 
 /reload is enough.

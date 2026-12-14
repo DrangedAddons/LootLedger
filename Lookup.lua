@@ -21,6 +21,28 @@ local function NpcOf(guid)
 end
 NS.NpcOf = NpcOf
 
+-- The game's name for a fight can carry a title that the creature's own name
+-- and the loot lists leave out: the fight "Bandalar, Summit Guardian" is the
+-- creature, and Dungeon Journal's boss, "Bandalar". A name counts as written
+-- and as what stands before its first comma.
+local function Short(low)
+    local s = low:match("^(.-),%s")
+    return s and s ~= "" and s or nil
+end
+
+-- t[name] in a table keyed by lowercase names, for either form of the name.
+local function Named(t, name)
+    if type(name) ~= "string" then return nil end
+    local low = name:lower()
+    local v = t[low]
+    if v == nil then
+        local s = Short(low)
+        if s then v = t[s] end
+    end
+    return v
+end
+NS.Named = Named
+
 -- How the session's bosses can be recognised: by creature ID (everything that
 -- died during the encounter) and by name.
 local function Identities(run)
@@ -28,11 +50,24 @@ local function Identities(run)
     for i, b in ipairs(run.bosses) do
         if type(b.name) == "string" then names[b.name:lower()] = i end
     end
+    -- without its title too, unless that is another boss's whole name
+    for i, b in ipairs(run.bosses) do
+        local s = type(b.name) == "string" and Short(b.name:lower())
+        if s and names[s] == nil then names[s] = i end
+    end
     for guid, i in pairs(run.guids or {}) do
         local id = NpcOf(guid)
         if id and run.bosses[i] then npcs[id] = i end
     end
     return npcs, names
+end
+
+-- The session's boss that has a creature's name: the corpse "Bandalar" for the
+-- kill "Bandalar, Summit Guardian".
+function NS.BossNamed(run, name)
+    if not run or type(name) ~= "string" or name == "" then return nil end
+    local _, names = Identities(run)
+    return Named(names, name)
 end
 
 -- Of several bosses that drop the item, the one that died last.
@@ -109,7 +144,11 @@ local function Extras()
     local game = {}
     for _, rows in pairs(NS.ENCOUNTERS or {}) do
         for _, r in ipairs(rows) do
-            if type(r[2]) == "string" then game[r[2]:lower()] = true end
+            if type(r[2]) == "string" then
+                local low = r[2]:lower()
+                game[low] = true
+                if Short(low) then game[Short(low)] = true end
+            end
         end
     end
     local byNpc, byName, list = {}, {}, {}
@@ -121,7 +160,7 @@ local function Extras()
                     local e = { dungeon = dungeon, name = boss.name, order = order, npc = tonumber(boss.npcID),
                         rare = boss.rare and true or nil, label = type(boss.rareLabel) == "string" and boss.rareLabel or nil,
                         group = type(boss.childOf) == "string" and boss.childOf or nil }
-                    e.own = game[low] or covered[dungeon .. "\0" .. low] or false
+                    e.own = Named(game, low) or covered[dungeon .. "\0" .. low] or false
                     local function Part(name, id)
                         e.partOf, e.partIds = e.partOf or {}, e.partIds or {}
                         e.partOf[name:lower()] = true
@@ -150,7 +189,7 @@ local function ExtraOf(npc, name, inst)
     if not x then return nil end
     local e = npc and x.byNpc[npc]
     if e then return e end
-    local list = type(name) == "string" and x.byName[name:lower()]
+    local list = Named(x.byName, name)
     if not list then return nil end
     for _, cand in ipairs(list) do
         if SameInstance(cand.dungeon, inst) then return cand end
@@ -165,7 +204,7 @@ function NS.PartOfBoss(run, npc, name)
     local e = run and ExtraOf(npc, name, run.inst)
     if not (e and e.partOf) then return nil end
     for i, b in ipairs(run.bosses) do
-        if (b.id and e.partIds[b.id]) or (type(b.name) == "string" and e.partOf[b.name:lower()]) then return i end
+        if (b.id and e.partIds[b.id]) or Named(e.partOf, b.name) then return i end
     end
     return nil
 end
@@ -209,20 +248,38 @@ end
 ---------------------------------------------------------
 --  SECTION: Dungeon Journal
 ---------------------------------------------------------
-local journal -- { db = the table it was built from, items = { [itemID] = { entry } } }
+-- { db = the table it was built from, items = { [itemID] = { entry } },
+--   bosses = { entry } (not the trash lists), byNpc = { [creature ID] = { entry } } }
+-- entry: { dungeon, name, trash, npc, npcs = { creature IDs }, names = { lowercase } }
+local journal
 
 local function JournalIndex()
     local F = rawget(_G, "ForeverDungeonJournal_NS")
     if type(F) ~= "table" or type(F.DB) ~= "table" then return nil end
     if journal and journal.db == F.DB then return journal, F end
-    local items = {}
+    local items, bosses, byNpc = {}, {}, {}
     for dungeonName, d in pairs(F.DB) do
         if type(dungeonName) == "string" and type(d) == "table" and type(d.bosses) == "table" then
             local shared = type(F.SHARED_BY_BOSS) == "table" and F.SHARED_BY_BOSS[dungeonName]
             for _, boss in ipairs(d.bosses) do
                 if type(boss) == "table" and type(boss.name) == "string" then
                     local entry = { dungeon = dungeonName, name = boss.name, trash = boss.trash and true or nil,
-                        npc = tonumber(boss.npcID), names = { boss.name:lower() } }
+                        npc = tonumber(boss.npcID), npcs = {}, names = { boss.name:lower() } }
+                    -- its creature, a second one that is the same boss (Jarien and
+                    -- Sothos), the members of a council
+                    local function Npc(id)
+                        id = tonumber(id)
+                        if not id or entry.trash then return end
+                        entry.npcs[#entry.npcs + 1] = id
+                        byNpc[id] = byNpc[id] or {}
+                        table.insert(byNpc[id], entry)
+                    end
+                    Npc(boss.npcID)
+                    Npc(boss.pairNpcID)
+                    if type(boss.groupNpcIDs) == "table" then
+                        for _, id in ipairs(boss.groupNpcIDs) do Npc(id) end
+                    end
+                    if not entry.trash then bosses[#bosses + 1] = entry end
                     if type(boss.aliases) == "table" then
                         for _, a in ipairs(boss.aliases) do
                             if type(a) == "string" then entry.names[#entry.names + 1] = a:lower() end
@@ -244,29 +301,41 @@ local function JournalIndex()
             end
         end
     end
-    journal = { db = F.DB, items = items }
+    journal = { db = F.DB, items = items, bosses = bosses, byNpc = byNpc }
     return journal, F
+end
+
+-- The session's kills by the Journal's own table of encounter IDs:
+-- { "dungeon\0boss name" = index in run.bosses }
+local function ByEncounter(run, F)
+    local out = {}
+    if type(F.RUNLOG_ENCOUNTERS) == "table" then
+        for i, b in ipairs(run.bosses) do
+            local row = b.id and F.RUNLOG_ENCOUNTERS[b.id]
+            if type(row) == "table" and type(row[2]) == "string" then out[row[1] .. "\0" .. row[2]] = i end
+        end
+    end
+    return out
+end
+
+-- The session's kill that a boss of the Journal's is: by that table, by a
+-- creature seen for the kill, by name.
+local function Direct(entry, byEncounter, npcs, names)
+    local i = byEncounter[entry.dungeon .. "\0" .. entry.name]
+    for _, id in ipairs(entry.npcs) do i = i or npcs[id] end
+    for _, n in ipairs(entry.names) do i = i or Named(names, n) end
+    return i
 end
 
 local function FromJournal(run, itemID, npcs, names)
     local index, F = JournalIndex()
     local entries = index and index.items[itemID]
     if not entries then return nil end
-    -- the Journal's own table of encounter IDs: { dungeon, boss name }
-    local byEncounter = {}
-    if type(F.RUNLOG_ENCOUNTERS) == "table" then
-        for i, b in ipairs(run.bosses) do
-            local row = b.id and F.RUNLOG_ENCOUNTERS[b.id]
-            if type(row) == "table" and type(row[2]) == "string" then byEncounter[row[1] .. "\0" .. row[2]] = i end
-        end
-    end
+    local byEncounter = ByEncounter(run, F)
     local inst = type(run.inst) == "string" and run.inst:lower() or ""
     local hits, trash = {}, false
     for _, entry in ipairs(entries) do
-        local i = byEncounter[entry.dungeon .. "\0" .. entry.name] or (entry.npc and npcs[entry.npc])
-        if not i then
-            for _, n in ipairs(entry.names) do i = i or names[n] end
-        end
+        local i = Direct(entry, byEncounter, npcs, names)
         -- a boss that is part of another's fight: its loot is that boss's
         if not i and not entry.trash then i = NS.PartOfBoss(run, entry.npc, entry.name) end
         if entry.trash then
@@ -284,6 +353,53 @@ local function FromJournal(run, itemID, npcs, names)
     return nil
 end
 
+-- A corpse's creature against the Journal's boss lists. No creature's death is
+-- reported to an addon on WoW Forever, so a corpse says whose it is this way.
+--   index        the session's kill it is
+--   nil, true    a boss of the Journal's under a name the game has no fight of,
+--                and not part of another boss's fight: the kill is under another
+--                name, or the game has no encounter for it
+--   nil, false   a boss of the Journal's that the session has no kill for
+--   nil          not a boss the Journal lists
+function NS.BossOfCreature(run, npc)
+    local index, F = JournalIndex()
+    local list = index and npc and index.byNpc[npc]
+    if not (list and run) then return nil end
+    local npcs, names = Identities(run)
+    local byEncounter = ByEncounter(run, F)
+    for _, entry in ipairs(list) do
+        local i = Direct(entry, byEncounter, npcs, names)
+        if i then return i end
+    end
+    local x = ExtraOf(npc)
+    return nil, (x and not x.own and not x.partOf) or false
+end
+
+-- The newest kill of the session's own instance that the Journal has no boss
+-- for (not by its encounter, not by name) and that no corpse has been kept
+-- for. A fight the game calls something else than the Journal calls its boss
+-- ("Sylvestris and Stormwraith" for "Sylvestris Dusksong") is such a kill
+-- until the boss's corpse has been opened.
+function NS.UnlistedKill(run)
+    local index, F = JournalIndex()
+    if not (index and run) then return nil end
+    local npcs, names = Identities(run)
+    local byEncounter = ByEncounter(run, F)
+    local listed = {}
+    for _, entry in ipairs(index.bosses) do
+        local i = Direct(entry, byEncounter, npcs, names)
+        if i then listed[i] = true end
+    end
+    for guid, i in pairs(run.guids or {}) do
+        if NpcOf(guid) then listed[i] = true end
+    end
+    for i = #run.bosses, 1, -1 do
+        local b = run.bosses[i]
+        if not listed[i] and not b.lone and not b.inst then return i end
+    end
+    return nil
+end
+
 ---------------------------------------------------------
 --  SECTION: Questie and ItemTree: creatures that drop the item
 ---------------------------------------------------------
@@ -298,7 +414,7 @@ local function ByCreatures(run, ids, npcs, names, nameOf)
             local i = npcs[id]
             if not i and nameOf and count <= WORLD_DROP then
                 local name = nameOf(id)
-                if type(name) == "string" then i = names[name:lower()] end
+                i = Named(names, name)
             end
             if i then hits[i] = true end
         end

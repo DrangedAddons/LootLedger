@@ -5596,6 +5596,133 @@ do
 end
 
 ---------------------------------------------------------
+--  A boss's corpse, with no creature's death reported
+---------------------------------------------------------
+-- WoW Forever reports players' deaths only. A raid the game's encounter table
+-- doesn't list, with fights named otherwise than Dungeon Journal's bosses.
+do
+    local keepJ, keepQ, keepT, keepMethod, keepDB = ForeverDungeonJournal_NS, QuestieLoader, ItemTree, LOOT_METHOD, db.lootDB
+    QuestieLoader, ItemTree, LOOT_METHOD, db.lootDB = nil, nil, "group", true
+    local J = {
+        DB = { ["Summit Test"] = { raidPage = true, bosses = {
+            { name = "Bandalar", npcID = 249790, loot = { { 78001, "Bandalar Thing", "Fist", 4 } } },
+            { name = "Old Gloomlurker", npcID = 250070, loot = { { 78002, "Gloom Thing", "Axe", 4 } } },
+            { name = "Sylvestris Dusksong", npcID = 257638, loot = { { 78003, "Dusk Thing", "Staff", 4 } } },
+            { name = "Council of Thorns", groupNpcIDs = { 250082, 250084 }, loot = { { 78004, "Thorn Thing", "Ring", 4 } } },
+            { name = "Trash Drops", trash = true, loot = { { 78009, "Summit Trash", "Legs", 4 } } },
+        } } },
+    }
+    ForeverDungeonJournal_NS = J
+    Check(NS.Named({ bandalar = 7 }, "Bandalar, Summit Guardian") == 7 and NS.Named({ ["bandalar, summit guardian"] = 3 }, "Bandalar, Summit Guardian") == 3
+        and NS.Named({ sneed = 1 }, "Sneed's Shredder") == nil and NS.Named({}, nil) == nil,
+        "corpse: a name counts with and without its title after a comma, and not by its first word")
+    Enter(nil)
+    Enter({ name = "Summit Test", kind = "raid", map = 9901 })
+    local r = NS.CurrentRun()
+    -- a fight somebody dies in, the boss's own death never reported
+    local function Fight(id, name)
+        FireEvent("ENCOUNTER_START", id, name, 1, 20)
+        FireEvent("UNIT_DIED", "Player-6801-000F8276")
+        FireEvent("ENCOUNTER_END", id, name, 1, 20, 1)
+        FireEvent("BOSS_KILL", id, name)
+        FlushTimers()
+    end
+    local function Mine(id, name)
+        Chat("You receive loot: " .. L(4, id, name) .. ".")
+        return r.loot[#r.loot]
+    end
+    local function Theirs(id, name)
+        Chat("Alice-Dawn receives loot: " .. L(4, id, name) .. ".")
+        return r.loot[#r.loot]
+    end
+    local function Corpse(guid, id, name)
+        Window({ { link = L(4, id, name), q = 4, guid = guid } })
+        return Mine(id, name)
+    end
+    TARGET = nil
+
+    Fight(3337, "Bandalar, Summit Guardian")
+    Check(#r.bosses == 1 and next(r.guids) == nil, "corpse: a player's death during a fight is not kept as the boss's")
+    Check(NS.BossNpc(r, 1) == 249790, "corpse: the Journal's boss is found for a fight named with a title")
+    Wait(600)
+    local e = Theirs(78001, "Bandalar Thing")
+    Check(e.src == "boss" and e.boss == 1 and e.db == "Dungeon Journal" and not e.guess,
+        "corpse: an item of the Journal's \"Bandalar\" is the fight \"Bandalar, Summit Guardian\"'s, ten minutes on and looted by someone else")
+    e = Theirs(78009, "Summit Trash")
+    Check(e.src == "trash" and e.db == "Dungeon Journal", "corpse: the raid's trash list still says trash")
+    local c1 = G(9901, 1, 249790, 1)
+    e = Corpse(c1, 78100, "Unlisted Epic")
+    Check(e.src == "boss" and e.boss == 1 and not e.guess and not e.db and r.guids[c1] == 1,
+        "corpse: ten minutes after a fight somebody died in, the boss's corpse is the boss's, by its creature")
+
+    -- no loot list at all: the corpse's name
+    ForeverDungeonJournal_NS = nil
+    Fight(3401, "Varrox, the Bleak")
+    Wait(600)
+    local c2 = G(9901, 1, 555001, 2)
+    Look(c2, "Varrox")
+    e = Corpse(c2, 78101, "Varrox Thing")
+    Check(e.src == "boss" and e.boss == 2 and not e.guess and r.guids[c2] == 2,
+        "corpse: with no loot list installed, a corpse with the kill's name is the boss's")
+    TARGET = nil
+    Look(nil)
+    ForeverDungeonJournal_NS = J
+
+    -- the Journal's name for the boss is no fight of the game's
+    Fight(3340, "Sylvestris and Stormwraith")
+    Wait(600)
+    local early = Theirs(78003, "Dusk Thing")
+    Check(early.src == "trash" and not early.db, "corpse: before its corpse is opened, a boss under another name has no kill to take its item")
+    local c3 = G(9901, 1, 257638, 3)
+    Check(NS.UnlistedKill(r) == 3, "corpse: the newest kill the Journal has no boss for is the one named otherwise")
+    e = Corpse(c3, 78102, "Storm Thing")
+    Check(e.src == "boss" and e.boss == 3 and not e.guess and r.guids[c3] == 3,
+        "corpse: the Journal boss's corpse is filed under the fight the game names otherwise")
+    e = Theirs(78003, "Dusk Thing")
+    Check(e.src == "boss" and e.boss == 3 and e.db == "Dungeon Journal",
+        "corpse: and from then on the Journal's list for that boss is the fight's")
+    Check(NS.UnlistedKill(r) == nil, "corpse: a kill whose corpse is kept is not waiting for one any more")
+
+    -- drops already under Trash are looked up again
+    r.loot[#r.loot + 1] = { item = 78200, name = "Seen On Bandalar", q = 4, to = "Alice Dawn", src = "trash", mob = "Bandalar", t = NOW }
+    local byMob = r.loot[#r.loot]
+    r.loot[#r.loot + 1] = { item = 78201, name = "Before The Kill", q = 4, to = "Alice Dawn", src = "trash", mob = "Bandalar", t = r.bosses[1].t - 10 }
+    local before = r.loot[#r.loot]
+    r.loot[#r.loot + 1] = { item = 78009, name = "Summit Trash", q = 4, to = "Alice Dawn", src = "trash", db = "Dungeon Journal", t = NOW }
+    local listed = r.loot[#r.loot]
+    local moved = NS.RefileRecent()
+    Check(moved == 2 and early.src == "boss" and early.boss == 3 and early.db == "Dungeon Journal",
+        "refile: a drop under Trash that a loot list now places is moved to its boss (" .. tostring(moved) .. ")")
+    Check(byMob.src == "boss" and byMob.boss == 1 and byMob.mob == nil, "refile: so is one that was seen on a corpse with the kill's name")
+    Check(before.src == "trash" and listed.src == "trash" and NS.RefileRecent() == 0,
+        "refile: not a drop from before the kill, not one a loot list put under Trash, and nothing the second time")
+
+    -- a boss of the Journal's with no kill and no fight left to be: opening its corpse is the kill
+    local c4 = G(9901, 1, 250070, 4)
+    e = Corpse(c4, 78103, "Gloom Find")
+    Check(#r.bosses == 4 and r.bosses[4].lone and r.bosses[4].name == "Old Gloomlurker" and e.src == "boss" and e.boss == 4,
+        "corpse: a Journal boss with no kill of the session gets one when its corpse is opened")
+
+    -- a corpse nothing is known about, right after a fight somebody died in
+    Fight(3399, "Nameless Fight")
+    Wait(30)
+    e = Corpse(G(9901, 1, 300000, 5), 78104, "Nameless Thing")
+    Check(e.src == "boss" and e.boss == 5 and e.guess,
+        "corpse: a player's death doesn't stop an unknown corpse right after the kill from counting as the boss's, as a guess")
+    Wait(600)
+    e = Corpse(G(9901, 1, 300001, 6), 78105, "Late Trash")
+    Check(e.src == "trash", "corpse: an unknown corpse ten minutes later is trash")
+    Check(NS.captureError == nil and NS.lookupError == nil,
+        "corpse: no errors (" .. tostring(NS.captureError) .. ", " .. tostring(NS.lookupError) .. ")")
+
+    Enter(nil)
+    NS.DeleteRun(r)
+    ForeverDungeonJournal_NS, QuestieLoader, ItemTree, LOOT_METHOD, db.lootDB = keepJ, keepQ, keepT, keepMethod, keepDB
+    NS.RefreshHistory()
+    FlushTimers()
+end
+
+---------------------------------------------------------
 --  The grid's player order
 ---------------------------------------------------------
 do
