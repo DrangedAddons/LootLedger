@@ -6,7 +6,9 @@ writes <out>/<group>/<night> <instances>.xlsx with four sheets:
   Players by boss ..... a grid: everyone in the group down the side, the bosses
                         across the top, what each player got in the cells
   Loot by boss ........ every drop under the boss it came from, then trash
-  By player ........... who got what, and a count of what each player kept
+  By player ........... who got what, and a count of what each player kept:
+                        main spec, off spec, and Loot (both, or main spec alone
+                        when "Count off spec" is unticked in the game window)
   Disenchant and trash  what the disenchanter and the trash holder were given
 
 Usage: python export.py [--file LootLedger.lua] [--out folder] [--group name]
@@ -35,6 +37,8 @@ NIGHT_TURNS = 6  # the hour a new "night" starts, same as the addon
 HOW = {"need": "Need", "greed": "Greed", "dis": "Disenchant roll", "roll": "Won roll",
        "ml": "Master loot", "gargul": "Gargul", "loot": "Looted"}
 TAG = {"de": "Disenchant", "bank": "Trash holder"}
+SPEC = {"ms": "Main spec", "os": "Off spec"}
+OLD_PICK = {"ms": "Main spec", "os": "Off spec"}  # how 0.32 and 0.33 wrote a roll's kind
 QUALITY = ["Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary"]
 # item quality colours, darkened where the game's colour can't be read on white
 QUALITY_FONT = ["6B6B6B", "222222", "178A00", "0064C8", "9A2FE0", "E07000"]
@@ -225,6 +229,45 @@ def shown(e, floor, ignored=(), recipe_floor=None):
     return q >= floor
 
 
+# ---------------------------------------------------------------------------
+#  Main spec and off spec (the addon's NS.IsOffSpec, Core.lua)
+# ---------------------------------------------------------------------------
+def pick_label(e):
+    """The name of the roll type a drop was won on in a loot master's roll."""
+    pick = e.get("pick")
+    return OLD_PICK.get(pick, pick) if isinstance(pick, str) else None
+
+
+def off_spec_types(db):
+    """The names of the roll types that are for off spec loot (Settings, "What
+    a /roll means"). One saved before that was asked is off spec by its name."""
+    rows = [t for t in as_list(db.get("rollTypes")) if isinstance(t, dict) and isinstance(t.get("label"), str)]
+    if not rows:
+        return {"Off spec"}
+    out = set()
+    for t in rows:
+        off = t.get("off")
+        if off is None:
+            off = re.sub(r"[\s\-]", "", t["label"].lower()) in ("offspec", "os")
+        if off:
+            out.add(t["label"])
+    return out
+
+
+def is_off_spec(e, off_types):
+    """The mark set by hand first, then the roll type, then Gargul's award.
+    Everything else is main spec: the game's own rolls and plain loot don't say."""
+    if e.get("spec") == "os":
+        return True
+    if e.get("spec") == "ms":
+        return False
+    if e.get("how") == "roll":
+        return pick_label(e) in off_types
+    if e.get("how") == "gargul":
+        return bool(e.get("os")) or str(e.get("note") or "").startswith("off spec")
+    return False
+
+
 def collect(db, only_group=None, only_night=None, every=False):
     """{(group name, night): [(run, [entries of that night])]}, runs oldest first.
     every: also the drops below the quality picked in the game window."""
@@ -287,7 +330,9 @@ def sections(run, entries, night):
 # ---------------------------------------------------------------------------
 #  Writing a workbook
 # ---------------------------------------------------------------------------
-def write_book(path, group_name, night, parts):
+def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=True):
+    """off_types: the roll types that are for off spec loot. count_os: whether
+    off spec loot is in a player's Loot count (the window's "Count off spec")."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -301,6 +346,7 @@ def write_book(path, group_name, night, parts):
     boss_font, boss_fill = Font(bold=True, color="FFD100", size=12), fill("3A3A45")
     run_font, run_fill = Font(bold=True, color="FFFFFF", size=12), fill("7A5C00")
     tag_fill = {"de": fill("E8DAF7"), "bank": fill("FFF1C2")}
+    spec_fill = fill("DCE9FF")
     grey = Font(color="808080", italic=True)
 
     def header(ws, row, names, widths):
@@ -328,7 +374,28 @@ def write_book(path, group_name, night, parts):
 
     def how_text(e):
         text = HOW.get(e.get("how") or "loot", str(e.get("how")))
+        if e.get("how") == "roll" and pick_label(e):
+            text = "%s roll" % pick_label(e)  # the roll type, as the game window names it
         return text + " (not looted yet)" if e.get("wait") else text
+
+    def spec_of(e):
+        """"ms" or "os"; None for what is nobody's loot (disenchanted, held as trash loot)."""
+        if e.get("tag"):
+            return None
+        return "os" if is_off_spec(e, off_types) else "ms"
+
+    def spec_cell(ws, row, col, e):
+        spec = spec_of(e)
+        c = ws.cell(row=row, column=col, value=SPEC.get(spec, ""))
+        if spec == "os":
+            c.fill = spec_fill
+        return c
+
+    def counts(e):
+        spec = spec_of(e)
+        return spec == "ms" or (spec == "os" and count_os)
+
+    loot_is = "Loot = main spec + off spec" if count_os else "Loot = main spec only (Count off spec is unticked in the game window)"
 
     def note_text(e):
         bits = []
@@ -361,7 +428,8 @@ def write_book(path, group_name, night, parts):
     ws.title = "Players by boss"
     ws["A1"] = title
     ws["A1"].font = Font(bold=True, size=14)
-    ws["A2"] = "Loot = drops not disenchanted or held as trash loot (held). Disenchanted drops have their own row, with who they went to."
+    ws["A2"] = ("%s, without what was disenchanted or held as trash loot (held). Disenchanted drops have their own row, "
+                "with who they went to." % loot_is)
     ws["A2"].font = Font(color="606060")
     ws.column_dimensions["A"].width = 24
     ws.column_dimensions["B"].width = 11
@@ -400,7 +468,7 @@ def write_book(path, group_name, night, parts):
                 p = people.setdefault(who, {"cls": None, "cells": {}, "kept": 0})
                 p["cls"] = p["cls"] or e.get("cls")
                 p["cells"].setdefault(n, []).append(e)
-                if not e.get("tag"):
+                if counts(e):
                     p["kept"] += 1
         order = [(who, people[who]) for who in sorted(people, key=str.lower)]
         if sent["cells"]:
@@ -422,6 +490,8 @@ def write_book(path, group_name, night, parts):
                         text += " (%s)" % (e.get("to") or "?")
                     elif e.get("tag"):
                         text += " (held)"
+                    elif spec_of(e) == "os":
+                        text += " (off spec)"
                     blocks.append(TextBlock(InlineFont(color=QUALITY_FONT[q], b=q >= 3 and not e.get("tag")),
                                             text + (chr(10) if i < len(drops) - 1 else "")))
                 c = ws.cell(row=row, column=4 + n)
@@ -445,8 +515,8 @@ def write_book(path, group_name, night, parts):
     ws["A1"].font = Font(bold=True, size=14)
     ws["A2"] = "%s  |  %d bosses  |  %d drops" % (", ".join(instances), kills, len(all_rows))
     ws["A2"].font = Font(color="606060")
-    cols = ["Time", "Item", "Qty", "Received by", "Class", "How", "Roll", "Marked", "Note"]
-    widths = [8, 36, 6, 24, 11, 22, 7, 14, 34]
+    cols = ["Time", "Item", "Qty", "Received by", "Class", "How", "Roll", "Spec", "Marked", "Note"]
+    widths = [8, 36, 6, 24, 11, 22, 7, 11, 14, 34]
     header(ws, 4, cols, widths)
     ws.freeze_panes = "A5"
     row = 5
@@ -480,13 +550,14 @@ def write_book(path, group_name, night, parts):
                 class_cell(ws, row, 5, e)
                 ws.cell(row=row, column=6, value=how_text(e))
                 ws.cell(row=row, column=7, value=e.get("roll"))
-                m = ws.cell(row=row, column=8, value=TAG.get(e.get("tag") or "", ""))
+                spec_cell(ws, row, 8, e)
+                m = ws.cell(row=row, column=9, value=TAG.get(e.get("tag") or "", ""))
                 if e.get("tag") in tag_fill:
                     m.fill = tag_fill[e["tag"]]
                 text = note_text(e)
                 if not boss and e.get("mob"):
                     text = ", ".join(x for x in (e["mob"], text) if x)
-                ws.cell(row=row, column=9, value=text).font = Font(color="606060")
+                ws.cell(row=row, column=10, value=text).font = Font(color="606060")
                 for col in range(1, len(cols) + 1):
                     ws.cell(row=row, column=col).border = line
                 row += 1
@@ -499,32 +570,36 @@ def write_book(path, group_name, night, parts):
     ws = wb.create_sheet("By player")
     ws["A1"] = title
     ws["A1"].font = Font(bold=True, size=14)
-    ws["A2"] = "Loot = drops not marked for disenchanting or as held trash loot"
+    ws["A2"] = "%s. Drops marked for disenchanting or as held trash loot are nobody's loot." % loot_is
     ws["A2"].font = Font(color="606060")
     players = OrderedDict()
     for run, e in sorted(all_rows, key=lambda x: ((x[1].get("to") or "").lower(), x[1].get("t") or 0)):
         players.setdefault(e.get("to") or "?", []).append((run, e))
-    header(ws, 4, ["Player", "Class", "Loot", "Item", "From", "How", "Roll", "Marked", "Time"],
-           [24, 11, 7, 36, 26, 22, 7, 14, 8])
+    header(ws, 4, ["Player", "Class", "Loot", "Main spec", "Off spec", "Item", "From", "How", "Roll", "Spec", "Marked", "Time"],
+           [24, 11, 7, 10, 9, 36, 26, 22, 7, 11, 14, 8])
     ws.freeze_panes = "A5"
     row = 5
     for player, rows in players.items():
-        kept = sum(1 for _, e in rows if not e.get("tag"))
+        main = sum(1 for _, e in rows if spec_of(e) == "ms")
+        off = sum(1 for _, e in rows if spec_of(e) == "os")
         for n, (run, e) in enumerate(rows):
             if n == 0:
                 ws.cell(row=row, column=1, value=player).font = Font(bold=True)
                 class_cell(ws, row, 2, e)
-                ws.cell(row=row, column=3, value=kept)
-            item_cell(ws, row, 4, e)
-            ws.cell(row=row, column=5, value=source_text(run, e))
-            ws.cell(row=row, column=6, value=how_text(e))
-            ws.cell(row=row, column=7, value=e.get("roll"))
-            m = ws.cell(row=row, column=8, value=TAG.get(e.get("tag") or "", ""))
+                ws.cell(row=row, column=3, value=main + (off if count_os else 0)).font = Font(bold=True)
+                ws.cell(row=row, column=4, value=main)
+                ws.cell(row=row, column=5, value=off)
+            item_cell(ws, row, 6, e)
+            ws.cell(row=row, column=7, value=source_text(run, e))
+            ws.cell(row=row, column=8, value=how_text(e))
+            ws.cell(row=row, column=9, value=e.get("roll"))
+            spec_cell(ws, row, 10, e)
+            m = ws.cell(row=row, column=11, value=TAG.get(e.get("tag") or "", ""))
             if e.get("tag") in tag_fill:
                 m.fill = tag_fill[e["tag"]]
-            ws.cell(row=row, column=9, value=when(e.get("t")).strftime("%H:%M"))
+            ws.cell(row=row, column=12, value=when(e.get("t")).strftime("%H:%M"))
             row += 1
-        for col in range(1, 10):
+        for col in range(1, 13):
             ws.cell(row=row - 1, column=col).border = line
 
     # ---- Disenchant and trash ----
@@ -587,7 +662,9 @@ def main():
         return 1
     print("Reading %s" % path)
     print("  last written %s" % datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M"))
-    nights = collect(read_saved(path), args.group, args.night, args.all)
+    db = read_saved(path)
+    nights = collect(db, args.group, args.night, args.all)
+    off_types, count_os = off_spec_types(db), db.get("countOffSpec") is not False
     if not nights:
         print("Nothing recorded yet" + (" for that group or night." if args.group or args.night else "."))
         return 0
@@ -600,7 +677,7 @@ def main():
             label = "%s and %d more" % (instances[0], len(instances) - 1)
         target = os.path.join(args.out, clean_name(group_name), "%s %s.xlsx" % (night.isoformat(), clean_name(label)))
         try:
-            n = write_book(target, group_name, night, parts)
+            n = write_book(target, group_name, night, parts, off_types, count_os)
         except PermissionError:
             print("  SKIPPED %s (is it open in Excel?)" % target)
             continue

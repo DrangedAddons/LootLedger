@@ -31,7 +31,9 @@ function NS.Sections(run)
 end
 
 local COLUMNS = { "Night", "Time", "Group", "Instance", "Source", "Boss or mob", "Item", "Item ID", "Qty",
-    "Quality", "Received by", "Class", "How", "Roll", "Marked", "Note" }
+    "Quality", "Received by", "Class", "How", "Roll", "Marked", "Note", "Spec" }
+-- Spec is last so that the columns before it are where they always were, for
+-- a sheet the table is pasted into night after night.
 
 local function Cell(v)
     if v == nil then return "" end
@@ -53,13 +55,18 @@ function NS.TableText(runs, night)
             for _, e in ipairs(s.loot) do
                 if not night or NS.Night(e.t) == night then
                     local how = NS.HOW[e.how or "loot"] or e.how
+                    -- a loot master's roll: its roll type, as the window names it
+                    if e.how == "roll" and e.pick and NS.RollPickLabel then how = NS.RollPickLabel(e.pick) .. " roll" end
                     if e.wait then how = how .. " (not looted yet)" end
+                    -- main spec or off spec; nothing for what is nobody's loot
+                    local spec = (not e.tag) and (NS.IsOffSpec(e) and "Off spec" or "Main spec") or ""
                     local row = {
                         NS.Night(e.t), date("%H:%M", e.t), group and group.name or "", (s.boss and s.boss.inst) or e.inst or run.inst,
                         s.boss and "Boss" or "Trash", s.boss and (s.boss.name .. (e.guess and " ?" or "")) or (e.mob or ""),
                         NS.ItemName(e), e.item, e.n or 1, NS.QUALITY[e.q or 1] or "",
                         e.to or "", ClassName(e.cls), how, e.roll or "", e.tag and NS.TAG[e.tag] or "",
                         e.note or (e.from and ("picked up by " .. e.from) or ""),
+                        spec,
                     }
                     for i = 1, #COLUMNS do row[i] = Cell(row[i]) end
                     lines[#lines + 1] = table.concat(row, "\t")

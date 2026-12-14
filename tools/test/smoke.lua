@@ -952,6 +952,34 @@ local text, n = NS.TableText({ run })
 Check(n == 7 and text:find("Night\tTime\tGroup", 1, true) and text:find("\tRaid Team\tMolten Core\tBoss\tLucifron\tArcanist Boots\t16800\t", 1, true),
     "the table text has a header and a row per drop")
 Check(text:find("\tAlice Dawn\tMage\tGargul\t77\t\t", 1, true) and text:find("\tDisenchant\t", 1, true), "with the roll and the marks")
+;(function()
+    local head = text:match("^[^\n]*")
+    local lines, main, off, none = {}, 0, 0, 0
+    for line in text:gmatch("[^\n]+") do lines[#lines + 1] = line end
+    for i = 2, #lines do
+        local last = lines[i]:match("\t([^\t]*)$")
+        if last == "Main spec" then main = main + 1 elseif last == "Off spec" then off = off + 1 elseif last == "" then none = none + 1 end
+    end
+    local tagged = 0
+    for _, e in ipairs(run.loot) do
+        if e.tag then tagged = tagged + 1 end
+    end
+    Check(head:find("\tNote\tSpec$") and main + none == 7 and off == 0 and none == tagged,
+        "spec: the table's last column says main spec for each drop that is somebody's loot (" .. main .. ", " .. none .. ")")
+    local e
+    for _, x in ipairs(run.loot) do
+        if not x.tag then e = x break end
+    end
+    local keepHow, keepPick, keepSpec = e.how, e.pick, e.spec
+    e.how, e.pick = "roll", "Off spec"
+    local t2 = NS.TableText({ run })
+    Check(t2:find("\tOff spec roll\t", 1, true) and (t2:find("\tOff spec\n", 1, true) or t2:find("\tOff spec$")),
+        "spec: a drop won on an off spec roll names the roll type and is off spec")
+    e.how, e.pick, e.spec = keepHow, keepPick, "os"
+    t2 = NS.TableText({ run })
+    Check(t2:find("\tOff spec\n", 1, true) or t2:find("\tOff spec$"), "spec: and so is one marked by hand")
+    e.spec = keepSpec
+end)()
 local _, nightOnly = NS.TableText({ run }, NS.Night(run.start))
 Check(nightOnly == 6, "a night's table leaves out the next evening's drop")
 NS.ShowExport({ run }, nil, "Molten Core")

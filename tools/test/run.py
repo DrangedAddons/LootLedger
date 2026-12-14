@@ -94,6 +94,59 @@ else:
         check("Tessa Quill" in marked and "Bob Stonefist" in marked, "the third sheet lists both holders")
         players = [row[0].value for row in wb["By player"].iter_rows(min_row=5) if row[0].value]
         check(players == sorted(players, key=str.lower) and len(players) >= 3, "players listed once each, in order")
+        check("Spec" in [c.value for c in wb["Loot by boss"][4]] and "Main spec" in flat, "spec: the drops say main spec or off spec")
+
+    # Main spec and off spec, on made-up data: what is off spec, and how it is counted.
+    sys.path.insert(0, ROOT + "/tools")
+    import export as ex
+
+    off = ex.off_spec_types({"rollTypes": [{"max": 100, "label": "Main spec", "off": False}, {"max": 99, "label": "Off spec"},
+                                           {"max": 98, "label": "Transmog", "off": True}, {"max": 97, "label": "OS", "off": False}]})
+    check(off == {"Off spec", "Transmog"} and ex.off_spec_types({}) == {"Off spec"},
+          "spec: the off spec roll types are read from the settings (%s)" % sorted(off))
+    t0 = 1796500000
+
+    def drop(name, **kw):
+        d = {"item": 1, "link": "|cffa335ee|Hitem:1|h[%s]|h|r" % name, "q": 4, "t": t0, "src": "trash"}
+        d.update(kw)
+        return d
+
+    loot = [drop("Main Win", to="Ann", how="roll", pick="Main spec", roll=90),
+            drop("Off Win", to="Ann", how="roll", pick="Off spec", roll=50),
+            drop("Old Off", to="Bea", how="roll", pick="os"),
+            drop("Mog", to="Bea", how="roll", pick="Transmog"),
+            drop("Gargul Off", to="Cy", how="gargul", os=True),
+            drop("Gargul Old", to="Cy", how="gargul", note="off spec, soft reserved"),
+            drop("Need Marked", to="Cy", how="need", spec="os"),
+            drop("Off Marked Main", to="Cy", how="roll", pick="Off spec", spec="ms"),
+            drop("Plain Need", to="Cy", how="need"),
+            drop("Dust", to="Dee", how="ml", tag="de")]
+    flags = [ex.is_off_spec(e, off) for e in loot]
+    check(flags == [False, True, True, True, True, True, True, False, False, False],
+          "spec: by the mark set by hand, then the roll type, then Gargul's award (%s)" % flags)
+    spec_run = {"inst": "Spec Test", "roster": {"Ann": "MAGE", "Bea": "PRIEST", "Cy": "ROGUE", "Dee": "DRUID"}, "bosses": [], "loot": loot}
+    for count in (True, False):
+        target = sheets + "/spec/count-%s.xlsx" % count
+        ex.write_book(target, "Spec Group", ex.night_of(t0), [(spec_run, {"name": "Spec Group"}, loot)], off, count)
+        wb = load_workbook(target)
+        rows = [[c.value for c in row] for row in wb["By player"].iter_rows(min_row=4)]
+        head = rows[0]
+        by = {r[0]: r for r in rows[1:] if r[0]}
+        want = {"Ann": (2 if count else 1, 1, 1), "Bea": (2 if count else 0, 0, 2), "Cy": (5 if count else 2, 2, 3), "Dee": (0, 0, 0)}
+        got = {name: tuple(by[name][2:5]) for name in want}
+        check(head[:5] == ["Player", "Class", "Loot", "Main spec", "Off spec"] and got == want,
+              "spec: By player has Main spec and Off spec, and Loot is %s (%s)" % ("both" if count else "main spec only", got))
+        at = head.index("Spec")
+        specs = [r[at] for r in rows[1:] if r[head.index("Item")]]
+        check(specs.count("Off spec") == 6 and specs.count("Main spec") == 3 and specs.count(None) + specs.count("") == 1,
+              "spec: each drop says which it is, and a disenchanted one neither (%s)" % specs)
+        boss = [[c.value for c in row] for row in wb["Loot by boss"].iter_rows(min_row=4)]
+        win = [r for r in boss if r[1] == "Off Win"][0]
+        check(boss[0][7] == "Spec" and win[5] == "Off spec roll" and win[7] == "Off spec", "spec: Loot by boss names the roll type and the spec")
+        grid = [[("" if c.value is None else str(c.value)) for c in row] for row in wb["Players by boss"].iter_rows(min_row=4)]
+        ann = [r for r in grid if r[0] == "Ann"][0]
+        check(ann[2] == ("2" if count else "1") and "Off Win (off spec)" in ann[3] and "Main Win (off spec)" not in ann[3],
+              "spec: the grid marks off spec drops, and its Loot follows the same count (%s)" % ann[2:4])
 
 print("FAILED" if bad else "ALL OK")
 sys.exit(1 if bad else 0)

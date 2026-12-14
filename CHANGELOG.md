@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.73.0
+
+/reload is enough for the game window. The spreadsheets read what the game saved, so /reload or log out before running Make spreadsheets.bat.
+
+- **Spreadsheets say main spec or off spec:**
+  - Loot by boss has a Spec column next to Roll: Main spec or Off spec for each drop, with off spec shaded blue. It is empty for a drop that was disenchanted or held as trash loot.
+  - By player has Main spec and Off spec counts next to Loot, and the same Spec column per drop. Loot is main spec plus off spec, or main spec only when Count off spec is unticked in the game window. The line under the title says which.
+  - Players by boss marks off spec drops with "(off spec)", and its Loot count follows the same setting.
+- **How names the roll type:** a drop won on a loot master's roll now reads "Main spec roll", "Off spec roll" or your own roll type's name, where it used to say "Won roll". In the spreadsheets and in the copied table.
+- **Copy run and Copy night:** the table has a Spec column. It is the last column, so the columns before it are where they were.
+
 ## 0.72.1
 
 /reload is enough.
