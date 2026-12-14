@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.72.1
+
+/reload is enough.
+
+- **Summary columns:** Loot, Main spec and Off spec are three columns now, always shown. Loot is what counts: main spec plus off spec with **Count off spec** ticked, main spec only with it unticked. The Loot heading no longer changes its name.
+- Click the Main spec heading to sort by it ("Most main spec" in Order players by).
+
 ## 0.72.0
 
 /reload is enough.

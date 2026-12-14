@@ -9,14 +9,15 @@
 -- sorts them. A phase runs
 -- until "New phase" is pressed; older phases stay in the dropdown. The sums
 -- come from Plan.lua. "Combine" counts other raid groups' loot along, for the
--- same players over the same dates. Off spec loot has a column of its own;
--- "Count off spec" says whether it is in the Loot column too.
+-- same players over the same dates. Main spec loot and off spec loot have a
+-- column each. Loot is what counts: both, or the main spec loot alone when
+-- "Count off spec" is unticked.
 local ADDON, NS = ...
 local UI = NS.UI
 
-local COL_NAME, COL_ROLE, COL_RUNS, COL_KEPT, COL_OS, COL_DE, COL_BANK = 28, 204, 300, 380, 450, 530, 630
+local COL_NAME, COL_ROLE, COL_RUNS, COL_KEPT, COL_MS, COL_OS, COL_DE, COL_BANK = 28, 204, 300, 376, 436, 510, 580, 674
 local ROLE_W = 94 -- room for two roles and the disenchanter: "Tank/Heal DE"
-local COL_NOTE = 720
+local COL_NOTE = 746
 local OS_HEX = "|cff66a6ff"
 
 -- The players' order. The grid's "Order players by" (db.gridSort) counts here
@@ -24,6 +25,7 @@ local OS_HEX = "|cff66a6ff"
 -- are this list's own (db.summarySort): by a column the grid doesn't have.
 local OWN = {
     { value = "runs", label = "Most sessions" },
+    { value = "ms", label = "Most main spec" },
     { value = "os", label = "Most off spec" },
     { value = "de", label = "Most disenchanted" },
     { value = "bank", label = "Most held" },
@@ -43,7 +45,7 @@ local function SetSort(v)
 end
 -- The heading each order belongs to (by class and by party have none), and
 -- what a click on a heading sorts by.
-local HEAD_OF = { name = "name", role = "role", most = "kept", least = "kept", runs = "runs", os = "os", de = "de", bank = "bank" }
+local HEAD_OF = { name = "name", role = "role", most = "kept", least = "kept", runs = "runs", ms = "ms", os = "os", de = "de", bank = "bank" }
 
 local function QualityNote(p)
     local parts = {}
@@ -184,7 +186,7 @@ function NS.SummaryPane(parent, width, height)
     local sortLabel = UI.Text(s, "Order players by", "GameFontNormalSmall")
     sortLabel:SetPoint("RIGHT", s.sort, "LEFT", -8, 0)
 
-    -- Off spec loot is always listed; ticked, it is counted as loot as well.
+    -- Off spec loot is always listed; ticked, it is in the Loot column as well.
     s.countOS = UI.Check(s, "Count off spec", NS.CountsOffSpec, function(on)
         NS.SetCountsOffSpec(on)
         s:Refresh()
@@ -192,7 +194,7 @@ function NS.SummaryPane(parent, width, height)
     s.countOS:SetPoint("LEFT", combine, "RIGHT", 10, 0)
     s.countOS:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:AddLine("Unticked: off spec loot is listed but not counted as loot.", 1, 1, 1)
+        GameTooltip:AddLine("Ticked: Loot is main spec plus off spec. Unticked: Loot is main spec only.", 1, 1, 1)
         GameTooltip:Show()
     end)
     s.countOS:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -229,10 +231,11 @@ function NS.SummaryPane(parent, width, height)
     Head("name", "Player", COL_NAME, 120, true)
     Head("role", "Role", COL_ROLE, ROLE_W)
     Head("runs", "Sessions", COL_RUNS, 70)
-    Head("kept", "Loot", COL_KEPT, 60)
-    Head("os", "Off spec", COL_OS, 70)
+    Head("kept", "Loot", COL_KEPT, 56)
+    Head("ms", "Main spec", COL_MS, 70)
+    Head("os", "Off spec", COL_OS, 66)
     Head("de", "Disenchanted", COL_DE, 90)
-    Head("bank", "Held", COL_BANK, 70)
+    Head("bank", "Held", COL_BANK, 64)
     s.count = UI.Text(s, "", "GameFontDisableSmall")
     s.count:SetPoint("TOPRIGHT", -16, -31)
 
@@ -251,10 +254,11 @@ function NS.SummaryPane(parent, width, height)
         if not row.runs then
             row.role = Cell(row, COL_ROLE, ROLE_W)
             row.runs = Cell(row, COL_RUNS, 70)
-            row.kept = Cell(row, COL_KEPT, 60)
-            row.os = Cell(row, COL_OS, 70)
+            row.kept = Cell(row, COL_KEPT, 56)
+            row.ms = Cell(row, COL_MS, 70)
+            row.os = Cell(row, COL_OS, 66)
             row.de = Cell(row, COL_DE, 90)
-            row.bank = Cell(row, COL_BANK, 70)
+            row.bank = Cell(row, COL_BANK, 64)
             row.note = UI.Text(row, "")
             row.note:SetPoint("LEFT", row, "LEFT", COL_NOTE, 0)
             row.note:SetPoint("RIGHT", row, "RIGHT", -6, 0)
@@ -316,7 +320,9 @@ function NS.SummaryPane(parent, width, height)
             row.divider:SetShown(item.first and true or false)
             row.runs:SetText(Num(p.runs))
             row.kept:SetText(p.kept > 0 and ("|cffffffff" .. p.kept .. "|r") or "|cff555555-|r")
-            row.os:SetText(p.os > 0 and (OS_HEX .. p.os .. "|r") or "|cff555555-|r")
+            row.ms:SetText(Num(p.ms))
+            -- greyed while it isn't part of Loot
+            row.os:SetText(p.os > 0 and ((NS.CountsOffSpec() and OS_HEX or "|cff5f7fa8") .. p.os .. "|r") or "|cff555555-|r")
             row.de:SetText(Num(p.de))
             row.bank:SetText(Num(p.bank))
             -- combined: how the total splits over the groups; else what quality it was
@@ -335,6 +341,7 @@ function NS.SummaryPane(parent, width, height)
         row.role:SetText("")
         row.runs:SetText("")
         row.kept:SetText("")
+        row.ms:SetText("")
         row.os:SetText("")
         row.de:SetText("")
         row.bank:SetText("")
@@ -398,10 +405,7 @@ function NS.SummaryPane(parent, width, height)
         local index = PhaseIndex()
         local people, sessions, others = NS.PhaseSummary(g, index)
         self.others = others
-        -- the Loot column is the main spec loot once off spec isn't counted
-        local counting = NS.CountsOffSpec()
         self.countOS:Refresh()
-        self.heads.kept.label = counting and "Loot" or "Main spec"
         combine:SetText(#others == 0 and "Combine" or ("Combined: +" .. #others))
         -- the order: that, then the name. A column's numbers: most first.
         local sort = SortMode()

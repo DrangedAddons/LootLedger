@@ -2009,15 +2009,15 @@ do
         local n = #r2.loot
         r2.loot[n + 1], r2.loot[n + 2] = os, ms
         local cy = By((NS.PhaseSummary(pg, 2)))["Cy Three"]
-        Check(NS.CountsOffSpec() and cy.kept == 3 and cy.all == 3 and cy.os == 1 and cy.q[4] == 3 and #cy.loot == 3,
+        Check(NS.CountsOffSpec() and cy.kept == 3 and cy.all == 3 and cy.ms == 2 and cy.os == 1 and cy.q[4] == 3 and #cy.loot == 3,
             "spec: off spec loot counts as loot until it is set not to, and is counted apart as well")
         NS.SetCountsOffSpec(false)
         cy = By((NS.PhaseSummary(pg, 2)))["Cy Three"]
-        Check(not NS.CountsOffSpec() and db.countOffSpec == false and cy.kept == 2 and cy.all == 3 and cy.os == 1 and cy.q[4] == 2 and cy.own == 2
+        Check(not NS.CountsOffSpec() and db.countOffSpec == false and cy.kept == 2 and cy.all == 3 and cy.ms == 2 and cy.os == 1 and cy.q[4] == 2 and cy.own == 2
             and #cy.loot == 3, "spec: set not to count, it is out of the loot count and still listed")
         NS.SetOffSpec(r2.loot[1], true)
         cy = By((NS.PhaseSummary(pg, 2)))["Cy Three"]
-        Check(cy.kept == 1 and cy.os == 2, "spec: a drop marked by hand follows")
+        Check(cy.kept == 1 and cy.ms == 1 and cy.os == 2, "spec: a drop marked by hand follows")
         NS.SetOffSpec(r2.loot[1], false)
         Check(NS.Counts(ms) and not NS.Counts(os), "spec: (which drops count)")
         NS.SetCountsOffSpec(true)
@@ -2159,18 +2159,25 @@ do
             end
         end
         pane:Refresh()
-        local cy = Cy()
-        Check(pane.countOS:GetChecked() and pane.heads.kept.label == "Loot" and pane.heads.os.label == "Off spec"
-            and pane.count:GetText() == "2 sessions, 4 loot" and cy.kept == 2 and cy.os == 1,
-            "spec: the summary has an Off spec column, and off spec loot counts as loot to begin with")
+        local cy, at = Cy()
+        local row = pane.list.rows[at]
+        Check(pane.countOS:GetChecked() and pane.heads.kept.label == "Loot" and pane.heads.ms.label == "Main spec" and pane.heads.os.label == "Off spec"
+            and pane.count:GetText() == "2 sessions, 4 loot" and cy.kept == 2 and cy.ms == 1 and cy.os == 1,
+            "spec: the summary has a Main spec and an Off spec column, and Loot is both to begin with")
+        Check(row.kept:GetText():find("2", 1, true) and row.ms:GetText() == "1" and row.os:GetText():find("1", 1, true),
+            "spec: a player's line has the three numbers")
         NS.SetCountsOffSpec(false)
         pane:Refresh()
-        cy = Cy()
-        Check(not pane.countOS:GetChecked() and pane.heads.kept.label == "Main spec" and cy.kept == 1 and cy.os == 1
+        cy, at = Cy()
+        row = pane.list.rows[at]
+        Check(not pane.countOS:GetChecked() and pane.heads.kept.label == "Loot" and cy.kept == 1 and cy.ms == 1 and cy.os == 1
+            and row.kept:GetText():find("1", 1, true) and row.ms:GetText() == "1" and row.os:GetText():find("1", 1, true)
             and pane.count:GetText() == "2 sessions, 3 loot, 1 off spec not counted",
-            "spec: Count off spec unticked, the Loot column is the main spec loot (" .. tostring(pane.count:GetText()) .. ")")
+            "spec: Count off spec unticked, Loot is the main spec loot and both columns stay (" .. tostring(pane.count:GetText()) .. ")")
+        pane.heads.ms:Click("LeftButton")
+        Check(db.summarySort == "ms" and pane.heads.ms.text:GetText():find(" v", 1, true), "spec: the Main spec heading sorts by it")
         pane.heads.os:Click("LeftButton")
-        local _, at = Cy()
+        cy, at = Cy()
         Check(db.summarySort == "os" and at == 1 and pane.heads.os.text:GetText():find(" v", 1, true), "spec: the Off spec heading sorts by it")
         pane.list.rows[1]:Click("LeftButton")
         local line
@@ -2455,8 +2462,8 @@ do
         and pane.sort.text:GetText() == "Least loot", "summary: Kept again is least first")
     -- from the dropdown: by class, and by the layout's parties with a line between them
     pane.sort:Click("LeftButton")
-    Check(FindMenu():IsShown() and #FindMenu().data == 10 and FindMenu().data[1].value == "role" and FindMenu().data[8].value == "os"
-        and FindMenu().data[10].value == "bank",
+    Check(FindMenu():IsShown() and #FindMenu().data == 11 and FindMenu().data[1].value == "role" and FindMenu().data[8].value == "ms"
+        and FindMenu().data[9].value == "os" and FindMenu().data[11].value == "bank",
         "summary: the dropdown has the grid's orders and the list's own")
     FindMenu().onPick("class")
     FlushTimers()

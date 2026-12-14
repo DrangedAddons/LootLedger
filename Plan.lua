@@ -829,7 +829,7 @@ end
 -- who received something. kept = loot that is theirs and counts; de and bank =
 -- what they were handed as disenchanter or trash holder. loot = { e, run,
 -- group }, oldest first (group: set when the drop is from another raid group).
--- all = everything that is theirs, os = how much of that is off spec loot.
+-- all = everything that is theirs: ms of it main spec loot, os off spec loot.
 -- Off spec loot is in kept (and q, own, from) unless it is set not to count
 -- (NS.CountsOffSpec): then kept is the main spec loot.
 -- With other groups counted along (NS.AlsoGroups), their sessions of the same
@@ -841,7 +841,7 @@ function NS.PhaseSummary(g, index)
     local function Person(name, cls, member)
         local p = by[name]
         if not p then
-            p = { name = name, kept = 0, all = 0, os = 0, own = 0, de = 0, bank = 0, runs = 0, q = {}, from = {}, loot = {},
+            p = { name = name, kept = 0, all = 0, ms = 0, os = 0, own = 0, de = 0, bank = 0, runs = 0, q = {}, from = {}, loot = {},
                 role = NS.RaidRole(g, name) }
             by[name] = p
             out[#out + 1] = p
@@ -859,7 +859,7 @@ function NS.PhaseSummary(g, index)
         else
             p.all = p.all + 1
             local off = NS.IsOffSpec(e)
-            if off then p.os = p.os + 1 end
+            if off then p.os = p.os + 1 else p.ms = p.ms + 1 end
             if not off or NS.CountsOffSpec() then
                 p.kept = p.kept + 1
                 p.q[e.q or 1] = (p.q[e.q or 1] or 0) + 1
