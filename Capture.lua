@@ -1033,7 +1033,12 @@ function NS.GargulAward(a)
         end
     end
     if e then
-        e.to, e.cls = a.to, NS.ClassOf(a.to) or (e.to == a.to and e.cls) or nil
+        -- given to another player by hand since this award (History.lua): that
+        -- stands until Gargul names somebody else
+        if not (e.moved and e.moved == a.to and e.gl == a.gl) then
+            e.to, e.cls = a.to, NS.ClassOf(a.to) or (e.to == a.to and e.cls) or nil
+            e.moved = nil
+        end
         e.how, e.roll, e.gl, e.note = "gargul", a.roll or e.roll, a.gl, a.note
         e.tag = a.de and "de" or NS.TagFor(r, e)
         if db.chat then
@@ -1055,7 +1060,7 @@ function NS.GargulUnaward(checksum)
             if e.gl == checksum then
                 if e.from then
                     e.to, e.how, e.roll, e.tag = e.from, e.was, e.wasRoll, e.wasTag or nil
-                    e.cls = NS.ClassOf(e.to)
+                    e.cls, e.moved = NS.ClassOf(e.to), nil
                     e.from, e.was, e.wasRoll, e.wasTag, e.gl, e.note = nil, nil, nil, nil, nil, nil
                 else
                     table.remove(r.loot, i)

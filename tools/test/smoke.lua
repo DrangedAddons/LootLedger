@@ -916,17 +916,19 @@ Check(heads == 2 and drops == 7 and trashAt == 7, "one boss section, then trash,
 Check(lootList.rows[2].who:GetText():find("Alice Dawn") and lootList.rows[2].how:GetText() == "Master loot",
     "a drop row shows who and how")
 lootList.rows[2]:GetScript("OnEnter")(lootList.rows[2])
--- right-click a boss drop: marks, one entry to move it by hand (the fallback
--- of 0.70.0; its list of bosses is a second menu), ignore, delete
+-- right-click a boss drop: marks, an entry to move it to a boss by hand (the
+-- fallback of 0.70.0) and one to give it to another player (0.71.0), each with
+-- its list in a second menu, then ignore, delete
 lootList.rows[2]:Click("RightButton")
 local menu = FindMenu()
 local moves = 0
 for _, item in ipairs(menu.data) do
     if tostring(item.label):find("Move to", 1, true) or item.value == "trash" or type(item.value) == "number" then moves = moves + 1 end
 end
-Check(menu and menu:IsShown() and #menu.data == 5 and menu.data[1].value == "de" and menu.data[2].value == "bank" and menu.data[3].value == "move"
-    and menu.data[3].label == "Move to boss" and menu.data[4].value == "ignore" and menu.data[5].value == "delete" and moves == 1,
-    "right-click opens the drop's menu: marks, Move to boss, ignore, delete")
+Check(menu and menu:IsShown() and #menu.data == 6 and menu.data[1].value == "de" and menu.data[2].value == "bank" and menu.data[3].value == "move"
+    and menu.data[3].label == "Move to boss" and menu.data[4].value == "who" and menu.data[4].label == "Move to player"
+    and menu.data[5].value == "ignore" and menu.data[6].value == "delete" and moves == 2,
+    "right-click opens the drop's menu: marks, Move to boss, Move to player, ignore, delete")
 local moved = rows[2].e
 menu.onPick("ignore")
 FlushTimers()
@@ -5734,6 +5736,121 @@ do
     for _, item in ipairs(FindMenu().data) do has = has or item.value == "move" end
     Check(not has, "move: a session with no kill has nowhere to move a drop")
     NS.UI.CloseMenu()
+
+    -- to another player
+    ;(function()
+        local run = { group = 0, inst = "Hand Test", bosses = {}, guids = {}, loot = {},
+            roster = { ["Alice Dawn"] = "MAGE", ["Bob Stonefist"] = "WARRIOR", ["Cara Vale"] = false } }
+        local d = { item = 78300, name = "Wrong Hands", q = 4, to = "Bob Stonefist", cls = "WARRIOR", how = "need", roll = 96, src = "trash", t = NOW }
+        run.loot[1] = d
+        run.loot[2] = { item = 78301, name = "Outsider's", q = 4, to = "Dana Outsider", cls = "ROGUE", how = "loot", src = "trash", t = NOW }
+        run.loot[3] = { item = 78302, name = "Dust", q = 4, to = "Disenchanted", how = "gargul", tag = "de", src = "trash", t = NOW }
+        local players, names = NS.MovePlayers(run, d), {}
+        for i, x in ipairs(players) do names[i] = x.value end
+        Check(table.concat(names, ", ") == "Alice Dawn, Bob Stonefist, Cara Vale, Dana Outsider",
+            "player: the list is the session's players and whoever holds a drop, by name (" .. table.concat(names, " | ") .. ")")
+        Check(players[1].label == "|c" .. NS.ClassColor("MAGE") .. "Alice Dawn|r" and players[4].label:find(NS.ClassColor("ROGUE"), 1, true),
+            "player: each name in its class colour")
+        NS.UI.CloseMenu()
+        NS.EntryMenu(run, d)
+        local m, at, boss = FindMenu(), nil, false
+        for i, item in ipairs(m.data) do
+            if item.value == "who" then at = i end
+            boss = boss or item.value == "move"
+        end
+        Check(m:IsShown() and at == 3 and m.data[3].label == "Move to player" and not boss,
+            "player: a drop's menu has Move to player, also in a session with no kill")
+        local pick = m.onPick
+        NS.UI.CloseMenu()
+        pick("who")
+        m = FindMenu()
+        Check(m:IsShown() and #m.data == 4 and m.selected and m.selected.value == "Bob Stonefist",
+            "player: it opens the list of players, with the one who has the drop marked")
+        pick = m.onPick
+        NS.UI.CloseMenu()
+        pick("Alice Dawn")
+        FlushTimers()
+        Check(d.to == "Alice Dawn" and d.cls == "MAGE" and d.moved == "Bob Stonefist" and d.how == "need" and d.roll == 96
+            and d.src == "trash" and not d.hand, "player: picking one gives them the drop; how it was got and its boss stay")
+        NS.EntryTip(UIParent, run, d)
+        local text = ""
+        for _, line in ipairs(NS.EntryTipState().lines) do text = text .. tostring(line[1]) .. "\n" end
+        Check(text:find("Alice Dawn", 1, true) and text:find("Moved by hand from |c" .. NS.ClassColor("WARRIOR") .. "Bob Stonefist|r.", 1, true),
+            "player: the tooltip says whose it was, in their class colour")
+        TIP = nil
+        NS.EntryTipState():Hide()
+        Check(NS.MoveToPlayer(run, d, "Cara Vale") and d.to == "Cara Vale" and d.cls == nil and d.moved == "Bob Stonefist",
+            "player: moved on, it is still known whose it was first")
+        Check(NS.MoveToPlayer(run, d, "Dana Outsider") and d.cls == "ROGUE", "player: a holder off the roster has the class of their other drop")
+        Check(NS.MoveToPlayer(run, d, "Bob Stonefist") and d.to == "Bob Stonefist" and d.cls == "WARRIOR" and d.moved == nil,
+            "player: given back, nothing says it was moved")
+        Check(NS.MoveToPlayer(run, d, "Bob Stonefist") == false and NS.MoveToPlayer(run, d, nil) == false, "player: to the same player is nothing")
+
+        -- the roll it was decided on still names its winner
+        d.rolls = { { name = "Bob Stonefist", pick = "ms", n = 96 }, { name = "Alice Dawn", pick = "ms", n = 12 } }
+        NS.MoveToPlayer(run, d, "Alice Dawn")
+        local lines = NS.RollHistory(d)
+        Check(lines[1][1]:find("won", 1, true) and not lines[2][1]:find("won", 1, true), "player: the roll's winner is still the one who rolled highest")
+        NS.MoveToPlayer(run, d, "Bob Stonefist")
+        d.rolls = nil
+
+        -- the marks are the new holder's
+        local g = NS.Group(0)
+        local keepDe, keepBank = g.de, g.bank
+        g.de, g.bank = "Cara Vale", "Alice Dawn"
+        NS.MoveToPlayer(run, d, "Alice Dawn")
+        Check(d.tag == "bank", "player: a trash drop given to the trash holder is marked as held by them")
+        NS.MoveToPlayer(run, d, "Bob Stonefist")
+        Check(d.tag == nil, "player: and not once it is somebody else's")
+        d.tag = "de"
+        NS.MoveToPlayer(run, d, "Alice Dawn")
+        NS.MoveToPlayer(run, d, "Bob Stonefist")
+        Check(d.tag == nil, "player: a drop marked as disenchanted is the player's once it is given to one")
+        d.how = "ml"
+        NS.MoveToPlayer(run, d, "Cara Vale")
+        Check(d.tag == "de", "player: master loot given to the disenchanter is marked for disenchanting")
+        g.de, g.bank = keepDe, keepBank
+
+        -- one on the loot master's list to hand out follows
+        local pending = NS.Pending()
+        local p = { id = 987654, item = 78300, t = NOW }
+        pending[#pending + 1] = p
+        d.pid, d.how, d.tag = p.id, "ml", nil
+        NS.MoveToPlayer(run, d, "Alice Dawn")
+        Check(p.winner == "Alice Dawn" and not p.roll, "player: a drop on the loot master's list is decided for that player")
+        NS.MoveToPlayer(run, d, NS.Me())
+        Check(p.winner == nil and d.to == NS.Me(), "player: given to the loot master, it is undecided again")
+        for i = #pending, 1, -1 do
+            if pending[i] == p then table.remove(pending, i) end
+        end
+        d.pid = nil
+
+        -- a lone holder has nobody to give it to
+        local lone = { group = 0, inst = "Lone", bosses = {}, roster = { Ann = "MAGE" }, loot = {}, guids = {} }
+        lone.loot[1] = { item = 1, name = "Lone", q = 4, to = "Ann", src = "trash", t = 0 }
+        NS.EntryMenu(lone, lone.loot[1])
+        local has = false
+        for _, item in ipairs(FindMenu().data) do has = has or item.value == "who" end
+        Check(not has, "player: a session of one player has nobody to give a drop to")
+        NS.UI.CloseMenu()
+    end)()
+
+    -- Gargul's award and a move by hand: the later statement stands
+    ;(function()
+        local n = #r.loot
+        NS.GargulAward({ gl = "hand-1", item = 78310, link = L(4, 78310, "Awarded Thing"), to = "Alice Dawn", by = NS.Me(), roll = 70, received = true })
+        local e = r.loot[#r.loot]
+        Check(#r.loot == n + 1 and e.gl == "hand-1" and e.to == "Alice Dawn", "player: (a Gargul award to start from)")
+        r.roster["Bob Stonefist"] = r.roster["Bob Stonefist"] or "WARRIOR"
+        NS.MoveToPlayer(r, e, "Bob Stonefist")
+        NS.GargulAward({ gl = "hand-1", item = 78310, link = e.link, to = "Alice Dawn", by = NS.Me(), roll = 70, note = "edited", received = true })
+        Check(#r.loot == n + 1 and e.to == "Bob Stonefist" and e.moved == "Alice Dawn" and e.note == "edited",
+            "player: Gargul repeating its award leaves a drop moved by hand where it is")
+        NS.GargulAward({ gl = "hand-1", item = 78310, link = e.link, to = "Cara Vale", by = NS.Me(), received = true })
+        Check(e.to == "Cara Vale" and e.moved == nil, "player: Gargul naming somebody else is the newer word")
+        NS.DeleteEntry(r, e)
+        FlushTimers()
+    end)()
 
     -- a boss of the Journal's with no kill and no fight left to be: opening its corpse is the kill
     local c4 = G(9901, 1, 250070, 4)

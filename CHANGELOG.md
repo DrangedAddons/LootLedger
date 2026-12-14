@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.71.0
+
+/reload is enough.
+
+- **Move to player:** a drop's right-click menu has a new entry that lists the session's players by name, in their class colours, with the one who has the drop marked. Pick one and the drop is theirs. It works in the grid, the by-boss list, the Loot history popout and a group's summary.
+- How the drop was got (the roll, master loot, Gargul) and its boss stay as recorded. The tooltip adds "Moved by hand from" and the name of who had it; give it back and that line goes.
+- The marks follow the new player: a trash drop given to the trash holder is marked as held by them, and a drop marked as disenchanted is the player's once it is given to one.
+- A drop still on the Loot master tab's list is shown there as given to that player. Nothing is said to the group.
+- Gargul repeating an award leaves a drop you moved where it is. Gargul naming a different player, or a new decision on the Loot master tab, replaces the move.
+- The tooltip of a drop moved to a boss by hand now says "Moved to its boss by hand." or "Moved to Trash by hand.".
+
 ## 0.70.0
 
 /reload is enough.

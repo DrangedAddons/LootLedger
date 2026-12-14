@@ -641,7 +641,7 @@ function NS.RollAward(p, name, opts)
     p.open = nil -- decided: its rolls fold away
     local e, run = EntryOf(p)
     if e then
-        e.to, e.cls = name, NS.ClassOf(name)
+        e.to, e.cls, e.moved = name, NS.ClassOf(name), nil
         e.how, e.roll, e.pick = opts.roll and "roll" or "ml", opts.roll, opts.pick
         -- the roll it was decided on, for the loot's tooltip
         e.rolls, e.passed = nil, nil
@@ -673,12 +673,30 @@ function NS.RollUnaward(p)
     p.winner, p.pick, p.roll, p.de = nil, nil, nil, nil
     local e, run = EntryOf(p)
     if e then
-        e.to, e.cls = NS.Me(), NS.ClassOf(NS.Me())
+        e.to, e.cls, e.moved = NS.Me(), NS.ClassOf(NS.Me()), nil
         e.how, e.roll, e.pick = "ml", nil, nil
         e.rolls, e.passed = nil, nil
         e.tag = NS.TagFor(run, e) == "bank" and "bank" or nil
     end
     NS.Changed()
+end
+
+-- A drop on this list was given to a player by hand in the log (History.lua):
+-- the list follows, with nothing said to the group. Given to the loot master,
+-- it is undecided again.
+function NS.RollMoved(e, name)
+    if not e.pid then return end
+    for _, p in ipairs(Items()) do
+        if p.id == e.pid and not p.test then
+            if name == NS.Me() then
+                p.winner, p.pick, p.roll, p.de = nil, nil, nil, nil
+            else
+                p.winner, p.pick, p.roll, p.de = name, nil, nil, (e.tag == "de") or nil
+                p.open = nil
+            end
+            return
+        end
+    end
 end
 
 function NS.RollSendToDE(p)
@@ -2155,7 +2173,7 @@ function NS.RollHistory(e)
     for i, r in ipairs(e.rolls) do
         local label = NS.RollPickLabel(r.pick) or "?"
         out[i] = {
-            ("|cff888888%d.|r  %s%s"):format(i, Colored(r.name), r.name == e.to and "  |cff40ff40won|r" or ""),
+            ("|cff888888%d.|r  %s%s"):format(i, Colored(r.name), r.name == (e.moved or e.to) and "  |cff40ff40won|r" or ""),
             ("%s%s|r   |cffffffff%d|r"):format(Hex(colors[label] or NO_TYPE), label, r.n or 0),
         }
     end

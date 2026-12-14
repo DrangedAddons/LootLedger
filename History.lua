@@ -485,6 +485,48 @@ function NS.MoveEntry(run, e, target)
     return true
 end
 
+-- Who a drop can be given to by hand: everyone who was in the session, and
+-- whoever holds a drop of it, by name. { value = name, label = the name in its
+-- class colour }
+function NS.MovePlayers(run, e)
+    local cls = {}
+    for name, class in pairs(run.roster or {}) do cls[name] = class or false end
+    for _, x in ipairs(run.loot or {}) do
+        -- what was sent to be disenchanted can be under a name that is nobody's
+        if x.to and cls[x.to] == nil and (x.tag ~= "de" or x == e) then cls[x.to] = x.cls or false end
+    end
+    local names = {}
+    for name in pairs(cls) do names[#names + 1] = name end
+    table.sort(names)
+    local items = {}
+    for i, name in ipairs(names) do
+        items[i] = { value = name, label = "|c" .. ClassColor(cls[name] or nil) .. name .. "|r" }
+    end
+    return items
+end
+
+-- Gives a drop to another player of the session. How it was got (the roll,
+-- the master looter) stays as it was recorded, and so does who had it first
+-- (e.moved), until it is given back to them. Its mark is worked out again for
+-- the new holder: the trash holder's and the disenchanter's are theirs alone.
+function NS.MoveToPlayer(run, e, name)
+    if type(name) ~= "string" or name == "" or name == e.to then return false end
+    local first = e.moved or e.to
+    e.moved = (first ~= name) and first or nil
+    local class = (run.roster or {})[name] or NS.ClassOf(name)
+    if not class then
+        for _, x in ipairs(run.loot or {}) do
+            if x.to == name and x.cls then class = x.cls break end
+        end
+    end
+    e.to, e.cls = name, class or nil
+    e.tag = NS.TagFor(run, e)
+    -- one the loot master still has on the list to hand out (Rolls.lua)
+    if NS.RollMoved then NS.RollMoved(e, name) end
+    NS.Changed()
+    return true
+end
+
 function NS.EntryMenu(run, e)
     local items = {
         { value = "de", label = e.tag == "de" and "Not for disenchanting" or "Mark as disenchanted" },
@@ -493,6 +535,11 @@ function NS.EntryMenu(run, e)
     -- only with somewhere to move it: a session with no kill has its trash alone
     if not run.draft and #(run.bosses or {}) > 0 then
         items[#items + 1] = { value = "move", label = "Move to boss" }
+    end
+    -- and only with somebody else to give it to
+    local players = NS.MovePlayers(run, e)
+    if #players > 1 then
+        items[#items + 1] = { value = "who", label = "Move to player" }
     end
     items[#items + 1] = { value = "ignore", label = "Ignore this item from now on" }
     items[#items + 1] = { value = "delete", label = "Delete this drop" }
@@ -504,6 +551,9 @@ function NS.EntryMenu(run, e)
                     if t.value == to then NS.MoveEntry(run, e, t) end
                 end
             end)
+            return
+        elseif v == "who" then
+            UI.OpenMenu(AtCursor(), players, e.to, function(name) NS.MoveToPlayer(run, e, name) end)
             return
         elseif v == "ignore" then
             NS.SetIgnored(e.item, true, NS.ItemName(e))
@@ -798,8 +848,11 @@ function NS.EntryTip(owner, run, e, stack)
     if e.from then Add("Picked up by " .. e.from .. ", then awarded through Gargul", nil, 0.6, 0.6, 0.6) end
     if e.note then Add(e.note, nil, 0.6, 0.6, 0.6) end
     if e.wait then Add("Won, but no pick-up seen yet", nil, 0.6, 0.6, 0.6) end
+    if e.moved then
+        Add(("Moved by hand from |c%s%s|r."):format(ClassColor((run.roster or {})[e.moved] or nil), e.moved), nil, 0.6, 0.6, 0.6)
+    end
     if e.hand then
-        Add("Moved by hand.", nil, 0.6, 0.6, 0.6)
+        Add(e.src == "boss" and "Moved to its boss by hand." or "Moved to Trash by hand.", nil, 0.6, 0.6, 0.6)
     elseif e.db then
         Add(e.guess and ("Several bosses killed here drop this (" .. e.db .. "); filed under the last one killed.")
             or ((e.src == "boss" and "Boss" or "Trash") .. " from " .. e.db .. "'s loot list."), nil, 0.6, 0.6, 0.6)
