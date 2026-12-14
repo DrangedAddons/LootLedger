@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.74.0
+
+Spreadsheets only; nothing changes in the game window.
+
+- **Players by boss: one drop per cell.** A player who got several drops from one boss now has them in cells under each other, where they used to share a cell. The player's name, class and Loot count are one tall cell each across those rows.
+- Each drop's cell is filled in the colour of its spec (main spec orange, off spec blue), so a cell never needs "(off spec)" written in it. Disenchanted drops and held trash loot have no colour.
+- The Disenchanted block at the bottom works the same way: a cell per drop under its boss.
+- Each drop in the grid links to its item page, as on the other sheets.
+
 ## 0.73.1
 
 Spreadsheets only; nothing changes in the game window.

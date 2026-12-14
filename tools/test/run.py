@@ -78,8 +78,14 @@ else:
         tessa = [r for r in grid if r[0] == "Tessa Quill (DE)"][0]
         check(sent[2] not in ("", "0") and "(Tessa Quill)" in "".join(sent[3:]) and "".join(tessa[3:]) == "",
               "grid: disenchanted drops are in their own row with who they went to, not in the disenchanter's (%s)" % sent)
-        alice = [r for r in grid if r[0] == "Alice Dawn"][0]
-        check("Arcanist Boots" in alice[3] and "Felheart Gloves" in alice[3] and alice[2] == "2", "grid: a cell lists what the player got from that boss")
+        at_alice = [i for i, r in enumerate(grid) if r[0] == "Alice Dawn"][0]
+        alice, under = grid[at_alice], grid[at_alice + 1]
+        got = sorted([alice[3], under[3]])
+        check(len(got) == 2 and "Arcanist Boots" in got[0] and "Felheart Gloves" in got[1] and under[0] == "" and alice[2] == "2",
+              "grid: each drop from a boss has a cell of its own, down the player's rows (%s)" % got)
+        merged = [str(m) for m in wb["Players by boss"].merged_cells.ranges]
+        check(all("%s%d:%s%d" % (col, at_alice + 4, col, at_alice + 5) in merged for col in "ABC"),
+              "grid: the player's name, class and count span those rows (%s)" % merged)
         tester = [r for r in grid if r[0] == "Tester Mock"][0]
         check(tester[2] == "0" and tester[3] == "", "grid: a player with no loot still has a row")
         cells = [[c.value for c in row] for row in wb["Loot by boss"].iter_rows()]
@@ -153,24 +159,35 @@ else:
         check(fills == {ex.SPEC_FILL["ms"]} and fills_off == {ex.SPEC_FILL["os"]} and ex.SPEC_FILL["ms"] != ex.SPEC_FILL["os"],
               "spec: the Spec cells are filled, main spec one colour and off spec another (%s, %s)" % (fills, fills_off))
         sheet = wb["Players by boss"]
-        cell = {row[0].value: row[3] for row in sheet.iter_rows(min_row=5) if row[0].value}
-        check(colour(cell["Eve"]) == ex.SPEC_FILL["ms"] and colour(cell["Bea"]) == ex.SPEC_FILL["os"] and colour(cell["Ann"]) is None
-              and colour(cell["Disenchanted"]) is None and "(off spec)" not in str(cell["Bea"].value),
-              "spec: a grid cell is filled in its drops' spec colour; one with both, or with nobody's loot, is not")
+        at_row = {row[0].value: row[0].row for row in sheet.iter_rows(min_row=5) if row[0].value}
+        merged = [str(m) for m in sheet.merged_cells.ranges]
+
+        def item(name, down=0):
+            return sheet.cell(row=at_row[name] + down, column=4)
+
+        ms_fill, os_fill = ex.SPEC_FILL["ms"], ex.SPEC_FILL["os"]
+        check(item("Ann").value == "Main Win" and colour(item("Ann")) == ms_fill and item("Ann", 1).value == "Off Win"
+              and colour(item("Ann", 1)) == os_fill and all("%s%d:%s%d" % (col, at_row["Ann"], col, at_row["Ann"] + 1) in merged for col in "ABC"),
+              "grid: a drop to a cell, each in its spec's colour, the player's name across their rows")
+        check(colour(item("Eve")) == ms_fill and colour(item("Bea")) == os_fill and colour(item("Bea", 1)) == os_fill
+              and colour(item("Disenchanted")) is None and at_row["Bea"] == at_row["Ann"] + 2 and at_row["Cy"] == at_row["Bea"] + 2
+              and at_row["Dee"] == at_row["Cy"] + 5 and at_row["Eve"] == at_row["Dee"] + 1
+              and not any(m.startswith("A%d:" % at_row["Eve"]) for m in merged),
+              "grid: a player is as many rows as their fullest boss, and nobody's loot has no spec colour (%s)" % at_row)
         check(colour(sheet.cell(row=3, column=1)) == ex.SPEC_FILL["ms"] and sheet.cell(row=3, column=1).value == "Main spec"
               and colour(sheet.cell(row=3, column=2)) == ex.SPEC_FILL["os"], "spec: the grid sheet says what the colours stand for")
         tail = [[("" if c.value is None else str(c.value)) for c in row] for row in sheet.iter_rows(min_row=5)]
         at_de = [i for i, r in enumerate(tail) if r[0] == "Disenchanted"][0]
         check(at_de == len(tail) - 2 and tail[at_de][2] == "2" and tail[at_de][3] == "Dust (Dee)" and tail[at_de + 1][:3] == ["", "", ""]
               and tail[at_de + 1][3] == "More Dust (Dee)",
-              "grid: each disenchanted drop has a row of its own, the first with the name and the count (%s)" % tail[at_de:])
+              "grid: each disenchanted drop has a cell of its own too, the first row with the name and the count (%s)" % tail[at_de:])
         boss = [[c.value for c in row] for row in wb["Loot by boss"].iter_rows(min_row=4)]
         win = [r for r in boss if r[1] == "Off Win"][0]
         check(boss[0][7] == "Spec" and win[5] == "Off spec roll" and win[7] == "Off spec", "spec: Loot by boss names the roll type and the spec")
         grid = [[("" if c.value is None else str(c.value)) for c in row] for row in wb["Players by boss"].iter_rows(min_row=4)]
         ann = [r for r in grid if r[0] == "Ann"][0]
-        check(ann[2] == ("2" if count else "1") and "Off Win (off spec)" in ann[3] and "Main Win (off spec)" not in ann[3],
-              "spec: the grid marks off spec drops, and its Loot follows the same count (%s)" % ann[2:4])
+        check(ann[2] == ("2" if count else "1") and ann[3] == "Main Win" and not any("(off spec)" in v for r in grid for v in r),
+              "spec: the grid's Loot follows the same count, and no cell needs words for its spec (%s)" % ann[2:4])
 
 print("FAILED" if bad else "ALL OK")
 sys.exit(1 if bad else 0)
