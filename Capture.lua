@@ -752,11 +752,11 @@ end
 -- name of the corpse they were seen on, then in the loot lists. What can have
 -- changed since they were written down is the matching (a fight's title) or a
 -- loot list. Only a boss that was dead by then takes a drop, and never as one
--- of several that could have dropped it.
+-- of several that could have dropped it. A drop moved by hand is left alone.
 local function Refile(r)
     local n = 0
     for _, e in ipairs(r.loot) do
-        if e.src == "trash" and not e.db and not e.inst and e.item then
+        if e.src == "trash" and not e.db and not e.inst and not e.hand and e.item then
             local index, from = e.mob and NS.BossNamed(r, e.mob) or nil, nil
             if not index then
                 local kind, i, source, several = NS.LookUp(r, e.item)

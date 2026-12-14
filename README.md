@@ -34,6 +34,7 @@ Keeps a record of who got which drop in dungeons and raids on WoW Forever, and t
 - **Running a raid group:** on the Groups tab, Invite all invites its members and starts the group's run. Start group run does the same without inviting (`/ll start Name`). End group run or `/ll stop` goes back to pick-up runs; so does leaving the group.
 - Set the disenchanter and trash holder at the bottom of the Groups tab (the disenchanter is also in each member's spec menu), or with `/ll de Name` and `/ll bank Name` (or target the player and type `/ll de`).
 - Right-click a drop to mark it as disenchanted or delete it.
+- A drop under the wrong boss? Right-click it and choose "Move to boss", then pick the boss it came from, or Trash.
 - Don't want to see an item at all? Right-click it and choose "Ignore this item from now on". The Settings tab lists ignored items so you can bring one back.
 - A session is tagged with a raid group, or with none (a pick-up run). Right-click it for "Tag as" or "Remove the group tag". The Tag column of the sessions list shows it.
 - Right-click a session and choose "Add a note" to leave yourself a line about it.

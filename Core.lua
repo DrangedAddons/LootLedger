@@ -12,7 +12,8 @@
 --             also = { { inst, map } } (the further instances), and what came from
 --             those says so: a boss's inst and map, a trash entry's inst.
 --   entry   { t, item, link, q, n, to, cls, how, roll, src = "boss" | "trash", boss = index,
---             mob, tag = "de" | "bank", guess, wait, note, gl = Gargul checksum, from }
+--             mob, tag = "de" | "bank", guess, wait, note, gl = Gargul checksum, from,
+--             hand = moved to its boss or to trash by hand (History.lua) }
 -- LootLedgerDB.pickup is the built-in group for pick-up runs (id 0): { id, name, de, bank }.
 -- LootLedgerDB.gear is what players were last seen wearing: { [name] = { t, [slot] = link } } (Rolls.lua).
 -- A group: { id, name, de, bank, members = { [name] = class }, kind = "dungeon" (a raid

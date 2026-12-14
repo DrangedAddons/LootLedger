@@ -916,15 +916,17 @@ Check(heads == 2 and drops == 7 and trashAt == 7, "one boss section, then trash,
 Check(lootList.rows[2].who:GetText():find("Alice Dawn") and lootList.rows[2].how:GetText() == "Master loot",
     "a drop row shows who and how")
 lootList.rows[2]:GetScript("OnEnter")(lootList.rows[2])
--- right-click a boss drop: marks, ignore, delete; no moving it to another boss
+-- right-click a boss drop: marks, one entry to move it by hand (the fallback
+-- of 0.70.0; its list of bosses is a second menu), ignore, delete
 lootList.rows[2]:Click("RightButton")
 local menu = FindMenu()
 local moves = 0
 for _, item in ipairs(menu.data) do
     if tostring(item.label):find("Move to", 1, true) or item.value == "trash" or type(item.value) == "number" then moves = moves + 1 end
 end
-Check(menu and menu:IsShown() and #menu.data == 4 and menu.data[1].value == "de" and menu.data[2].value == "bank" and menu.data[3].value == "ignore"
-    and menu.data[4].value == "delete" and moves == 0, "right-click opens the drop's menu, with nothing in it that moves the drop")
+Check(menu and menu:IsShown() and #menu.data == 5 and menu.data[1].value == "de" and menu.data[2].value == "bank" and menu.data[3].value == "move"
+    and menu.data[3].label == "Move to boss" and menu.data[4].value == "ignore" and menu.data[5].value == "delete" and moves == 1,
+    "right-click opens the drop's menu: marks, Move to boss, ignore, delete")
 local moved = rows[2].e
 menu.onPick("ignore")
 FlushTimers()
@@ -5696,6 +5698,42 @@ do
     Check(byMob.src == "boss" and byMob.boss == 1 and byMob.mob == nil, "refile: so is one that was seen on a corpse with the kill's name")
     Check(before.src == "trash" and listed.src == "trash" and NS.RefileRecent() == 0,
         "refile: not a drop from before the kill, not one a loot list put under Trash, and nothing the second time")
+
+    -- by hand, for what the above gets wrong
+    local targets, labels = NS.MoveTargets(r), {}
+    for i, t in ipairs(targets) do labels[i] = t.label end
+    Check(table.concat(labels, ", ") == "Bandalar, Summit Guardian, Varrox, the Bleak, Sylvestris and Stormwraith, Trash",
+        "move: the targets are the session's kills in column order, then Trash (" .. table.concat(labels, " | ") .. ")")
+    Check(NS.MoveValue(r, byMob) == "b1" and NS.MoveValue(r, before) == targets[4].value, "move: a drop knows which target it is under")
+    NS.UI.CloseMenu()
+    NS.EntryMenu(r, before)
+    local m, has = FindMenu(), false
+    for _, item in ipairs(m.data) do has = has or item.value == "move" end
+    Check(m:IsShown() and has, "move: a drop's menu has Move to boss")
+    local pick = m.onPick
+    NS.UI.CloseMenu()
+    pick("move")
+    m = FindMenu()
+    Check(m:IsShown() and #m.data == 4 and m.selected and m.selected.value == targets[4].value,
+        "move: it opens the list of targets, with the drop's own marked")
+    pick = m.onPick
+    NS.UI.CloseMenu()
+    pick("b2")
+    FlushTimers()
+    Check(before.src == "boss" and before.boss == 2 and before.hand and not before.guess and before.mob == "Bandalar",
+        "move: picking a boss files the drop under it, marked as moved by hand")
+    NS.MoveEntry(r, byMob, targets[4])
+    FlushTimers()
+    Check(byMob.src == "trash" and byMob.boss == nil and byMob.hand and byMob.db == nil, "move: and Trash takes a boss's drop")
+    r.loot[#r.loot + 1] = { item = 78202, name = "Put Back", q = 4, to = "Alice Dawn", src = "trash", mob = "Bandalar", hand = true, t = NOW }
+    Check(NS.RefileRecent() == 0 and r.loot[#r.loot].src == "trash" and byMob.src == "trash",
+        "move: a drop moved by hand is not looked up again")
+    local empty = { group = 0, inst = "Empty", bosses = {}, roster = {}, loot = {}, guids = {} }
+    NS.EntryMenu(empty, { item = 1, name = "Lone", q = 4, to = "Ann", src = "trash", t = 0 })
+    has = false
+    for _, item in ipairs(FindMenu().data) do has = has or item.value == "move" end
+    Check(not has, "move: a session with no kill has nowhere to move a drop")
+    NS.UI.CloseMenu()
 
     -- a boss of the Journal's with no kill and no fight left to be: opening its corpse is the kill
     local c4 = G(9901, 1, 250070, 4)

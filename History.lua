@@ -446,17 +446,66 @@ local function MultiMenu()
     end)
 end
 
+-- Which boss a drop is under is the corpses' and the loot lists' to say
+-- (Capture.lua). For the drop they get wrong there is a fallback by hand: the
+-- session's kills in the order of its columns, then the trash of each instance
+-- it holds. { value, label, index = run.bosses index | trash = true, inst }
+function NS.MoveTargets(run)
+    local items = {}
+    local cols, several = NS.Columns(run)
+    for _, col in ipairs(cols) do
+        if col.trash then
+            items[#items + 1] = { value = "t" .. (col.inst or ""), trash = true, inst = col.inst,
+                label = several and ("Trash: " .. (col.inst or "?")) or "Trash" }
+        elseif col.index and not col.missing then
+            items[#items + 1] = { value = "b" .. col.index, index = col.index, label = col.name or "Boss" }
+        end
+    end
+    return items
+end
+
+-- The target a drop is under now, as MoveTargets values it.
+function NS.MoveValue(run, e)
+    if e.src == "boss" then return "b" .. tostring(e.boss) end
+    return "t" .. (e.inst or run.inst or "")
+end
+
+-- A drop moved by hand stays where it was put (e.hand): the loot lists are
+-- not asked about it again. What it was seen on (e.mob) is kept.
+function NS.MoveEntry(run, e, target)
+    if target.trash then
+        e.src, e.boss = "trash", nil
+        e.inst = (target.inst and target.inst ~= run.inst) and target.inst or nil
+    else
+        if not run.bosses[target.index] then return false end
+        e.src, e.boss, e.inst = "boss", target.index, nil
+    end
+    e.guess, e.db, e.hand = nil, nil, true
+    NS.Changed()
+    return true
+end
+
 function NS.EntryMenu(run, e)
     local items = {
         { value = "de", label = e.tag == "de" and "Not for disenchanting" or "Mark as disenchanted" },
         { value = "bank", label = e.tag == "bank" and "Not held by the trash holder" or "Mark as held by the trash holder" },
     }
-    -- which boss a drop is under is not set by hand: the boss lists and loot
-    -- lists place it (Capture.lua)
+    -- only with somewhere to move it: a session with no kill has its trash alone
+    if not run.draft and #(run.bosses or {}) > 0 then
+        items[#items + 1] = { value = "move", label = "Move to boss" }
+    end
     items[#items + 1] = { value = "ignore", label = "Ignore this item from now on" }
     items[#items + 1] = { value = "delete", label = "Delete this drop" }
     UI.OpenMenu(AtCursor(), items, nil, function(v)
-        if v == "ignore" then
+        if v == "move" then
+            local targets = NS.MoveTargets(run)
+            UI.OpenMenu(AtCursor(), targets, NS.MoveValue(run, e), function(to)
+                for _, t in ipairs(targets) do
+                    if t.value == to then NS.MoveEntry(run, e, t) end
+                end
+            end)
+            return
+        elseif v == "ignore" then
             NS.SetIgnored(e.item, true, NS.ItemName(e))
             NS.Print(NS.ItemLink(e) .. " is ignored from now on: still recorded, never shown. Settings lists the ignored items.")
             return
@@ -749,7 +798,9 @@ function NS.EntryTip(owner, run, e, stack)
     if e.from then Add("Picked up by " .. e.from .. ", then awarded through Gargul", nil, 0.6, 0.6, 0.6) end
     if e.note then Add(e.note, nil, 0.6, 0.6, 0.6) end
     if e.wait then Add("Won, but no pick-up seen yet", nil, 0.6, 0.6, 0.6) end
-    if e.db then
+    if e.hand then
+        Add("Moved by hand.", nil, 0.6, 0.6, 0.6)
+    elseif e.db then
         Add(e.guess and ("Several bosses killed here drop this (" .. e.db .. "); filed under the last one killed.")
             or ((e.src == "boss" and "Boss" or "Trash") .. " from " .. e.db .. "'s loot list."), nil, 0.6, 0.6, 0.6)
     elseif e.guess then

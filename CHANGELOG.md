@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.70.0
+
+/reload is enough.
+
+- **Move to boss:** a drop's right-click menu has a new entry that lists the session's killed bosses and Trash, with the drop's current place marked. Pick one and the drop is filed there. It works in the grid, the by-boss list, the Loot history popout and a group's summary.
+- This is the fallback for a drop the addon files wrongly. Which boss a drop belongs to still comes from the corpse and the loot lists (0.69.2).
+- A drop moved by hand stays where you put it: its tooltip says "Moved by hand.", and the check of Trash drops at login leaves it alone.
+
 ## 0.69.2
 
 /reload is enough.
