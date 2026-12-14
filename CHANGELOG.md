@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.72.0
+
+/reload is enough.
+
+- **Main spec and off spec in a raid group's summary:** a new Off spec column next to Loot shows how much of a player's loot was off spec. Click its heading to sort by it.
+- **Count off spec** (ticked to begin with, next to Combine): untick it and off spec loot no longer counts as a player's loot. The Loot column becomes Main spec, "Most loot" and "Least loot" order by it, and the line over the list says how much off spec loot is left out. Everything is still listed: the Off spec column, and each drop when you click a player.
+- The grid follows the same setting: with off spec not counted, a player's Loot shows the count and the off spec drops beside it in blue (1 +1).
+- What makes a drop off spec:
+  - It was won on a roll type that is for off spec. Settings, "What a /roll means", has a new Main spec tick box per roll type; untick it for off spec rolls. "Off spec" starts unticked, everything else ticked.
+  - Gargul awarded it as off spec.
+  - You marked it: a drop's right-click menu has "Mark as off spec" and "Mark as main spec".
+- The game's own Need and Greed rolls and loot given without a roll don't say which they are, so they count as main spec until you mark them.
+- A drop's tooltip says when it is off spec, and when that was set by hand.
+
 ## 0.71.0
 
 /reload is enough.

@@ -918,17 +918,18 @@ Check(lootList.rows[2].who:GetText():find("Alice Dawn") and lootList.rows[2].how
 lootList.rows[2]:GetScript("OnEnter")(lootList.rows[2])
 -- right-click a boss drop: marks, an entry to move it to a boss by hand (the
 -- fallback of 0.70.0) and one to give it to another player (0.71.0), each with
--- its list in a second menu, then ignore, delete
+-- its list in a second menu, then ignore, delete. Third: main spec or off spec (0.72.0)
 lootList.rows[2]:Click("RightButton")
 local menu = FindMenu()
 local moves = 0
 for _, item in ipairs(menu.data) do
     if tostring(item.label):find("Move to", 1, true) or item.value == "trash" or type(item.value) == "number" then moves = moves + 1 end
 end
-Check(menu and menu:IsShown() and #menu.data == 6 and menu.data[1].value == "de" and menu.data[2].value == "bank" and menu.data[3].value == "move"
-    and menu.data[3].label == "Move to boss" and menu.data[4].value == "who" and menu.data[4].label == "Move to player"
-    and menu.data[5].value == "ignore" and menu.data[6].value == "delete" and moves == 2,
-    "right-click opens the drop's menu: marks, Move to boss, Move to player, ignore, delete")
+Check(menu and menu:IsShown() and #menu.data == 7 and menu.data[1].value == "de" and menu.data[2].value == "bank"
+    and menu.data[3].value == "spec" and menu.data[3].label == "Mark as off spec" and menu.data[4].value == "move"
+    and menu.data[4].label == "Move to boss" and menu.data[5].value == "who" and menu.data[5].label == "Move to player"
+    and menu.data[6].value == "ignore" and menu.data[7].value == "delete" and moves == 2,
+    "right-click opens the drop's menu: marks, off spec, Move to boss, Move to player, ignore, delete")
 local moved = rows[2].e
 menu.onPick("ignore")
 FlushTimers()
@@ -1971,6 +1972,61 @@ do
     Check(sessions == 2 and #people == 4 and by["Ann One"].kept == 1 and by["Cy Three"].kept == 1 and by["Ann One"].runs == 2,
         "summary: all phases together")
 
+    -- main spec and off spec
+    ;(function()
+        local keepTypes, keepCount = db.rollTypes, db.countOffSpec
+        db.rollTypes, db.countOffSpec = nil, nil
+        local types = NS.RollTypes()
+        Check(#types == 2 and types[1].off == false and types[2].off == true, "spec: the roll types start as main spec on 100 and off spec on 99")
+        db.rollTypes = { { max = 100, label = "Main spec" }, { max = 99, label = "Off spec" }, { max = 98, label = "Off-Spec" },
+            { max = 97, label = "Transmog" } }
+        types = NS.RollTypes()
+        Check(types[1].off == false and types[2].off == true and types[3].off == true and types[4].off == false,
+            "spec: a roll type saved before this is off spec when that is its name")
+        Check(NS.SetRollTypeOff(4, true) and NS.RollTypes()[4].off == true and NS.SetRollTypeOff(3, false) and NS.RollTypeRows()[3].off == false
+            and not NS.SetRollTypeOff(9, true), "spec: and each can be set to either")
+        local function E(fields)
+            fields.item, fields.q, fields.to, fields.src, fields.t = 16822, 4, "Cy Three", "trash", NOW
+            return fields
+        end
+        local ms, os, old = E({ how = "roll", pick = "Main spec", roll = 90 }), E({ how = "roll", pick = "Off spec", roll = 50 }), E({ how = "roll", pick = "os" })
+        local tm, gone, need = E({ how = "roll", pick = "Transmog" }), E({ how = "roll", pick = "No Such Type" }), E({ how = "need", roll = 70 })
+        local gl, glOld, glMain = E({ how = "gargul", os = true }), E({ how = "gargul", note = "off spec, soft reserved" }), E({ how = "gargul", note = "soft reserved" })
+        Check(not NS.IsOffSpec(ms) and NS.IsOffSpec(os) and NS.IsOffSpec(old) and NS.IsOffSpec(tm) and not NS.IsOffSpec(gone),
+            "spec: a drop won on a loot master's roll is what its roll type is")
+        Check(NS.IsOffSpec(gl) and NS.IsOffSpec(glOld) and not NS.IsOffSpec(glMain) and not NS.IsOffSpec(need),
+            "spec: Gargul's awards say it themselves; the game's own rolls are main spec")
+        NS.SetOffSpec(need, true)
+        Check(need.spec == "os" and NS.IsOffSpec(need), "spec: a drop can be marked as off spec by hand")
+        NS.SetOffSpec(need, false)
+        Check(need.spec == nil and not NS.IsOffSpec(need), "spec: and back, which leaves no mark")
+        NS.SetOffSpec(os, false)
+        Check(os.spec == "ms" and not NS.IsOffSpec(os), "spec: one won on an off spec roll can be marked as main spec")
+        NS.SetOffSpec(os, true)
+        Check(os.spec == nil and NS.IsOffSpec(os), "spec: and back")
+
+        -- counted or not
+        local n = #r2.loot
+        r2.loot[n + 1], r2.loot[n + 2] = os, ms
+        local cy = By((NS.PhaseSummary(pg, 2)))["Cy Three"]
+        Check(NS.CountsOffSpec() and cy.kept == 3 and cy.all == 3 and cy.os == 1 and cy.q[4] == 3 and #cy.loot == 3,
+            "spec: off spec loot counts as loot until it is set not to, and is counted apart as well")
+        NS.SetCountsOffSpec(false)
+        cy = By((NS.PhaseSummary(pg, 2)))["Cy Three"]
+        Check(not NS.CountsOffSpec() and db.countOffSpec == false and cy.kept == 2 and cy.all == 3 and cy.os == 1 and cy.q[4] == 2 and cy.own == 2
+            and #cy.loot == 3, "spec: set not to count, it is out of the loot count and still listed")
+        NS.SetOffSpec(r2.loot[1], true)
+        cy = By((NS.PhaseSummary(pg, 2)))["Cy Three"]
+        Check(cy.kept == 1 and cy.os == 2, "spec: a drop marked by hand follows")
+        NS.SetOffSpec(r2.loot[1], false)
+        Check(NS.Counts(ms) and not NS.Counts(os), "spec: (which drops count)")
+        NS.SetCountsOffSpec(true)
+        Check(db.countOffSpec == nil and NS.Counts(os), "spec: counting it again is how it began")
+        r2.loot[n + 1], r2.loot[n + 2] = nil, nil
+        db.rollTypes, db.countOffSpec = keepTypes, keepCount
+        FlushTimers()
+    end)()
+
     -- the summary in the window
     NS.ShowHistory("loot")
     NS.SetViewGroup(pg.id)
@@ -2091,6 +2147,56 @@ do
     pane.phaseDD:Click("LeftButton")
     FindMenu().onPick(0)
     Check(#pane.list.data == 4 and pane.count:GetText() == "2 sessions, 3 loot", "window: or all phases together")
+    -- off spec loot: a column of its own, and counted as loot or not
+    ;(function()
+        local keepCount, keepSort, keepGrid = db.countOffSpec, db.summarySort, db.gridSort
+        db.countOffSpec = nil
+        local extra = { item = 16823, name = "Off Spec Thing", q = 4, to = "Cy Three", cls = "ROGUE", src = "trash", t = NOW, how = "need", roll = 40, spec = "os" }
+        r2.loot[#r2.loot + 1] = extra
+        local function Cy()
+            for i, d in ipairs(pane.list.data) do
+                if d.p and d.p.name == "Cy Three" then return d.p, i end
+            end
+        end
+        pane:Refresh()
+        local cy = Cy()
+        Check(pane.countOS:GetChecked() and pane.heads.kept.label == "Loot" and pane.heads.os.label == "Off spec"
+            and pane.count:GetText() == "2 sessions, 4 loot" and cy.kept == 2 and cy.os == 1,
+            "spec: the summary has an Off spec column, and off spec loot counts as loot to begin with")
+        NS.SetCountsOffSpec(false)
+        pane:Refresh()
+        cy = Cy()
+        Check(not pane.countOS:GetChecked() and pane.heads.kept.label == "Main spec" and cy.kept == 1 and cy.os == 1
+            and pane.count:GetText() == "2 sessions, 3 loot, 1 off spec not counted",
+            "spec: Count off spec unticked, the Loot column is the main spec loot (" .. tostring(pane.count:GetText()) .. ")")
+        pane.heads.os:Click("LeftButton")
+        local _, at = Cy()
+        Check(db.summarySort == "os" and at == 1 and pane.heads.os.text:GetText():find(" v", 1, true), "spec: the Off spec heading sorts by it")
+        pane.list.rows[1]:Click("LeftButton")
+        local line
+        for i, d in ipairs(pane.list.data) do
+            if d.e == extra then line = pane.list.rows[i] end
+        end
+        Check(line and line.note:GetText():find("off spec", 1, true), "spec: a listed drop says when it is off spec")
+        TIP = {}
+        pane.list.rows[1]:GetScript("OnEnter")(pane.list.rows[1])
+        TIP = nil
+        pane.list.rows[1]:Click("LeftButton")
+        NS.UI.CloseMenu()
+        NS.EntryMenu(r2, extra)
+        local m = FindMenu()
+        Check(m.data[3].value == "spec" and m.data[3].label == "Mark as main spec", "spec: an off spec drop's menu offers main spec")
+        local pick = m.onPick
+        NS.UI.CloseMenu()
+        pick("spec")
+        Check(extra.spec == nil and not NS.IsOffSpec(extra), "spec: picking it marks the drop")
+        for i = #r2.loot, 1, -1 do
+            if r2.loot[i] == extra then table.remove(r2.loot, i) end
+        end
+        db.countOffSpec, db.summarySort, db.gridSort = keepCount, keepSort, keepGrid
+        FlushTimers()
+        pane:Refresh()
+    end)()
     pane.newPhase:GetScript("OnEnter")(pane.newPhase)
     NOW = NOW + 600
     pane.newPhase:Click("LeftButton")
@@ -2349,7 +2455,8 @@ do
         and pane.sort.text:GetText() == "Least loot", "summary: Kept again is least first")
     -- from the dropdown: by class, and by the layout's parties with a line between them
     pane.sort:Click("LeftButton")
-    Check(FindMenu():IsShown() and #FindMenu().data == 9 and FindMenu().data[1].value == "role" and FindMenu().data[9].value == "bank",
+    Check(FindMenu():IsShown() and #FindMenu().data == 10 and FindMenu().data[1].value == "role" and FindMenu().data[8].value == "os"
+        and FindMenu().data[10].value == "bank",
         "summary: the dropdown has the grid's orders and the list's own")
     FindMenu().onPick("class")
     FlushTimers()
@@ -5758,7 +5865,7 @@ do
             if item.value == "who" then at = i end
             boss = boss or item.value == "move"
         end
-        Check(m:IsShown() and at == 3 and m.data[3].label == "Move to player" and not boss,
+        Check(m:IsShown() and at == 4 and m.data[4].label == "Move to player" and not boss,
             "player: a drop's menu has Move to player, also in a session with no kill")
         local pick = m.onPick
         NS.UI.CloseMenu()
@@ -5838,9 +5945,10 @@ do
     -- Gargul's award and a move by hand: the later statement stands
     ;(function()
         local n = #r.loot
-        NS.GargulAward({ gl = "hand-1", item = 78310, link = L(4, 78310, "Awarded Thing"), to = "Alice Dawn", by = NS.Me(), roll = 70, received = true })
+        NS.GargulAward({ gl = "hand-1", item = 78310, link = L(4, 78310, "Awarded Thing"), to = "Alice Dawn", by = NS.Me(), roll = 70, received = true, os = true })
         local e = r.loot[#r.loot]
         Check(#r.loot == n + 1 and e.gl == "hand-1" and e.to == "Alice Dawn", "player: (a Gargul award to start from)")
+        Check(e.os == true and NS.IsOffSpec(e), "spec: what Gargul awards as off spec is off spec loot")
         r.roster["Bob Stonefist"] = r.roster["Bob Stonefist"] or "WARRIOR"
         NS.MoveToPlayer(r, e, "Bob Stonefist")
         NS.GargulAward({ gl = "hand-1", item = 78310, link = e.link, to = "Alice Dawn", by = NS.Me(), roll = 70, note = "edited", received = true })
@@ -5848,6 +5956,7 @@ do
             "player: Gargul repeating its award leaves a drop moved by hand where it is")
         NS.GargulAward({ gl = "hand-1", item = 78310, link = e.link, to = "Cara Vale", by = NS.Me(), received = true })
         Check(e.to == "Cara Vale" and e.moved == nil, "player: Gargul naming somebody else is the newer word")
+        Check(e.os == nil and not NS.IsOffSpec(e), "spec: and an award edited to main spec is main spec loot again")
         NS.DeleteEntry(r, e)
         FlushTimers()
     end)()

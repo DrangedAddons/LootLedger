@@ -1000,7 +1000,7 @@ end
 ---------------------------------------------------------
 --  SECTION: Gargul awards
 ---------------------------------------------------------
--- a: { gl = checksum, item, link, to, by, roll, note, de, received }
+-- a: { gl = checksum, item, link, to, by, roll, note, de, received, os = off spec }
 -- An award is the same drop as a pick-up already in the log (the winner's own,
 -- or the master looter's who then hands it over), so it rewrites that entry.
 function NS.GargulAward(a)
@@ -1040,6 +1040,7 @@ function NS.GargulAward(a)
             e.moved = nil
         end
         e.how, e.roll, e.gl, e.note = "gargul", a.roll or e.roll, a.gl, a.note
+        e.os = a.os and true or nil
         e.tag = a.de and "de" or NS.TagFor(r, e)
         if db.chat then
             NS.Print(("Gargul: %s to %s%s"):format(NS.ItemLink(e), e.to, e.tag == "de" and " (disenchant)" or ""))
@@ -1048,7 +1049,8 @@ function NS.GargulAward(a)
         return
     end
     e = { item = a.item, link = a.link, q = a.link and NS.Quality(a.link) or nil, n = 1, to = a.to,
-        how = "gargul", roll = a.roll, gl = a.gl, note = a.note, wait = (not a.received) or nil }
+        how = "gargul", roll = a.roll, gl = a.gl, note = a.note, wait = (not a.received) or nil,
+        os = a.os and true or nil }
     if a.de then e.tag = "de" end
     if where then Source(e) else e.src = "trash" end
     NS.AddEntry(r, e)
@@ -1061,7 +1063,7 @@ function NS.GargulUnaward(checksum)
                 if e.from then
                     e.to, e.how, e.roll, e.tag = e.from, e.was, e.wasRoll, e.wasTag or nil
                     e.cls, e.moved = NS.ClassOf(e.to), nil
-                    e.from, e.was, e.wasRoll, e.wasTag, e.gl, e.note = nil, nil, nil, nil, nil, nil
+                    e.from, e.was, e.wasRoll, e.wasTag, e.gl, e.note, e.os = nil, nil, nil, nil, nil, nil, nil
                 else
                     table.remove(r.loot, i)
                 end

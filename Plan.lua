@@ -826,9 +826,12 @@ function NS.SetAlso(g, groupId, on)
 end
 
 -- Who got what over a phase: one row per member of the group, plus anyone else
--- who received something. kept = loot that is theirs; de and bank = what they
--- were handed as disenchanter or trash holder. loot = { e, run, group }, oldest
--- first (group: set when the drop is from another raid group).
+-- who received something. kept = loot that is theirs and counts; de and bank =
+-- what they were handed as disenchanter or trash holder. loot = { e, run,
+-- group }, oldest first (group: set when the drop is from another raid group).
+-- all = everything that is theirs, os = how much of that is off spec loot.
+-- Off spec loot is in kept (and q, own, from) unless it is set not to count
+-- (NS.CountsOffSpec): then kept is the main spec loot.
 -- With other groups counted along (NS.AlsoGroups), their sessions of the same
 -- dates add to the players already listed: own = kept in this group,
 -- from[group id] = kept in that one. Returns the rows (most kept first), the
@@ -838,7 +841,7 @@ function NS.PhaseSummary(g, index)
     local function Person(name, cls, member)
         local p = by[name]
         if not p then
-            p = { name = name, kept = 0, own = 0, de = 0, bank = 0, runs = 0, q = {}, from = {}, loot = {},
+            p = { name = name, kept = 0, all = 0, os = 0, own = 0, de = 0, bank = 0, runs = 0, q = {}, from = {}, loot = {},
                 role = NS.RaidRole(g, name) }
             by[name] = p
             out[#out + 1] = p
@@ -854,9 +857,14 @@ function NS.PhaseSummary(g, index)
         elseif e.tag == "bank" then
             p.bank = p.bank + 1
         else
-            p.kept = p.kept + 1
-            p.q[e.q or 1] = (p.q[e.q or 1] or 0) + 1
-            if og then p.from[og.id] = (p.from[og.id] or 0) + 1 else p.own = p.own + 1 end
+            p.all = p.all + 1
+            local off = NS.IsOffSpec(e)
+            if off then p.os = p.os + 1 end
+            if not off or NS.CountsOffSpec() then
+                p.kept = p.kept + 1
+                p.q[e.q or 1] = (p.q[e.q or 1] or 0) + 1
+                if og then p.from[og.id] = (p.from[og.id] or 0) + 1 else p.own = p.own + 1 end
+            end
         end
     end
     for name, cls in pairs(NS.Members(g)) do Person(name, cls or nil, true) end

@@ -83,7 +83,8 @@ local function FromEntry(entry)
     local item = tonumber(entry.itemID) or NS.ItemID(entry.itemLink)
     if not item or type(entry.awardedTo) ~= "string" then return nil end
     local a = { gl = entry.checksum, item = item, by = NS.Resolve(entry.awardedBy), note = Note(entry),
-        link = type(entry.itemLink) == "string" and entry.itemLink or nil, received = entry.received and true or false }
+        link = type(entry.itemLink) == "string" and entry.itemLink or nil, received = entry.received and true or false,
+        os = entry.OS and true or nil }
     if entry.awardedTo == DisenchantMark() then
         a.de = true
         a.to = NS.ActiveGroup().de or NS.GargulDisenchanter() or "Disenchanted"

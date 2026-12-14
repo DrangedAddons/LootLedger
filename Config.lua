@@ -114,14 +114,15 @@ local function Build(parent)
     rollHead:SetPoint("TOPLEFT", about, "BOTTOMLEFT", 0, -24)
     local rollNote = UI.Text(body, "For the rolls you hold as loot master. Each line is a number players roll with and what it "
         .. "stands for. Priority is the order of the lines: any roll of a type higher up beats every roll of a type "
-        .. "below it. A /roll with a number that isn't listed here isn't counted. The colour marks the loot won on it.",
+        .. "below it. A /roll with a number that isn't listed here isn't counted. The colour marks the loot won on it. "
+        .. "Untick Main spec for a roll that is for off spec loot: the group summary can leave that out of a player's count.",
         "GameFontDisableSmall")
     rollNote:SetPoint("TOPLEFT", rollHead, "BOTTOMLEFT", 0, -8)
     rollNote:SetWidth(460)
     rollNote:SetWordWrap(true)
     rollNote:SetJustifyH("LEFT")
 
-    local X_GRIP, X_SLASH, X_NUM, X_IS, X_LABEL, X_COLOR, X_REMOVE = 22, 66, 106, 160, 182, 344, 376
+    local X_GRIP, X_SLASH, X_NUM, X_IS, X_LABEL, X_COLOR, X_MAIN, X_REMOVE = 22, 66, 106, 160, 182, 344, 392, 456
     local function ColHead(text, x)
         local fs = UI.Text(body, text, "GameFontNormalSmall")
         fs:SetPoint("TOPLEFT", rollNote, "BOTTOMLEFT", x, -10)
@@ -131,6 +132,7 @@ local function Build(parent)
     ColHead("/roll", X_NUM - 4)
     ColHead("Roll type", X_LABEL - 4)
     ColHead("Colour", X_COLOR - 8)
+    ColHead("Main spec", X_MAIN - 4)
 
     local NO_COLOR = { r = 1, g = 1, b = 1 }
     local rollRows, addType, resetType = {}, nil, nil
@@ -149,6 +151,7 @@ local function Build(parent)
                 row.num:Refresh()
                 row.label:Refresh()
                 row.swatch:Refresh()
+                row.main:Refresh()
                 local ar, ag, ab = NS.AccentColor()
                 row.sel:SetColorTexture(ar, ag, ab, 0.25)
                 row.sel:SetShown(drag.at == i)
@@ -239,7 +242,7 @@ local function Build(parent)
     end
     for i = 1, NS.ROLL_TYPE_MAX do
         local row = CreateFrame("Frame", nil, body)
-        row:SetSize(460, 24)
+        row:SetSize(540, 24)
         row:SetPoint("TOPLEFT", rollNote, "BOTTOMLEFT", 0, -28 - (i - 1) * ROW_STEP)
         -- the line in hand is lit
         row.sel = row:CreateTexture(nil, "BACKGROUND")
@@ -270,6 +273,18 @@ local function Build(parent)
             return t and t.color or NO_COLOR
         end, function() NS.Changed() end)
         row.swatch:SetPoint("LEFT", X_COLOR, 0)
+        -- ticked: loot won on it is main spec loot; unticked: off spec
+        row.main = UI.Check(row, "", function()
+            local t = NS.RollTypeRows()[i]
+            return t and not t.off
+        end, function(on) Try(NS.SetRollTypeOff(i, not on)) end)
+        row.main:SetPoint("LEFT", X_MAIN + 14, 0)
+        row.main:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine("Unticked: loot won on this roll is off spec loot.", 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        row.main:SetScript("OnLeave", function() GameTooltip:Hide() end)
         row.remove = UI.Button(row, "Remove", 70, 20, function() Try(NS.RemoveRollType(i)) end)
         row.remove:SetPoint("LEFT", X_REMOVE, 0)
         rollRows[i] = row

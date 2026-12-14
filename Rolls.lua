@@ -81,7 +81,9 @@ end
 -- with the roll. Their order is their priority: any roll of a type higher up
 -- is over every roll of a type below it. A /roll with a number that isn't
 -- listed isn't counted. Each has a colour (color = { r, g, b }), which marks
--- the loot won on it in the grid and its rolls in the pinned list.
+-- the loot won on it in the grid and its rolls in the pinned list. And each
+-- is for main spec loot or for off spec loot (off = true): the group summary
+-- can leave off spec loot out of a player's count (NS.IsOffSpec in Core.lua).
 -- The colours roll types start with, by their place.
 local TYPE_COLORS = { { 1, 0.55, 0.1 }, { 0.4, 0.65, 1 }, { 0.75, 0.5, 1 }, { 1, 1, 1 }, { 1, 0.35, 0.35 }, { 0.3, 0.85, 0.7 } }
 local function ColorAt(i)
@@ -90,7 +92,14 @@ local function ColorAt(i)
 end
 
 local function DefaultTypes()
-    return { { max = 100, label = "Main spec", color = ColorAt(1) }, { max = 99, label = "Off spec", color = ColorAt(2) } }
+    return { { max = 100, label = "Main spec", color = ColorAt(1), off = false },
+        { max = 99, label = "Off spec", color = ColorAt(2), off = true } }
+end
+
+-- A roll type saved before it was asked which it is: off spec when that is its name.
+local function OffByName(label)
+    local name = label:lower():gsub("[%s%-]", "")
+    return name == "offspec" or name == "os"
 end
 
 local function CleanLabel(text)
@@ -121,7 +130,9 @@ local function Stored()
         local label = type(t) == "table" and CleanLabel(t.label) or nil
         if ValidMax(max) and label and not seen[max] and #out < TYPE_MAX then
             seen[max] = true
-            out[#out + 1] = { max = max, label = label, color = CleanColor(t.color, #out + 1) }
+            local off = t.off
+            if off == nil then off = OffByName(label) end
+            out[#out + 1] = { max = max, label = label, color = CleanColor(t.color, #out + 1), off = off and true or false }
         end
     end
     if #out == 0 then out = DefaultTypes() end
@@ -135,7 +146,7 @@ function NS.RollTypeRows() return Stored() end
 -- For a roll: first priority first.
 function NS.RollTypes()
     local out = {}
-    for i, t in ipairs(Stored()) do out[i] = { max = t.max, label = t.label, color = t.color } end
+    for i, t in ipairs(Stored()) do out[i] = { max = t.max, label = t.label, color = t.color, off = t.off } end
     return out
 end
 
@@ -185,6 +196,15 @@ function NS.SetRollType(i, max, label)
     return true
 end
 
+-- Whether line i is for off spec loot.
+function NS.SetRollTypeOff(i, off)
+    local t = Stored()[i]
+    if not t then return false end
+    t.off = off and true or false
+    NS.Changed()
+    return true
+end
+
 -- A new line at the bottom, on the number under the lowest there is.
 function NS.AddRollType()
     local rows = Stored()
@@ -193,7 +213,7 @@ function NS.AddRollType()
     for _, t in ipairs(rows) do max = math.min(max, t.max) end
     max = max - 1
     if max < 2 then return false, "there is no number left under the lowest one." end
-    rows[#rows + 1] = { max = max, label = "New roll", color = ColorAt(#rows + 1) }
+    rows[#rows + 1] = { max = max, label = "New roll", color = ColorAt(#rows + 1), off = false }
     NS.Changed()
     return true
 end

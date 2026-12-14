@@ -9,19 +9,22 @@
 -- sorts them. A phase runs
 -- until "New phase" is pressed; older phases stay in the dropdown. The sums
 -- come from Plan.lua. "Combine" counts other raid groups' loot along, for the
--- same players over the same dates.
+-- same players over the same dates. Off spec loot has a column of its own;
+-- "Count off spec" says whether it is in the Loot column too.
 local ADDON, NS = ...
 local UI = NS.UI
 
-local COL_NAME, COL_ROLE, COL_RUNS, COL_KEPT, COL_DE, COL_BANK = 28, 204, 300, 380, 450, 550
+local COL_NAME, COL_ROLE, COL_RUNS, COL_KEPT, COL_OS, COL_DE, COL_BANK = 28, 204, 300, 380, 450, 530, 630
 local ROLE_W = 94 -- room for two roles and the disenchanter: "Tank/Heal DE"
-local COL_NOTE = 640
+local COL_NOTE = 720
+local OS_HEX = "|cff66a6ff"
 
 -- The players' order. The grid's "Order players by" (db.gridSort) counts here
 -- too, so a session and the summary list the players the same way. Three more
 -- are this list's own (db.summarySort): by a column the grid doesn't have.
 local OWN = {
     { value = "runs", label = "Most sessions" },
+    { value = "os", label = "Most off spec" },
     { value = "de", label = "Most disenchanted" },
     { value = "bank", label = "Most held" },
 }
@@ -40,7 +43,7 @@ local function SetSort(v)
 end
 -- The heading each order belongs to (by class and by party have none), and
 -- what a click on a heading sorts by.
-local HEAD_OF = { name = "name", role = "role", most = "kept", least = "kept", runs = "runs", de = "de", bank = "bank" }
+local HEAD_OF = { name = "name", role = "role", most = "kept", least = "kept", runs = "runs", os = "os", de = "de", bank = "bank" }
 
 local function QualityNote(p)
     local parts = {}
@@ -181,8 +184,21 @@ function NS.SummaryPane(parent, width, height)
     local sortLabel = UI.Text(s, "Order players by", "GameFontNormalSmall")
     sortLabel:SetPoint("RIGHT", s.sort, "LEFT", -8, 0)
 
+    -- Off spec loot is always listed; ticked, it is counted as loot as well.
+    s.countOS = UI.Check(s, "Count off spec", NS.CountsOffSpec, function(on)
+        NS.SetCountsOffSpec(on)
+        s:Refresh()
+    end)
+    s.countOS:SetPoint("LEFT", combine, "RIGHT", 10, 0)
+    s.countOS:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("Unticked: off spec loot is listed but not counted as loot.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    s.countOS:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
     s.next = UI.Text(s, "", "GameFontHighlight")
-    s.next:SetPoint("LEFT", combine, "RIGHT", 18, 0)
+    s.next:SetPoint("LEFT", s.countOS.label, "RIGHT", 14, 0)
     s.next:SetPoint("RIGHT", s, "RIGHT", 0, 0)
     s.next:SetJustifyH("RIGHT")
     s.next:SetWordWrap(false)
@@ -214,6 +230,7 @@ function NS.SummaryPane(parent, width, height)
     Head("role", "Role", COL_ROLE, ROLE_W)
     Head("runs", "Sessions", COL_RUNS, 70)
     Head("kept", "Loot", COL_KEPT, 60)
+    Head("os", "Off spec", COL_OS, 70)
     Head("de", "Disenchanted", COL_DE, 90)
     Head("bank", "Held", COL_BANK, 70)
     s.count = UI.Text(s, "", "GameFontDisableSmall")
@@ -235,6 +252,7 @@ function NS.SummaryPane(parent, width, height)
             row.role = Cell(row, COL_ROLE, ROLE_W)
             row.runs = Cell(row, COL_RUNS, 70)
             row.kept = Cell(row, COL_KEPT, 60)
+            row.os = Cell(row, COL_OS, 70)
             row.de = Cell(row, COL_DE, 90)
             row.bank = Cell(row, COL_BANK, 70)
             row.note = UI.Text(row, "")
@@ -261,7 +279,12 @@ function NS.SummaryPane(parent, width, height)
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                     GameTooltip:AddLine("|c" .. NS.ClassColor(it.p.cls) .. it.p.name .. "|r")
                     if not it.p.member then GameTooltip:AddLine("Not on this group's member list", 0.6, 0.6, 0.6) end
-                    GameTooltip:AddLine(("%d loot, %d disenchanted, %d held as trash holder"):format(it.p.kept, it.p.de, it.p.bank), 1, 1, 1)
+                    local loot = ("%d loot"):format(it.p.all)
+                    if it.p.os > 0 then
+                        loot = ("%d loot (%d main spec, %d off spec%s)"):format(it.p.all, it.p.all - it.p.os, it.p.os,
+                            NS.CountsOffSpec() and "" or ": not counted")
+                    end
+                    GameTooltip:AddLine(("%s, %d disenchanted, %d held as trash holder"):format(loot, it.p.de, it.p.bank), 1, 1, 1)
                     for _, og in ipairs(s.others or {}) do
                         if og == s.others[1] then GameTooltip:AddDoubleLine(s.g.name, it.p.own .. " loot", 0.7, 0.7, 0.7, 1, 1, 1) end
                         GameTooltip:AddDoubleLine(og.name, (it.p.from[og.id] or 0) .. " loot", 0.7, 0.7, 0.7, 1, 1, 1)
@@ -293,6 +316,7 @@ function NS.SummaryPane(parent, width, height)
             row.divider:SetShown(item.first and true or false)
             row.runs:SetText(Num(p.runs))
             row.kept:SetText(p.kept > 0 and ("|cffffffff" .. p.kept .. "|r") or "|cff555555-|r")
+            row.os:SetText(p.os > 0 and (OS_HEX .. p.os .. "|r") or "|cff555555-|r")
             row.de:SetText(Num(p.de))
             row.bank:SetText(Num(p.bank))
             -- combined: how the total splits over the groups; else what quality it was
@@ -311,6 +335,7 @@ function NS.SummaryPane(parent, width, height)
         row.role:SetText("")
         row.runs:SetText("")
         row.kept:SetText("")
+        row.os:SetText("")
         row.de:SetText("")
         row.bank:SetText("")
         row.icon:SetPoint("LEFT", 24, 0)
@@ -322,6 +347,12 @@ function NS.SummaryPane(parent, width, height)
             row.from:SetText(("|cffbbbbbb%s|r  %s%s, %s"):format(date("%d %b", e.t or item.run.start),
                 item.group and ("|cffffd100" .. item.group.name .. "|r  ") or "", item.run.inst, NS.SourceText(item.run, e)))
             local how = NS.HowText(e)
+            -- which it is, where the line doesn't say so already
+            if NS.IsOffSpec(e) then
+                if not how:lower():find("off spec", 1, true) then how = how .. "  " .. OS_HEX .. "off spec|r" end
+            elseif e.spec == "ms" then
+                how = how .. "  |cffbbbbbbmain spec|r"
+            end
             if e.tag then how = how .. "  |cffffd100" .. NS.TAG[e.tag] .. "|r" end
             row.note:SetText(how)
         else
@@ -367,6 +398,10 @@ function NS.SummaryPane(parent, width, height)
         local index = PhaseIndex()
         local people, sessions, others = NS.PhaseSummary(g, index)
         self.others = others
+        -- the Loot column is the main spec loot once off spec isn't counted
+        local counting = NS.CountsOffSpec()
+        self.countOS:Refresh()
+        self.heads.kept.label = counting and "Loot" or "Main spec"
         combine:SetText(#others == 0 and "Combine" or ("Combined: +" .. #others))
         -- the order: that, then the name. A column's numbers: most first.
         local sort = SortMode()
@@ -402,10 +437,11 @@ function NS.SummaryPane(parent, width, height)
         end
         self.sort:Refresh()
         self.people = people
-        local rows, drops, allOpen = {}, 0, #people > 0
+        local rows, drops, aside, allOpen = {}, 0, 0, #people > 0
         for i, p in ipairs(people) do
             rows[#rows + 1] = { p = p, first = i > 1 and block[people[i - 1]] ~= block[p] or nil }
             drops = drops + p.kept
+            aside = aside + (p.all - p.kept)
             if self.open[Key(p.name)] then
                 for i = #p.loot, 1, -1 do -- newest first
                     rows[#rows + 1] = { e = p.loot[i].e, run = p.loot[i].run, group = p.loot[i].group }
@@ -418,6 +454,7 @@ function NS.SummaryPane(parent, width, height)
         self.list:SetData(rows)
         self.empty:SetShown(#people == 0)
         self.count:SetText(("%d session%s, %d loot"):format(sessions, sessions == 1 and "" or "s", drops)
+            .. (aside > 0 and (", %d off spec not counted"):format(aside) or "")
             .. (#others > 0 and ", other groups counted" or ""))
         self.next:SetText(NS.NextRaidText(g.id))
         expand:SetText(allOpen and "Collapse all" or "Expand all")

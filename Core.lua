@@ -14,7 +14,8 @@
 --   entry   { t, item, link, q, n, to, cls, how, roll, src = "boss" | "trash", boss = index,
 --             mob, tag = "de" | "bank", guess, wait, note, gl = Gargul checksum, from,
 --             hand = moved to its boss or to trash by hand (History.lua),
---             moved = who had it before it was given to another player by hand }
+--             moved = who had it before it was given to another player by hand,
+--             os = Gargul awarded it as off spec, spec = "ms" | "os" said by hand }
 -- LootLedgerDB.pickup is the built-in group for pick-up runs (id 0): { id, name, de, bank }.
 -- LootLedgerDB.gear is what players were last seen wearing: { [name] = { t, [slot] = link } } (Rolls.lua).
 -- A group: { id, name, de, bank, members = { [name] = class }, kind = "dungeon" (a raid
@@ -1143,6 +1144,45 @@ function NS.HowText(e)
     if e.roll then text = text .. " " .. e.roll end
     return text
 end
+
+-- Main spec loot or off spec loot. What says so, first one that does:
+--   the mark set by hand on the drop (e.spec, from its right-click menu)
+--   the roll type it was won on in a loot master's roll (Rolls.lua: a type is
+--     main spec or off spec, as the settings have it now)
+--   Gargul's award (e.os; awards written down before 0.72 say it in their note)
+-- Everything else is main spec: the game's own rolls and plain loot don't say.
+local function RecordedOff(e)
+    if e.how == "roll" then
+        local t = NS.RollTypeOf and NS.RollTypeOf(e)
+        return (t and t.off) and true or false
+    end
+    if e.how == "gargul" then
+        return (e.os or (type(e.note) == "string" and e.note:find("^off spec") ~= nil)) and true or false
+    end
+    return false
+end
+
+function NS.IsOffSpec(e)
+    if e.spec == "os" then return true end
+    if e.spec == "ms" then return false end
+    return RecordedOff(e)
+end
+
+-- By hand. The mark is kept only where it says something else than the record.
+function NS.SetOffSpec(e, on)
+    on = on and true or false
+    e.spec = (RecordedOff(e) ~= on) and (on and "os" or "ms") or nil
+    NS.Changed()
+end
+
+-- Whether off spec loot counts as a player's loot (the Loot column of the
+-- group summary and of the grid, and "Most loot"). It is always listed.
+function NS.CountsOffSpec() return db.countOffSpec ~= false end
+function NS.SetCountsOffSpec(on)
+    if on then db.countOffSpec = nil else db.countOffSpec = false end
+    NS.Changed()
+end
+function NS.Counts(e) return db.countOffSpec ~= false or not NS.IsOffSpec(e) end
 
 function NS.SourceText(run, e)
     if e.src == "boss" then

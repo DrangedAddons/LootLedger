@@ -531,6 +531,7 @@ function NS.EntryMenu(run, e)
     local items = {
         { value = "de", label = e.tag == "de" and "Not for disenchanting" or "Mark as disenchanted" },
         { value = "bank", label = e.tag == "bank" and "Not held by the trash holder" or "Mark as held by the trash holder" },
+        { value = "spec", label = NS.IsOffSpec(e) and "Mark as main spec" or "Mark as off spec" },
     }
     -- only with somewhere to move it: a session with no kill has its trash alone
     if not run.draft and #(run.bosses or {}) > 0 then
@@ -551,6 +552,9 @@ function NS.EntryMenu(run, e)
                     if t.value == to then NS.MoveEntry(run, e, t) end
                 end
             end)
+            return
+        elseif v == "spec" then
+            NS.SetOffSpec(e, not NS.IsOffSpec(e))
             return
         elseif v == "who" then
             UI.OpenMenu(AtCursor(), players, e.to, function(name) NS.MoveToPlayer(run, e, name) end)
@@ -845,6 +849,12 @@ function NS.EntryTip(owner, run, e, stack)
         Add(("%s, %s"):format(NS.SourceText(run, e), date("%H:%M", e.t)))
     end
     if e.tag then Add("Marked: " .. NS.TAG[e.tag], nil, 1, 0.82, 0) end
+    if e.spec then
+        Add((e.spec == "os" and "Off spec" or "Main spec") .. ", set by hand.", nil, 0.4, 0.65, 1)
+    elseif NS.IsOffSpec(e) and not NS.HowText(e):lower():find("off spec", 1, true)
+        and not (type(e.note) == "string" and e.note:find("off spec", 1, true)) then
+        Add("Off spec.", nil, 0.4, 0.65, 1)
+    end
     if e.from then Add("Picked up by " .. e.from .. ", then awarded through Gargul", nil, 0.6, 0.6, 0.6) end
     if e.note then Add(e.note, nil, 0.6, 0.6, 0.6) end
     if e.wait then Add("Won, but no pick-up seen yet", nil, 0.6, 0.6, 0.6) end

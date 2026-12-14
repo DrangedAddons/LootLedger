@@ -748,7 +748,9 @@ function NS.Grid(parent, width, rowCount)
                     if group and group.de == p.name then role = role .. " |cffffd100DE|r" end
                     if group and group.bank == p.name then role = role .. " |cffffd100trash|r" end
                     row.name:SetText((p.mark or "") .. "|c" .. NS.ClassColor(p.cls) .. p.name .. "|r" .. role)
-                    row.kept:SetText(p.kept > 0 and p.kept or "|cff555555-|r")
+                    local count = p.kept > 0 and tostring(p.kept) or "|cff555555-|r"
+                    if (p.off or 0) > 0 then count = count .. " |cff66a6ff+" .. p.off .. "|r" end
+                    row.kept:SetText(count)
                 end
                 row.divider:SetColorTexture(ar, ag, ab, 0.7)
                 row.divider:SetShown(p.first and true or false)
@@ -990,7 +992,10 @@ function NS.Grid(parent, width, rowCount)
                 col.n = col.n + 1
                 -- most: the fullest cell of the column, which is what sets its width
                 col.most = math.max(col.most, #cell)
-                if not e.tag then p.kept = p.kept + 1 end
+                -- off spec loot that is set not to count is beside the count
+                if not e.tag then
+                    if NS.Counts(e) then p.kept = p.kept + 1 else p.off = (p.off or 0) + 1 end
+                end
               end
             end
             SortPeople(people, NS.Group(run.group))
