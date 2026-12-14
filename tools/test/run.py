@@ -120,11 +120,14 @@ else:
             drop("Need Marked", to="Cy", how="need", spec="os"),
             drop("Off Marked Main", to="Cy", how="roll", pick="Off spec", spec="ms"),
             drop("Plain Need", to="Cy", how="need"),
-            drop("Dust", to="Dee", how="ml", tag="de")]
+            drop("Dust", to="Dee", how="ml", tag="de"),
+            drop("Eve's Own", to="Eve", how="greed"),
+            drop("More Dust", to="Dee", how="ml", tag="de")]
     flags = [ex.is_off_spec(e, off) for e in loot]
-    check(flags == [False, True, True, True, True, True, True, False, False, False],
+    check(flags == [False, True, True, True, True, True, True, False, False, False, False, False],
           "spec: by the mark set by hand, then the roll type, then Gargul's award (%s)" % flags)
-    spec_run = {"inst": "Spec Test", "roster": {"Ann": "MAGE", "Bea": "PRIEST", "Cy": "ROGUE", "Dee": "DRUID"}, "bosses": [], "loot": loot}
+    spec_run = {"inst": "Spec Test", "roster": {"Ann": "MAGE", "Bea": "PRIEST", "Cy": "ROGUE", "Dee": "DRUID", "Eve": "HUNTER"},
+                "bosses": [], "loot": loot}
     for count in (True, False):
         target = sheets + "/spec/count-%s.xlsx" % count
         ex.write_book(target, "Spec Group", ex.night_of(t0), [(spec_run, {"name": "Spec Group"}, loot)], off, count)
@@ -138,8 +141,29 @@ else:
               "spec: By player has Main spec and Off spec, and Loot is %s (%s)" % ("both" if count else "main spec only", got))
         at = head.index("Spec")
         specs = [r[at] for r in rows[1:] if r[head.index("Item")]]
-        check(specs.count("Off spec") == 6 and specs.count("Main spec") == 3 and specs.count(None) + specs.count("") == 1,
+        check(specs.count("Off spec") == 6 and specs.count("Main spec") == 4 and specs.count(None) + specs.count("") == 2,
               "spec: each drop says which it is, and a disenchanted one neither (%s)" % specs)
+
+        def colour(cell):
+            f = cell.fill
+            return (f.start_color.rgb or "")[-6:] if f is not None and f.fill_type == "solid" else None
+
+        fills = {colour(row[at]) for row in wb["By player"].iter_rows(min_row=5) if row[at].value == "Main spec"}
+        fills_off = {colour(row[at]) for row in wb["By player"].iter_rows(min_row=5) if row[at].value == "Off spec"}
+        check(fills == {ex.SPEC_FILL["ms"]} and fills_off == {ex.SPEC_FILL["os"]} and ex.SPEC_FILL["ms"] != ex.SPEC_FILL["os"],
+              "spec: the Spec cells are filled, main spec one colour and off spec another (%s, %s)" % (fills, fills_off))
+        sheet = wb["Players by boss"]
+        cell = {row[0].value: row[3] for row in sheet.iter_rows(min_row=5) if row[0].value}
+        check(colour(cell["Eve"]) == ex.SPEC_FILL["ms"] and colour(cell["Bea"]) == ex.SPEC_FILL["os"] and colour(cell["Ann"]) is None
+              and colour(cell["Disenchanted"]) is None and "(off spec)" not in str(cell["Bea"].value),
+              "spec: a grid cell is filled in its drops' spec colour; one with both, or with nobody's loot, is not")
+        check(colour(sheet.cell(row=3, column=1)) == ex.SPEC_FILL["ms"] and sheet.cell(row=3, column=1).value == "Main spec"
+              and colour(sheet.cell(row=3, column=2)) == ex.SPEC_FILL["os"], "spec: the grid sheet says what the colours stand for")
+        tail = [[("" if c.value is None else str(c.value)) for c in row] for row in sheet.iter_rows(min_row=5)]
+        at_de = [i for i, r in enumerate(tail) if r[0] == "Disenchanted"][0]
+        check(at_de == len(tail) - 2 and tail[at_de][2] == "2" and tail[at_de][3] == "Dust (Dee)" and tail[at_de + 1][:3] == ["", "", ""]
+              and tail[at_de + 1][3] == "More Dust (Dee)",
+              "grid: each disenchanted drop has a row of its own, the first with the name and the count (%s)" % tail[at_de:])
         boss = [[c.value for c in row] for row in wb["Loot by boss"].iter_rows(min_row=4)]
         win = [r for r in boss if r[1] == "Off Win"][0]
         check(boss[0][7] == "Spec" and win[5] == "Off spec roll" and win[7] == "Off spec", "spec: Loot by boss names the roll type and the spec")

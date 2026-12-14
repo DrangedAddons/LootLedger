@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.73.1
+
+Spreadsheets only; nothing changes in the game window.
+
+- **Main spec and off spec by colour:** main spec is orange and off spec is blue.
+  - Players by boss: a player's cell is filled in the colour of its drops. A key above the grid says which colour is which. A cell that holds both kinds has no colour, and its off spec drops say "(off spec)".
+  - Loot by boss and By player: the Spec cell is filled in the same colours, main spec too now. The words stay in it, so the column can still be filtered and reads in a black and white print.
+- **Disenchanted drops, a row each:** at the bottom of Players by boss, every disenchanted drop has its own row under its boss. The first row has the name Disenchanted and the count. They used to share one cell per boss.
+
 ## 0.73.0
 
 /reload is enough for the game window. The spreadsheets read what the game saved, so /reload or log out before running Make spreadsheets.bat.

@@ -38,6 +38,7 @@ HOW = {"need": "Need", "greed": "Greed", "dis": "Disenchant roll", "roll": "Won 
        "ml": "Master loot", "gargul": "Gargul", "loot": "Looted"}
 TAG = {"de": "Disenchant", "bank": "Trash holder"}
 SPEC = {"ms": "Main spec", "os": "Off spec"}
+SPEC_FILL = {"ms": "FFD9A8", "os": "BFD7FF"}  # orange and blue, as the roll types start out in the game window
 OLD_PICK = {"ms": "Main spec", "os": "Off spec"}  # how 0.32 and 0.33 wrote a roll's kind
 QUALITY = ["Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary"]
 # item quality colours, darkened where the game's colour can't be read on white
@@ -346,7 +347,7 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
     boss_font, boss_fill = Font(bold=True, color="FFD100", size=12), fill("3A3A45")
     run_font, run_fill = Font(bold=True, color="FFFFFF", size=12), fill("7A5C00")
     tag_fill = {"de": fill("E8DAF7"), "bank": fill("FFF1C2")}
-    spec_fill = fill("DCE9FF")
+    spec_fill = {key: fill(colour) for key, colour in SPEC_FILL.items()}
     grey = Font(color="808080", italic=True)
 
     def header(ws, row, names, widths):
@@ -387,8 +388,8 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
     def spec_cell(ws, row, col, e):
         spec = spec_of(e)
         c = ws.cell(row=row, column=col, value=SPEC.get(spec, ""))
-        if spec == "os":
-            c.fill = spec_fill
+        if spec in spec_fill:
+            c.fill = spec_fill[spec]
         return c
 
     def counts(e):
@@ -429,8 +430,11 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
     ws["A1"] = title
     ws["A1"].font = Font(bold=True, size=14)
     ws["A2"] = ("%s, without what was disenchanted or held as trash loot (held). Disenchanted drops have their own row, "
-                "with who they went to." % loot_is)
+                "with who they went to. A cell's colour is its drops' spec." % loot_is)
     ws["A2"].font = Font(color="606060")
+    # what the colours stand for
+    for col, key in ((1, "ms"), (2, "os")):
+        ws.cell(row=3, column=col, value=SPEC[key]).fill = spec_fill[key]
     ws.column_dimensions["A"].width = 24
     ws.column_dimensions["B"].width = 11
     ws.column_dimensions["C"].width = 7
@@ -471,11 +475,15 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
                 if counts(e):
                     p["kept"] += 1
         order = [(who, people[who]) for who in sorted(people, key=str.lower)]
-        if sent["cells"]:
-            order.append((None, sent))
+        # a row per disenchanted drop, each under its boss; the first has the name and the count
+        for n in sorted(sent["cells"]):
+            for e in sent["cells"][n]:
+                more = bool(order) and order[-1][0] is None
+                order.append((None, {"cls": None, "cells": {n: [e]}, "kept": None if more else sent["kept"], "more": more}))
         for who, p in order:
             role = [label for key, label in (("de", "DE"), ("bank", "trash holder")) if who and group.get(key) == who]
-            c = ws.cell(row=row, column=1, value="Disenchanted" if who is None else who + (" (%s)" % ", ".join(role) if role else ""))
+            name = who + (" (%s)" % ", ".join(role) if role else "") if who is not None else ("" if p.get("more") else "Disenchanted")
+            c = ws.cell(row=row, column=1, value=name)
             c.font = Font(bold=True)
             c.alignment = Alignment(vertical="top")
             class_cell(ws, row, 2, {"cls": p["cls"]}).alignment = Alignment(vertical="top")
@@ -483,6 +491,9 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
             lines = 1
             for n, drops in p["cells"].items():
                 blocks = []
+                # the cell is filled in its drops' spec colour; with both in one
+                # cell there is no one colour, and the off spec drops say so
+                specs = {spec_of(e) for e in drops} - {None}
                 for i, e in enumerate(drops):
                     q = e.get("q") if isinstance(e.get("q"), int) and 0 <= e.get("q") <= 5 else 1
                     text = item_name(e) + (" x%d" % e["n"] if (e.get("n") or 1) > 1 else "")
@@ -490,13 +501,15 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
                         text += " (%s)" % (e.get("to") or "?")
                     elif e.get("tag"):
                         text += " (held)"
-                    elif spec_of(e) == "os":
+                    elif spec_of(e) == "os" and len(specs) > 1:
                         text += " (off spec)"
                     blocks.append(TextBlock(InlineFont(color=QUALITY_FONT[q], b=q >= 3 and not e.get("tag")),
                                             text + (chr(10) if i < len(drops) - 1 else "")))
                 c = ws.cell(row=row, column=4 + n)
                 c.value = CellRichText(*blocks)
                 c.alignment = Alignment(vertical="top", wrap_text=True)
+                if len(specs) == 1:
+                    c.fill = spec_fill[next(iter(specs))]
                 lines = max(lines, len(drops))
             for col in range(1, len(names) + 1):
                 ws.cell(row=row, column=col).border = line
