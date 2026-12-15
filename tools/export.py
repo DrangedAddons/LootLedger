@@ -333,6 +333,17 @@ def sections(run, entries, night):
 # ---------------------------------------------------------------------------
 #  Writing a workbook
 # ---------------------------------------------------------------------------
+def is_mat(e):
+    """A drop marked as disenchanted that is no weapon or armour: what came out
+    of the disenchanting. The addon saves gear = false for those (NS.IsGear)."""
+    return e.get("gear") is False
+
+
+def amount(e):
+    n = e.get("n")
+    return n if isinstance(n, int) and n > 0 else 1
+
+
 def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=True):
     """off_types: the roll types that are for off spec loot. count_os: whether
     off spec loot is in a player's Loot count (the window's "Count off spec")."""
@@ -460,12 +471,15 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
         for name, cls in (roster.items() if isinstance(roster, dict) else []):
             people[name] = {"cls": cls or None, "cells": {}, "kept": 0}
         # what was sent to be disenchanted is nobody's loot: a row of its own, last
-        sent = {"cls": None, "cells": {}, "kept": 0}
+        # the gear first, then what came out of it
+        sent = {"cls": None, "cells": {}, "kept": 0, "label": "Disenchanted"}
+        mats = {"cls": None, "cells": {}, "kept": 0, "label": "Disenchant materials"}
         for n, (_, drops) in enumerate(secs):
             for e in drops:
                 if e.get("tag") == "de":
-                    sent["cells"].setdefault(n, []).append(e)
-                    sent["kept"] += 1
+                    part = mats if is_mat(e) else sent
+                    part["cells"].setdefault(n, []).append(e)
+                    part["kept"] += amount(e)
                     continue
                 who = e.get("to") or "?"
                 p = people.setdefault(who, {"cls": None, "cells": {}, "kept": 0})
@@ -474,15 +488,16 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
                 if counts(e):
                     p["kept"] += 1
         order = [(who, people[who]) for who in sorted(people, key=str.lower)]
-        if sent["cells"]:
-            order.append((None, sent))
+        for part in (sent, mats):
+            if part["cells"]:
+                order.append((None, part))
         for who, p in order:
             role = [label for key, label in (("de", "DE"), ("bank", "trash holder")) if who and group.get(key) == who]
             # A drop to a cell. A player is as many rows as their fullest boss
             # has drops, and their name, class and count each span those rows.
             height = max([len(drops) for drops in p["cells"].values()] + [1])
             last = row + height - 1
-            c = ws.cell(row=row, column=1, value="Disenchanted" if who is None else who + (" (%s)" % ", ".join(role) if role else ""))
+            c = ws.cell(row=row, column=1, value=p["label"] if who is None else who + (" (%s)" % ", ".join(role) if role else ""))
             c.font = Font(bold=True)
             c.alignment = Alignment(vertical="top")
             class_cell(ws, row, 2, {"cls": p["cls"]}).alignment = Alignment(vertical="top")
@@ -578,8 +593,8 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
     ws = wb.create_sheet("By player")
     ws["A1"] = title
     ws["A1"].font = Font(bold=True, size=14)
-    ws["A2"] = ("%s. Disenchanted drops are in a block of their own at the end; they and held trash loot are "
-                "nobody's loot." % loot_is)
+    ws["A2"] = ("%s. Disenchanted gear, then the materials from it, are in blocks of their own at the end; "
+                "they and held trash loot are nobody's loot." % loot_is)
     ws["A2"].font = Font(color="606060")
     players = OrderedDict()
     sent = []  # what was sent to be disenchanted: not the disenchanter's, a block of its own, last
@@ -588,20 +603,23 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
             sent.append((run, e))
         else:
             players.setdefault(e.get("to") or "?", []).append((run, e))
-    blocks = list(players.items())
-    if sent:
-        blocks.append((None, sorted(sent, key=lambda x: x[1].get("t") or 0)))
+    blocks = [(player, rows, None) for player, rows in players.items()]
+    # the gear that was disenchanted, then what came out of it
+    for label, part in (("Disenchanted", [x for x in sent if not is_mat(x[1])]),
+                        ("Disenchant materials", [x for x in sent if is_mat(x[1])])):
+        if part:
+            blocks.append((None, sorted(part, key=lambda x: x[1].get("t") or 0), label))
     header(ws, 4, ["Player", "Class", "Loot", "Main spec", "Off spec", "Item", "From", "How", "Roll", "Spec", "Marked", "Time"],
            [24, 11, 7, 10, 9, 36, 26, 22, 7, 11, 30, 8])
     ws.freeze_panes = "A5"
     row = 5
-    for player, rows in blocks:
+    for player, rows, label in blocks:
         main = sum(1 for _, e in rows if spec_of(e) == "ms")
         off = sum(1 for _, e in rows if spec_of(e) == "os")
         for n, (run, e) in enumerate(rows):
             if n == 0 and player is None:
-                ws.cell(row=row, column=1, value="Disenchanted").font = Font(bold=True)
-                ws.cell(row=row, column=3, value=len(rows)).font = grey
+                ws.cell(row=row, column=1, value=label).font = Font(bold=True)
+                ws.cell(row=row, column=3, value=sum(amount(e) for _, e in rows)).font = grey
             elif n == 0:
                 ws.cell(row=row, column=1, value=player).font = Font(bold=True)
                 class_cell(ws, row, 2, e)
@@ -640,8 +658,9 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
     ws.freeze_panes = "A5"
     row = 5
     marked = [(run, e) for run, e in all_rows if e.get("tag")]
-    for run, e in sorted(marked, key=lambda x: (x[1].get("tag"), x[1].get("t") or 0)):
-        m = ws.cell(row=row, column=1, value=TAG.get(e["tag"], e["tag"]))
+    # the gear that was disenchanted, then the materials from it, then held trash loot
+    for run, e in sorted(marked, key=lambda x: (x[1].get("tag"), is_mat(x[1]), x[1].get("t") or 0)):
+        m = ws.cell(row=row, column=1, value="Material" if e["tag"] == "de" and is_mat(e) else TAG.get(e["tag"], e["tag"]))
         if e["tag"] in tag_fill:
             m.fill = tag_fill[e["tag"]]
         ws.cell(row=row, column=2, value=e.get("to"))

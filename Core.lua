@@ -1201,6 +1201,22 @@ function NS.IsRecipe(e)
     return ok and class == 9
 end
 
+-- Weapons and armour (item classes 2 and 4): what can be disenchanted. Anything
+-- else among the disenchanted drops is what came out of it. e.gear = false is
+-- saved for what the game says is neither, so the spreadsheets know it too; an
+-- item the game can't place counts as gear.
+function NS.IsGear(e)
+    if e.gear ~= nil then return e.gear end
+    local get = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if type(get) ~= "function" or not e.item then return true end
+    local ok, _, _, _, _, _, class = pcall(get, e.item)
+    if ok and type(class) == "number" and class ~= 2 and class ~= 4 then
+        e.gear = false
+        return false
+    end
+    return true
+end
+
 -- Items the player flagged to be ignored: item ID -> name. They are still
 -- recorded, like everything, and never shown, announced or exported.
 function NS.Ignored() return db.ignore end
@@ -1233,6 +1249,7 @@ end
 
 function NS.AddEntry(run, e)
     if NS.IsRecipe(e) then e.recipe = true end
+    NS.IsGear(e)
     e.t = e.t or NS.Now()
     e.n = e.n or 1
     e.cls = e.cls or NS.ClassOf(e.to)
@@ -1443,6 +1460,12 @@ ev:SetScript("OnEvent", function(self, event, name)
     db.nextGroup = db.nextGroup or (#db.groups + 1)
     db.runs = type(db.runs) == "table" and db.runs or {}
     db.nextRun = db.nextRun or (#db.runs + 1)
+    -- disenchanted drops saved before 0.76.0: which are gear, which what came out of it
+    for _, r in ipairs(db.runs) do
+        for _, e in ipairs(type(r.loot) == "table" and r.loot or {}) do
+            if e.tag == "de" then NS.IsGear(e) end
+        end
+    end
     db.ignore = type(db.ignore) == "table" and db.ignore or {}
     db.pickup = type(db.pickup) == "table" and db.pickup or {}
     db.pickup.id, db.pickup.name, db.pickup.pickup = PICKUP, "Pick-up runs", true

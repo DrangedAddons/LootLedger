@@ -81,7 +81,8 @@ end
 
 local LOOT, ROLLS, LOOT_METHOD, SAVED = {}, {}, "group", {}
 RECIPES = {}
-function GetItemInfoInstant(id) return id, "Type", "Sub", "", "icon", RECIPES[id] and 9 or 4, 0 end
+MATS = {}
+function GetItemInfoInstant(id) return id, "Type", "Sub", "", "icon", RECIPES[id] and 9 or MATS[id] and 7 or 4, 0 end
 function GetNumLootItems() return #LOOT end
 function GetLootSlotLink(i) return LOOT[i].link end
 function GetLootSlotInfo(i) return "icon", "name", 1, nil, LOOT[i].q end
@@ -2179,8 +2180,11 @@ do
     ;(function()
         local dust = { item = 16830, name = "Dusted Thing", q = 4, to = "Ann One", cls = "MAGE", src = "trash", t = NOW, how = "ml", tag = "de" }
         local lone = { item = 16831, name = "Stranger's Dust", q = 4, to = "Zed Nobody", cls = "PRIEST", src = "trash", t = NOW, how = "ml", tag = "de" }
+        -- and what came out of them: no weapon or armour
+        MATS[16832] = true
+        local shard = { item = 16832, name = "Test Shard", q = 3, n = 3, to = "Ann One", cls = "MAGE", src = "trash", t = NOW, how = "ml", tag = "de" }
         local n = #r2.loot
-        r2.loot[n + 1], r2.loot[n + 2] = dust, lone
+        r2.loot[n + 1], r2.loot[n + 2], r2.loot[n + 3] = dust, lone, shard
         local people, _, _, sent = NS.PhaseSummary(pg, nil)
         local ann, zed
         for _, p in ipairs(people) do
@@ -2190,8 +2194,10 @@ do
         for _, x in ipairs(ann.loot) do
             if x.e == dust then mine = mine + 1 end
         end
-        Check(sent.sent and sent.de == 2 and #sent.loot == 2 and ann.de == 0 and mine == 0 and zed == nil,
+        Check(sent.sent and sent.de == 2 and #sent.loot == 3 and ann.de == 0 and mine == 0 and zed == nil,
             "de: disenchanted drops are in nobody's row, and holding one alone doesn't list a player")
+        Check(sent.mats == 3 and shard.gear == false and dust.gear == nil and NS.IsGear(dust) and not NS.IsGear(shard)
+            and NS.IsGear({ name = "No ID" }), "de: gear is counted by the piece, what is no weapon or armour by how many, as materials")
         pane:Refresh()
         local data = pane.list.data
         local last = data[#data]
@@ -2199,26 +2205,71 @@ do
         Check(#data == 5 and last.sent and last.sent.de == 2, "de: the summary ends with a Disenchanted line (" .. #data .. ")")
         Check(row.text:GetText():find("Disenchanted", 1, true) and row.de:GetText() == "2" and row.kept:GetText() == "" and row.divider:IsShown()
             and pane.count:GetText() == "2 sessions, 3 loot", "de: with its count under Disenchanted, and not counted as loot")
+        Check(row.note:GetText() == "|cffbbbbbb3 materials|r", "de: and how many materials next to it (" .. tostring(row.note:GetText()) .. ")")
         Check(pane.heads.de:GetScript("OnClick") == nil and db.summarySort ~= "de", "de: its heading is no order for the players")
         TIP = {}
         row:GetScript("OnEnter")(row)
-        Check(TIP[1] and TIP[1]:find("Disenchanted", 1, true), "de: the line has a tooltip")
+        Check(TIP[1] and TIP[1]:find("Disenchanted", 1, true) and table.concat(TIP, " | "):find("2 gear, 3 materials", 1, true), "de: the line has a tooltip")
         TIP = nil
         row:Click("LeftButton")
         data = pane.list.data
         local line = pane.list.rows[#data]
-        Check(#data == 7 and data[6].e and data[7].e and (data[6].e == dust or data[7].e == dust) and line.note:GetText():find("|r  Master loot", 1, true)
-            and (line.note:GetText():find("Ann One", 1, true) or line.note:GetText():find("Zed Nobody", 1, true)),
-            "de: clicking it lists the drops, each with who it was handed to (" .. tostring(line.note:GetText()) .. ")")
+        Check(#data == 10 and data[6].part == "Gear" and data[6].n == 2 and data[7].e and data[8].e and (data[7].e == dust or data[8].e == dust)
+            and data[9].part == "Materials" and data[9].n == 3 and data[10].e == shard,
+            "de: clicking it lists the gear, then the materials, each under a heading (" .. #data .. ")")
+        Check(pane.list.rows[6].text:GetText() == "|cffffd100Gear|r  |cffbbbbbb2|r" and pane.list.rows[9].text:GetText() == "|cffffd100Materials|r  |cffbbbbbb3|r"
+            and pane.list.rows[9].note:GetText() == "" and not pane.list.rows[10].tint:IsShown(),
+            "de: the headings say how many (" .. tostring(pane.list.rows[9].text:GetText()) .. ")")
+        Check(line.note:GetText():find("|r  Master loot", 1, true) and line.note:GetText():find("Ann One", 1, true),
+            "de: each drop with who it was handed to (" .. tostring(line.note:GetText()) .. ")")
         pane.list.rows[5]:Click("LeftButton")
         Check(#pane.list.data == 5, "de: and again folds them away")
         pane.expand:Click("LeftButton")
         Check(pane.list.data[#pane.list.data].e ~= nil and pane.expand:GetText() == "Collapse all", "de: Expand all opens it too")
         pane.expand:Click("LeftButton")
         Check(#pane.list.data == 5 and pane.expand:GetText() == "Expand all", "de: and Collapse all closes it")
-        r2.loot[n + 1], r2.loot[n + 2] = nil, nil
+        r2.loot[n + 1], r2.loot[n + 2], r2.loot[n + 3] = shard, nil, nil
+        pane:Refresh()
+        data = pane.list.data
+        Check(#data == 5 and data[5].sent and pane.list.rows[5].de:GetText() == "|cff555555-|r" and pane.list.rows[5].note:GetText():find("3 materials", 1, true),
+            "de: materials alone still have the line")
+        pane.list.rows[5]:Click("LeftButton")
+        Check(#pane.list.data == 7 and pane.list.data[6].part == "Materials" and pane.list.data[7].e == shard, "de: with no Gear heading over nothing")
+        pane.list.rows[5]:Click("LeftButton")
+        r2.loot[n + 1] = nil
         pane:Refresh()
         Check(#pane.list.data == 4 and not pane.list.data[4].sent, "de: nothing disenchanted, no such line")
+        -- an off spec drop has a faint wash behind it in a player's list
+        local who, drop
+        for _, p in ipairs((NS.PhaseSummary(pg, nil))) do
+            if not drop and #p.loot > 0 then who, drop = p.name, p.loot[1].e end
+        end
+        local was = NS.IsOffSpec(drop)
+        local function Open()
+            for i, it in ipairs(pane.list.data) do
+                if it.p and it.p.name == who then pane.list.rows[i]:Click("LeftButton") return end
+            end
+        end
+        local function Tints()
+            local own, others = false, 0
+            for i, it in ipairs(pane.list.data) do
+                local shown = pane.list.rows[i].tint:IsShown()
+                if it.e == drop then own = shown elseif shown then others = others + 1 end
+            end
+            return own, others
+        end
+        NS.SetOffSpec(drop, true)
+        pane:Refresh()
+        Open()
+        local own, others = Tints()
+        Check(own and others == 0, "spec: an off spec drop is tinted in the player's list, nothing else is (" .. others .. ")")
+        NS.SetOffSpec(drop, false)
+        pane:Refresh()
+        own, others = Tints()
+        Check(not own and others == 0, "spec: a main spec drop isn't")
+        NS.SetOffSpec(drop, was)
+        Open()
+        Check(#pane.list.data == 4, "spec: the list folds away again")
     end)()
     -- off spec loot: a column of its own, and counted as loot or not
     ;(function()

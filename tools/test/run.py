@@ -130,9 +130,10 @@ else:
             drop("Plain Need", to="Cy", how="need"),
             drop("Dust", to="Dee", how="ml", tag="de"),
             drop("Eve's Own", to="Eve", how="greed"),
-            drop("More Dust", to="Dee", how="ml", tag="de")]
+            drop("More Dust", to="Dee", how="ml", tag="de"),
+            drop("Shard", to="Dee", how="ml", tag="de", gear=False, n=3, q=3)]
     flags = [ex.is_off_spec(e, off) for e in loot]
-    check(flags == [False, True, True, True, True, True, True, False, False, False, False, False],
+    check(flags == [False, True, True, True, True, True, True, False, False, False, False, False, False],
           "spec: by the mark set by hand, then the roll type, then Gargul's award (%s)" % flags)
     spec_run = {"inst": "Spec Test", "roster": {"Ann": "MAGE", "Bea": "PRIEST", "Cy": "ROGUE", "Dee": "DRUID", "Eve": "HUNTER"},
                 "bosses": [], "loot": loot}
@@ -146,14 +147,21 @@ else:
         want = {"Ann": (2 if count else 1, 1, 1), "Bea": (2 if count else 0, 0, 2), "Cy": (5 if count else 2, 2, 3)}
         got = {name: tuple(by[name][2:5]) for name in want}
         marks = [r[head.index("Marked")] for r in rows[1:] if r[head.index("Item")] in ("Dust", "More Dust")]
-        check("Dee" not in by and list(by)[-1] == "Disenchanted" and tuple(by["Disenchanted"][2:5]) == (2, None, None)
-              and marks == ["Disenchant: Dee", "Disenchant: Dee"],
+        check("Dee" not in by and list(by)[-2:] == ["Disenchanted", "Disenchant materials"]
+              and tuple(by["Disenchanted"][2:5]) == (2, None, None) and marks == ["Disenchant: Dee", "Disenchant: Dee"],
               "by player: disenchanted drops are a block of their own at the end, each with who it went to (%s)" % marks)
+        mat = by["Disenchant materials"]
+        check(mat[2] == 3 and str(mat[head.index("Item")]).startswith("Shard") and mat[head.index("Marked")] == "Disenchant: Dee"
+              and ex.is_mat(loot[-1]) and not ex.is_mat(loot[-2]),
+              "by player: the gear that was disenchanted, then the materials from it with how many (%s)" % mat[:7])
+        held = [[c.value for c in row] for row in wb["Disenchant and trash"].iter_rows(min_row=5)]
+        check([r[0] for r in held] == ["Disenchant", "Disenchant", "Material"] and held[2][3] == 3,
+              "marked: gear first, then materials (%s)" % [r[0] for r in held])
         check(head[:5] == ["Player", "Class", "Loot", "Main spec", "Off spec"] and got == want,
               "spec: By player has Main spec and Off spec, and Loot is %s (%s)" % ("both" if count else "main spec only", got))
         at = head.index("Spec")
         specs = [r[at] for r in rows[1:] if r[head.index("Item")]]
-        check(specs.count("Off spec") == 6 and specs.count("Main spec") == 4 and specs.count(None) + specs.count("") == 2,
+        check(specs.count("Off spec") == 6 and specs.count("Main spec") == 4 and specs.count(None) + specs.count("") == 3,
               "spec: each drop says which it is, and a disenchanted one neither (%s)" % specs)
 
         def colour(cell):
@@ -184,8 +192,9 @@ else:
               and colour(sheet.cell(row=3, column=2)) == ex.SPEC_FILL["os"], "spec: the grid sheet says what the colours stand for")
         tail = [[("" if c.value is None else str(c.value)) for c in row] for row in sheet.iter_rows(min_row=5)]
         at_de = [i for i, r in enumerate(tail) if r[0] == "Disenchanted"][0]
-        check(at_de == len(tail) - 2 and tail[at_de][2] == "2" and tail[at_de][3] == "Dust (Dee)" and tail[at_de + 1][:3] == ["", "", ""]
-              and tail[at_de + 1][3] == "More Dust (Dee)",
+        check(at_de == len(tail) - 3 and tail[at_de][2] == "2" and tail[at_de][3] == "Dust (Dee)" and tail[at_de + 1][:3] == ["", "", ""]
+              and tail[at_de + 1][3] == "More Dust (Dee)" and tail[at_de + 2][0] == "Disenchant materials" and tail[at_de + 2][2] == "3"
+              and tail[at_de + 2][3] == "Shard x3 (Dee)",
               "grid: each disenchanted drop has a cell of its own too, the first row with the name and the count (%s)" % tail[at_de:])
         boss = [[c.value for c in row] for row in wb["Loot by boss"].iter_rows(min_row=4)]
         win = [r for r in boss if r[1] == "Off Win"][0]

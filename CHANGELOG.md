@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.76.0
+
+/reload is enough.
+
+- **Disenchanted: gear first, then materials.** The Disenchanted line's list now has two parts, each under a heading with its count: **Gear** (the pieces that were disenchanted) and **Materials** (what came out of them, counted by how many, so a stack of 3 is 3). The line itself has the gear count under Disenchanted and the material count next to it.
+- Gear is any weapon or armour, by the game's own item type. Everything else marked as disenchanted is a material. Nothing is listed by hand.
+- **Off spec drops are tinted.** In a player's list of drops in the summary, an off spec drop has a faint blue wash behind it, so main spec and off spec are apart at a glance.
+- **Spreadsheets:** By player and Players by boss have a Disenchanted block (gear) and a Disenchant materials block after it. The Disenchant and trash sheet lists gear first and says Material for the rest. This needs the game to have loaded 0.76.0 once, since that is where each saved drop gets its type.
+
 ## 0.75.0
 
 /reload is enough.

@@ -258,7 +258,14 @@ function NS.SummaryPane(parent, width, height)
 
     local function Render(row, item)
         if row.divider then row.divider:Hide() end
+        if row.tint then row.tint:Hide() end
         if not row.runs then
+            -- a faint wash behind an off spec drop, so it stands out in a player's list
+            row.tint = row:CreateTexture(nil, "BACKGROUND")
+            row.tint:SetPoint("TOPLEFT", 20, 0)
+            row.tint:SetPoint("BOTTOMRIGHT", 0, 0)
+            row.tint:SetColorTexture(0.4, 0.65, 1, 0.16)
+            row.tint:Hide()
             row.role = Cell(row, COL_ROLE, ROLE_W)
             row.runs = Cell(row, COL_RUNS, 70)
             row.kept = Cell(row, COL_KEPT, 56)
@@ -308,6 +315,7 @@ function NS.SummaryPane(parent, width, height)
                 elseif it.sent then
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                     GameTooltip:AddLine("|cffffd100Disenchanted|r")
+                    GameTooltip:AddLine(("%d gear, %d material%s"):format(it.sent.de, it.sent.mats, it.sent.mats == 1 and "" or "s"), 1, 1, 1)
                     GameTooltip:AddLine("Click to list the drops.", 0.6, 0.6, 0.6)
                     GameTooltip:Show()
                 end
@@ -333,7 +341,8 @@ function NS.SummaryPane(parent, width, height)
             row.os:SetText("")
             row.de:SetText(Num(item.sent.de))
             row.bank:SetText("")
-            row.note:SetText("")
+            local mats = item.sent.mats
+            row.note:SetText(mats > 0 and ("|cffbbbbbb%d material%s|r"):format(mats, mats == 1 and "" or "s") or "")
             row.from:SetText("")
             return
         end
@@ -396,6 +405,13 @@ function NS.SummaryPane(parent, width, height)
             end
             if e.tag and e.tag ~= "de" then how = how .. "  |cffffd100" .. NS.TAG[e.tag] .. "|r" end
             row.note:SetText(how)
+            if not e.tag and NS.IsOffSpec(e) then row.tint:Show() end
+        elseif item.part then
+            -- under Disenchanted: the gear, then what came out of it
+            UI.RenderRow(row, ("|cffffd100%s|r  |cffbbbbbb%d|r"):format(item.part, item.n))
+            row.text:SetWidth(COL_RUNS)
+            row.from:SetText("")
+            row.note:SetText("")
         else
             UI.RenderRow(row, "|cff888888nothing in this phase|r")
             row.text:SetWidth(COL_RUNS)
@@ -494,12 +510,19 @@ function NS.SummaryPane(parent, width, height)
             end
         end
         -- what was sent to be disenchanted: one line under the players
-        self.sent = sent and sent.de > 0 and sent or nil
+        self.sent = sent and #sent.loot > 0 and sent or nil
         if self.sent then
             rows[#rows + 1] = { sent = sent }
             if self.open[Key(SENT_KEY)] then
-                for i = #sent.loot, 1, -1 do
-                    rows[#rows + 1] = { e = sent.loot[i].e, run = sent.loot[i].run, group = sent.loot[i].group }
+                -- the gear that was disenchanted, then what came out of it; newest first in each
+                for _, part in ipairs({ { false, "Gear", sent.de }, { true, "Materials", sent.mats } }) do
+                    if part[3] > 0 then
+                        rows[#rows + 1] = { part = part[2], n = part[3] }
+                        for i = #sent.loot, 1, -1 do
+                            local x = sent.loot[i]
+                            if (x.mat or false) == part[1] then rows[#rows + 1] = { e = x.e, run = x.run, group = x.group } end
+                        end
+                    end
                 end
             else
                 allOpen = false

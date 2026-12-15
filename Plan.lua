@@ -834,7 +834,9 @@ end
 -- (NS.CountsOffSpec): then kept is the main spec loot.
 -- What was sent to be disenchanted is nobody's loot, the disenchanter's least
 -- of all: it is not in any player's row (a player's de stays 0) and comes
--- back apart, as { sent = true, de = how many, loot = { e, run, group } }.
+-- back apart, as { sent = true, de = pieces of gear, mats = how much came out
+-- of them, loot = { e, run, group, mat } }: mat for a drop that is no weapon
+-- or armour (NS.IsGear), so a material.
 -- With other groups counted along (NS.AlsoGroups), their sessions of the same
 -- dates add to the players already listed: own = kept in this group,
 -- from[group id] = kept in that one. Returns the rows (most kept first), the
@@ -854,11 +856,17 @@ function NS.PhaseSummary(g, index)
         if member then p.member = true end
         return p
     end
-    local sent = { sent = true, de = 0, loot = {} }
+    local sent = { sent = true, de = 0, mats = 0, loot = {} }
     local function Count(p, e, run, og)
         if e.tag == "de" then
-            sent.de = sent.de + 1
-            sent.loot[#sent.loot + 1] = { e = e, run = run, group = og }
+            local x = { e = e, run = run, group = og }
+            if NS.IsGear(e) then
+                sent.de = sent.de + 1
+            else
+                x.mat = true
+                sent.mats = sent.mats + (e.n or 1)
+            end
+            sent.loot[#sent.loot + 1] = x
             return
         end
         p.loot[#p.loot + 1] = { e = e, run = run, group = og }
