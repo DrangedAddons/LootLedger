@@ -832,10 +832,14 @@ end
 -- all = everything that is theirs: ms of it main spec loot, os off spec loot.
 -- Off spec loot is in kept (and q, own, from) unless it is set not to count
 -- (NS.CountsOffSpec): then kept is the main spec loot.
+-- What was sent to be disenchanted is nobody's loot, the disenchanter's least
+-- of all: it is not in any player's row (a player's de stays 0) and comes
+-- back apart, as { sent = true, de = how many, loot = { e, run, group } }.
 -- With other groups counted along (NS.AlsoGroups), their sessions of the same
 -- dates add to the players already listed: own = kept in this group,
 -- from[group id] = kept in that one. Returns the rows (most kept first), the
--- number of this group's sessions, and the groups counted along.
+-- number of this group's sessions, the groups counted along, and what was
+-- sent to be disenchanted.
 function NS.PhaseSummary(g, index)
     local by, out = {}, {}
     local function Person(name, cls, member)
@@ -850,11 +854,15 @@ function NS.PhaseSummary(g, index)
         if member then p.member = true end
         return p
     end
+    local sent = { sent = true, de = 0, loot = {} }
     local function Count(p, e, run, og)
-        p.loot[#p.loot + 1] = { e = e, run = run, group = og }
         if e.tag == "de" then
-            p.de = p.de + 1
-        elseif e.tag == "bank" then
+            sent.de = sent.de + 1
+            sent.loot[#sent.loot + 1] = { e = e, run = run, group = og }
+            return
+        end
+        p.loot[#p.loot + 1] = { e = e, run = run, group = og }
+        if e.tag == "bank" then
             p.bank = p.bank + 1
         else
             p.all = p.all + 1
@@ -871,7 +879,8 @@ function NS.PhaseSummary(g, index)
     local runs = NS.PhaseRuns(g, index)
     for _, run in ipairs(runs) do
         for _, e in ipairs(run.loot) do
-            if NS.Shown(e) then Count(Person(e.to or "?", e.cls), e, run) end
+            -- a disenchanted drop doesn't make its holder somebody who got something
+            if NS.Shown(e) then Count(e.tag ~= "de" and Person(e.to or "?", e.cls) or nil, e, run) end
         end
     end
     -- sessions each listed player was at
@@ -901,19 +910,19 @@ function NS.PhaseSummary(g, index)
                 end
             end
         end
-        for _, p in ipairs(out) do
-            table.sort(p.loot, function(a, b)
-                local ta, tb = a.e.t or a.run.start, b.e.t or b.run.start
-                if ta ~= tb then return ta < tb end
-                return a.run.id < b.run.id
-            end)
+        local function ByTime(a, b)
+            local ta, tb = a.e.t or a.run.start, b.e.t or b.run.start
+            if ta ~= tb then return ta < tb end
+            return a.run.id < b.run.id
         end
+        for _, p in ipairs(out) do table.sort(p.loot, ByTime) end
+        table.sort(sent.loot, ByTime)
     end
     table.sort(out, function(a, b)
         if a.kept ~= b.kept then return a.kept > b.kept end
         return a.name:lower() < b.name:lower()
     end)
-    return out, #runs, others
+    return out, #runs, others, sent
 end
 
 table.insert(NS.onLoad, function()

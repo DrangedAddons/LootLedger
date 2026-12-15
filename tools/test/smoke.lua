@@ -2175,6 +2175,51 @@ do
     pane.phaseDD:Click("LeftButton")
     FindMenu().onPick(0)
     Check(#pane.list.data == 4 and pane.count:GetText() == "2 sessions, 3 loot", "window: or all phases together")
+    -- what was sent to be disenchanted: a line of its own under the players
+    ;(function()
+        local dust = { item = 16830, name = "Dusted Thing", q = 4, to = "Ann One", cls = "MAGE", src = "trash", t = NOW, how = "ml", tag = "de" }
+        local lone = { item = 16831, name = "Stranger's Dust", q = 4, to = "Zed Nobody", cls = "PRIEST", src = "trash", t = NOW, how = "ml", tag = "de" }
+        local n = #r2.loot
+        r2.loot[n + 1], r2.loot[n + 2] = dust, lone
+        local people, _, _, sent = NS.PhaseSummary(pg, nil)
+        local ann, zed
+        for _, p in ipairs(people) do
+            if p.name == "Ann One" then ann = p elseif p.name == "Zed Nobody" then zed = p end
+        end
+        local mine = 0
+        for _, x in ipairs(ann.loot) do
+            if x.e == dust then mine = mine + 1 end
+        end
+        Check(sent.sent and sent.de == 2 and #sent.loot == 2 and ann.de == 0 and mine == 0 and zed == nil,
+            "de: disenchanted drops are in nobody's row, and holding one alone doesn't list a player")
+        pane:Refresh()
+        local data = pane.list.data
+        local last = data[#data]
+        local row = pane.list.rows[#data]
+        Check(#data == 5 and last.sent and last.sent.de == 2, "de: the summary ends with a Disenchanted line (" .. #data .. ")")
+        Check(row.text:GetText():find("Disenchanted", 1, true) and row.de:GetText() == "2" and row.kept:GetText() == "" and row.divider:IsShown()
+            and pane.count:GetText() == "2 sessions, 3 loot", "de: with its count under Disenchanted, and not counted as loot")
+        Check(pane.heads.de:GetScript("OnClick") == nil and db.summarySort ~= "de", "de: its heading is no order for the players")
+        TIP = {}
+        row:GetScript("OnEnter")(row)
+        Check(TIP[1] and TIP[1]:find("Disenchanted", 1, true), "de: the line has a tooltip")
+        TIP = nil
+        row:Click("LeftButton")
+        data = pane.list.data
+        local line = pane.list.rows[#data]
+        Check(#data == 7 and data[6].e and data[7].e and (data[6].e == dust or data[7].e == dust) and line.note:GetText():find("|r  Master loot", 1, true)
+            and (line.note:GetText():find("Ann One", 1, true) or line.note:GetText():find("Zed Nobody", 1, true)),
+            "de: clicking it lists the drops, each with who it was handed to (" .. tostring(line.note:GetText()) .. ")")
+        pane.list.rows[5]:Click("LeftButton")
+        Check(#pane.list.data == 5, "de: and again folds them away")
+        pane.expand:Click("LeftButton")
+        Check(pane.list.data[#pane.list.data].e ~= nil and pane.expand:GetText() == "Collapse all", "de: Expand all opens it too")
+        pane.expand:Click("LeftButton")
+        Check(#pane.list.data == 5 and pane.expand:GetText() == "Expand all", "de: and Collapse all closes it")
+        r2.loot[n + 1], r2.loot[n + 2] = nil, nil
+        pane:Refresh()
+        Check(#pane.list.data == 4 and not pane.list.data[4].sent, "de: nothing disenchanted, no such line")
+    end)()
     -- off spec loot: a column of its own, and counted as loot or not
     ;(function()
         local keepCount, keepSort, keepGrid = db.countOffSpec, db.summarySort, db.gridSort
@@ -2266,13 +2311,15 @@ do
         Check(#NS.AlsoGroups(pg) == 0, "combine: only other raid groups can be counted along")
         local alone = By((NS.PhaseSummary(pg, 2)))
         NS.SetAlso(pg, ten.id, true)
-        local list, n, others = NS.PhaseSummary(pg, 2)
+        local list, n, others, sent = NS.PhaseSummary(pg, 2)
         local both = By(list)
         Check(#others == 1 and others[1] == ten and n == 1 and #list == 3 and not both["Zed Elsewhere"],
             "combine: the other group adds to the players listed, nobody new")
         Check(alone["Cy Three"].kept == 1 and both["Cy Three"].kept == 2 and both["Cy Three"].own == 1 and both["Cy Three"].from[ten.id] == 1
-            and #both["Cy Three"].loot == 2 and both["Ann One"].kept == 0 and both["Ann One"].de == 1,
+            and #both["Cy Three"].loot == 2 and both["Ann One"].kept == 0 and both["Ann One"].de == 0,
             "combine: kept is the total, split into this group and the other")
+        Check(sent.de == 1 and #sent.loot == 1 and sent.loot[1].e.item == 19903 and sent.loot[1].group == ten and #both["Ann One"].loot == 0,
+            "combine: what a listed player was handed to disenchant there is with the disenchanted drops, not theirs")
         both = By((NS.PhaseSummary(pg, 1)))
         Check(both["Ann One"].kept == 2 and both["Ann One"].from[ten.id] == 1 and both["Cy Three"].kept == 0,
             "combine: the other group's sessions count in the phase their date falls in")
@@ -2292,7 +2339,9 @@ do
         for _, row in ipairs(pane.list.rows) do
             if row.item and row.item.e and row.item.group == ten then other = row end
         end
-        Check(#pane.list.data == 5 and other and other.from:GetText():find("Ten", 1, true), "window: a drop from the other group is listed with that group's name")
+        -- three players, Cy's two drops, and the line of what was disenchanted in the other group
+        Check(#pane.list.data == 6 and pane.list.data[6].sent and other and other.from:GetText():find("Ten", 1, true),
+            "window: a drop from the other group is listed with that group's name")
         pane.list.rows[1]:Click("LeftButton")
         pane.combine:GetScript("OnEnter")(pane.combine)
         pane.combine:Click("LeftButton")
@@ -2490,8 +2539,8 @@ do
         and pane.sort.text:GetText() == "Least loot", "summary: Kept again is least first")
     -- from the dropdown: by class, and by the layout's parties with a line between them
     pane.sort:Click("LeftButton")
-    Check(FindMenu():IsShown() and #FindMenu().data == 11 and FindMenu().data[1].value == "role" and FindMenu().data[8].value == "ms"
-        and FindMenu().data[9].value == "os" and FindMenu().data[11].value == "bank",
+    Check(FindMenu():IsShown() and #FindMenu().data == 10 and FindMenu().data[1].value == "role" and FindMenu().data[8].value == "ms"
+        and FindMenu().data[9].value == "os" and FindMenu().data[10].value == "bank",
         "summary: the dropdown has the grid's orders and the list's own")
     FindMenu().onPick("class")
     FlushTimers()

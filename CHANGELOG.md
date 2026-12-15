@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.75.0
+
+/reload is enough.
+
+- **Disenchanted loot has its own line in the summary.** It was listed under the disenchanter, mixed in with what that player won. Now a player's line and their list of drops hold only their own loot, and a **Disenchanted** line under the players has the count. Click it to list the drops, each with who it was handed to.
+- A player who was only handed things to disenchant no longer shows up as someone who got loot.
+- The Disenchanted heading no longer sorts the players, and "Most disenchanted" is gone from Order players by: the players have no such number any more.
+- Expand all and Collapse all open and close the Disenchanted line too.
+- **Spreadsheets:** the By player sheet does the same. Disenchanted drops are a block of their own at the end, each with who it went to, not under the disenchanter.
+
 ## 0.74.0
 
 Spreadsheets only; nothing changes in the game window.

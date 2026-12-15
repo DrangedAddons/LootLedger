@@ -7,7 +7,8 @@ writes <out>/<group>/<night> <instances>.xlsx with four sheets:
                         across the top, what each player got in the cells: a
                         drop to a cell, in the colour of its spec
   Loot by boss ........ every drop under the boss it came from, then trash
-  By player ........... who got what, and a count of what each player kept:
+  By player ........... who got what, with what was disenchanted in a block
+                        of its own at the end, and a count of what each player kept:
                         main spec, off spec, and Loot (both, or main spec alone
                         when "Count off spec" is unticked in the game window)
   Disenchant and trash  what the disenchanter and the trash holder were given
@@ -577,20 +578,31 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
     ws = wb.create_sheet("By player")
     ws["A1"] = title
     ws["A1"].font = Font(bold=True, size=14)
-    ws["A2"] = "%s. Drops marked for disenchanting or as held trash loot are nobody's loot." % loot_is
+    ws["A2"] = ("%s. Disenchanted drops are in a block of their own at the end; they and held trash loot are "
+                "nobody's loot." % loot_is)
     ws["A2"].font = Font(color="606060")
     players = OrderedDict()
+    sent = []  # what was sent to be disenchanted: not the disenchanter's, a block of its own, last
     for run, e in sorted(all_rows, key=lambda x: ((x[1].get("to") or "").lower(), x[1].get("t") or 0)):
-        players.setdefault(e.get("to") or "?", []).append((run, e))
+        if e.get("tag") == "de":
+            sent.append((run, e))
+        else:
+            players.setdefault(e.get("to") or "?", []).append((run, e))
+    blocks = list(players.items())
+    if sent:
+        blocks.append((None, sorted(sent, key=lambda x: x[1].get("t") or 0)))
     header(ws, 4, ["Player", "Class", "Loot", "Main spec", "Off spec", "Item", "From", "How", "Roll", "Spec", "Marked", "Time"],
-           [24, 11, 7, 10, 9, 36, 26, 22, 7, 11, 14, 8])
+           [24, 11, 7, 10, 9, 36, 26, 22, 7, 11, 30, 8])
     ws.freeze_panes = "A5"
     row = 5
-    for player, rows in players.items():
+    for player, rows in blocks:
         main = sum(1 for _, e in rows if spec_of(e) == "ms")
         off = sum(1 for _, e in rows if spec_of(e) == "os")
         for n, (run, e) in enumerate(rows):
-            if n == 0:
+            if n == 0 and player is None:
+                ws.cell(row=row, column=1, value="Disenchanted").font = Font(bold=True)
+                ws.cell(row=row, column=3, value=len(rows)).font = grey
+            elif n == 0:
                 ws.cell(row=row, column=1, value=player).font = Font(bold=True)
                 class_cell(ws, row, 2, e)
                 ws.cell(row=row, column=3, value=main + (off if count_os else 0)).font = Font(bold=True)
@@ -601,7 +613,10 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
             ws.cell(row=row, column=8, value=how_text(e))
             ws.cell(row=row, column=9, value=e.get("roll"))
             spec_cell(ws, row, 10, e)
-            m = ws.cell(row=row, column=11, value=TAG.get(e.get("tag") or "", ""))
+            marked = TAG.get(e.get("tag") or "", "")
+            if player is None:
+                marked = "%s: %s" % (marked, e.get("to") or "?")  # who it was handed to
+            m = ws.cell(row=row, column=11, value=marked)
             if e.get("tag") in tag_fill:
                 m.fill = tag_fill[e["tag"]]
             ws.cell(row=row, column=12, value=when(e.get("t")).strftime("%H:%M"))

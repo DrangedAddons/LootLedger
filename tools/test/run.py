@@ -99,7 +99,9 @@ else:
         marked = [v for row in wb["Disenchant and trash"].iter_rows() for v in (c.value for c in row) if v]
         check("Tessa Quill" in marked and "Bob Stonefist" in marked, "the third sheet lists both holders")
         players = [row[0].value for row in wb["By player"].iter_rows(min_row=5) if row[0].value]
-        check(players == sorted(players, key=str.lower) and len(players) >= 3, "players listed once each, in order")
+        check(players[-1] == "Disenchanted" and players[:-1] == sorted(players[:-1], key=str.lower) and len(players) >= 3
+              and "Tessa Quill" not in players,
+              "players listed once each, in order, then what was disenchanted: not under the disenchanter (%s)" % players)
         check("Spec" in [c.value for c in wb["Loot by boss"][4]] and "Main spec" in flat, "spec: the drops say main spec or off spec")
 
     # Main spec and off spec, on made-up data: what is off spec, and how it is counted.
@@ -141,8 +143,12 @@ else:
         rows = [[c.value for c in row] for row in wb["By player"].iter_rows(min_row=4)]
         head = rows[0]
         by = {r[0]: r for r in rows[1:] if r[0]}
-        want = {"Ann": (2 if count else 1, 1, 1), "Bea": (2 if count else 0, 0, 2), "Cy": (5 if count else 2, 2, 3), "Dee": (0, 0, 0)}
+        want = {"Ann": (2 if count else 1, 1, 1), "Bea": (2 if count else 0, 0, 2), "Cy": (5 if count else 2, 2, 3)}
         got = {name: tuple(by[name][2:5]) for name in want}
+        marks = [r[head.index("Marked")] for r in rows[1:] if r[head.index("Item")] in ("Dust", "More Dust")]
+        check("Dee" not in by and list(by)[-1] == "Disenchanted" and tuple(by["Disenchanted"][2:5]) == (2, None, None)
+              and marks == ["Disenchant: Dee", "Disenchant: Dee"],
+              "by player: disenchanted drops are a block of their own at the end, each with who it went to (%s)" % marks)
         check(head[:5] == ["Player", "Class", "Loot", "Main spec", "Off spec"] and got == want,
               "spec: By player has Main spec and Off spec, and Loot is %s (%s)" % ("both" if count else "main spec only", got))
         at = head.index("Spec")
