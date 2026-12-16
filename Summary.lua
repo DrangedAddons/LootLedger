@@ -296,7 +296,9 @@ function NS.SummaryPane(parent, width, height)
                 elseif it.p then
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                     GameTooltip:AddLine("|c" .. NS.ClassColor(it.p.cls) .. it.p.name .. "|r")
-                    if not it.p.member then GameTooltip:AddLine("Not on this group's member list", 0.6, 0.6, 0.6) end
+                    if not it.p.member then
+                        GameTooltip:AddLine(it.p.former and "Removed from this group's member list" or "Not on this group's member list", 0.6, 0.6, 0.6)
+                    end
                     local loot = ("%d loot"):format(it.p.all)
                     if it.p.os > 0 then
                         loot = ("%d loot (%d main spec, %d off spec%s)"):format(it.p.all, it.p.all - it.p.os, it.p.os,
@@ -350,7 +352,7 @@ function NS.SummaryPane(parent, width, height)
             row.icon:SetPoint("LEFT", 2, 0)
             local label = (s.open[Key(p.name)] and "|cffffd100-|r  " or "|cffffd100+|r  ")
                 .. "|c" .. NS.ClassColor(p.cls) .. p.name .. "|r"
-            if not p.member then label = label .. "  |cff888888not a member|r" end
+            if not p.member then label = label .. (p.former and "  |cff888888removed|r" or "  |cff888888not a member|r") end
             if s.g.bank == p.name then label = label .. "  |cffffd100trash|r" end
             UI.RenderRow(row, label)
             row.text:SetWidth(COL_ROLE - 34)

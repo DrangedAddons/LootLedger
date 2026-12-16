@@ -841,7 +841,8 @@ end
 -- dates add to the players already listed: own = kept in this group,
 -- from[group id] = kept in that one. Returns the rows (most kept first), the
 -- number of this group's sessions, the groups counted along, and what was
--- sent to be disenchanted.
+-- sent to be disenchanted. A player taken off the member list (former) is
+-- still a row while they have a session or a drop in what is shown.
 function NS.PhaseSummary(g, index)
     local by, out = {}, {}
     local function Person(name, cls, member)
@@ -884,6 +885,11 @@ function NS.PhaseSummary(g, index)
         end
     end
     for name, cls in pairs(NS.Members(g)) do Person(name, cls or nil, true) end
+    -- who was taken off the list: their sessions and loot are still counted
+    for name, cls in pairs(NS.Former(g)) do
+        local p = Person(name, cls or nil)
+        if not p.member then p.former = true end
+    end
     local runs = NS.PhaseRuns(g, index)
     for _, run in ipairs(runs) do
         for _, e in ipairs(run.loot) do
@@ -926,6 +932,12 @@ function NS.PhaseSummary(g, index)
         for _, p in ipairs(out) do table.sort(p.loot, ByTime) end
         table.sort(sent.loot, ByTime)
     end
+    -- one taken off the list stays while there is something to show for them
+    local listed = {}
+    for _, p in ipairs(out) do
+        if p.member or p.runs > 0 or #p.loot > 0 then listed[#listed + 1] = p end
+    end
+    out = listed
     table.sort(out, function(a, b)
         if a.kept ~= b.kept then return a.kept > b.kept end
         return a.name:lower() < b.name:lower()

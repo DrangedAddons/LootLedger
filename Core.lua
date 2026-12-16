@@ -530,15 +530,26 @@ function NS.AddMember(g, name, class, unsure)
     name = NS.Name(name)
     if not name or g.pickup then return nil end
     local m = NS.Members(g)
-    m[name] = class or m[name] or roster[name] or false
+    m[name] = class or m[name] or (g.former and g.former[name]) or roster[name] or false
+    if g.former then g.former[name] = nil end
     g.unsure = g.unsure or {}
     g.unsure[name] = (unsure and roster[name] == nil) or nil
     NS.Changed()
     return name
 end
 
+-- Who was taken off the list: name -> class file, or false. Their sessions
+-- and loot are still this group's history, so the summary keeps listing them
+-- (NS.PhaseSummary). Back on the list, they are members again.
+function NS.Former(g) return g.former or {} end
+
 function NS.RemoveMember(g, name)
-    NS.Members(g)[name] = nil
+    local m = NS.Members(g)
+    if m[name] ~= nil then
+        g.former = g.former or {}
+        g.former[name] = m[name] or false
+    end
+    m[name] = nil
     if g.unsure then g.unsure[name] = nil end
     if g.roles then g.roles[name] = nil end
     if g.specs then g.specs[name] = nil end
@@ -557,6 +568,7 @@ function NS.ConfirmMember(g, typed, name, class)
     if typed ~= name then m[typed] = nil end
     m[name] = class or old or m[name] or false
     if g.unsure then g.unsure[typed], g.unsure[name] = nil, nil end
+    if g.former then g.former[name] = nil end
     for _, kind in ipairs({ "de", "bank" }) do
         if g[kind] == typed then g[kind] = name end
     end

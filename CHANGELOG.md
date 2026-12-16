@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.77.0
+
+/reload is enough.
+
+- **A player removed from a group keeps their history.** The summary still lists them, with their sessions and loot, and **removed** next to the name. Before, a removed player was only listed if they had loot, so one with sessions and no loot disappeared.
+- A removed player with no session and no loot in the phase shown isn't listed. So a name added by mistake and removed again leaves nothing behind.
+- Add them to the group again and they are a member again, with the same history and class.
+- This starts with removals made from 0.77.0 on. The addon didn't record earlier removals; those players are still listed where they have loot, as **not a member**.
+
 ## 0.76.0
 
 /reload is enough.

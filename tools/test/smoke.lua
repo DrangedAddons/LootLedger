@@ -2271,6 +2271,59 @@ do
         Open()
         Check(#pane.list.data == 4, "spec: the list folds away again")
     end)()
+    -- a player taken off the member list keeps their line while there is something to show
+    ;(function()
+        local function Row(name)
+            for i, it in ipairs(pane.list.data) do
+                if it.p and it.p.name == name then return it.p, pane.list.rows[i] end
+            end
+        end
+        local n = #pane.list.data
+        local had = r2.roster
+        r2.roster = r2.roster or {}
+        NS.AddMember(pg, "Old Timer", "WARRIOR")
+        NS.AddMember(pg, "Never Came", "MAGE")
+        r2.roster["Old Timer"] = "WARRIOR"
+        pane:Refresh()
+        local p, row = Row("Old Timer")
+        Check(#pane.list.data == n + 2 and p and p.member and p.runs == 1 and not row.text:GetText():find("removed", 1, true), "former: a member is listed as one")
+        NS.RemoveMember(pg, "Old Timer")
+        NS.RemoveMember(pg, "Never Came")
+        NS.RemoveMember(pg, "Nobody At All")
+        pane:Refresh()
+        p, row = Row("Old Timer")
+        Check(pg.members["Old Timer"] == nil and pg.former["Old Timer"] == "WARRIOR" and pg.former["Nobody At All"] == nil
+            and p and p.former and not p.member and p.runs == 1 and p.cls == "WARRIOR",
+            "former: taken off the list, a player who was at a session is still in the summary")
+        Check(row and row.text:GetText():find("|cffc79c6eOld Timer|r  |cff888888removed|r", 1, true) ~= nil or (row and row.text:GetText():find("Old Timer|r  |cff888888removed|r", 1, true) ~= nil),
+            "former: in their class colour, with removed next to the name (" .. tostring(row and row.text:GetText()) .. ")")
+        TIP = {}
+        row:GetScript("OnEnter")(row)
+        Check(table.concat(TIP, " | "):find("Removed from this group's member list", 1, true), "former: the tooltip says so")
+        TIP = nil
+        Check(#pane.list.data == n + 1 and not Row("Never Came") and pg.former["Never Came"] == "MAGE", "former: one with no session and no loot isn't listed")
+        local drop = { item = 16840, name = "Timer's Blade", q = 4, to = "Old Timer", cls = "WARRIOR", src = "trash", t = NOW, how = "need" }
+        r2.loot[#r2.loot + 1] = drop
+        pane:Refresh()
+        p = Row("Old Timer")
+        Check(p.kept == 1 and #p.loot == 1 and p.loot[1].e == drop, "former: and their loot still counts")
+        r2.roster["Old Timer"] = nil
+        pane:Refresh()
+        p = Row("Old Timer")
+        Check(p and p.former and p.runs == 0 and p.kept == 1, "former: loot alone keeps them listed too")
+        NS.AddMember(pg, "Old Timer")
+        pane:Refresh()
+        p, row = Row("Old Timer")
+        Check(pg.former["Old Timer"] == nil and pg.members["Old Timer"] == "WARRIOR" and p.member and not p.former and p.kept == 1
+            and not row.text:GetText():find("removed", 1, true), "former: added again, they are a member with the same history and class")
+        r2.loot[#r2.loot] = nil
+        NS.RemoveMember(pg, "Old Timer")
+        pg.former = nil
+        r2.roster = had
+        pane:Refresh()
+        FlushTimers()
+        Check(#pane.list.data == n and not Row("Old Timer"), "former: nothing left of them, no line")
+    end)()
     -- off spec loot: a column of its own, and counted as loot or not
     ;(function()
         local keepCount, keepSort, keepGrid = db.countOffSpec, db.summarySort, db.gridSort
