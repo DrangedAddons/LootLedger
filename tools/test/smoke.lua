@@ -3125,17 +3125,51 @@ do
     FlushTimers()
     Check(parts.boxes[1]:IsShown() and not parts.boxes[2]:IsShown() and parts.boxes[1].title:GetText() == "Group" and not parts.sizeDD:IsShown()
         and parts.roleText:GetText():find("In the layout, 1 of 5", 1, true), "page: a dungeon group is one party, with no size to pick")
+    -- Invite all goes by the layout: the bench is left out
+    ;(function()
+        local wasRaid, wasGrouped, wasConverted = RAID, GROUPED, CONVERTED
+        RAID, GROUPED = false, false
+        local keep = lg.slots
+        lg.slots = {}
+        local all = NS.MissingMembers(lg)
+        local list, laid = NS.InviteList(lg)
+        Check(#all >= 3 and laid == false and #list == #NS.MemberNames(lg), "invite: with nobody placed, it is the whole member list (" .. #all .. ")")
+        NS.PlaceMember(lg, all[1], 1)
+        NS.PlaceMember(lg, all[3], 2)
+        list, laid = NS.InviteList(lg)
+        local n = #INVITED
+        PRINTED = {}
+        local sent = NS.InviteGroup(lg)
+        Check(laid == true and #list == 2 and sent == 2 and #INVITED == n + 2 and INVITED[n + 1] == all[1] and INVITED[n + 2] == all[3],
+            "invite: only the players placed in the layout are invited (" .. sent .. ")")
+        Check(table.concat(PRINTED, " | "):find((#NS.MemberNames(lg) - 2) .. " on the bench not invited.", 1, true),
+            "invite: and the chat line says how many were left on the bench (" .. table.concat(PRINTED, " | ") .. ")")
+        local button = select(6, NS.MembersState()).invite
+        Check(button ~= nil, "invite: the button is there")
+        if button then
+            TIP = {}
+            button:GetScript("OnEnter")(button)
+            Check(table.concat(TIP, " | "):find("placed in the layout", 1, true), "invite: the button says who it invites")
+            TIP = nil
+        end
+        NS.EndGroupRun()
+        lg.slots = keep
+        RAID, GROUPED, CONVERTED = wasRaid, wasGrouped, wasConverted
+    end)()
     -- a dungeon group stays a party when invited
     local wasRaid, wasGrouped, wasConverted = RAID, GROUPED, CONVERTED
     RAID, GROUPED = false, false
     PRINTED = {}
+    KEEP_SLOTS, lg.slots = lg.slots, {}
     local sent = NS.InviteGroup(lg)
-    Check(sent == 6 and not table.concat(PRINTED, " | "):find("forming a raid", 1, true), "invite: a dungeon group's party is not made a raid")
+    Check(sent == 6 and not table.concat(PRINTED, " | "):find("forming a raid", 1, true)
+        and table.concat(PRINTED, " | "):find("whole member list", 1, true), "invite: a dungeon group's party is not made a raid")
     NS.SetGroupKind(lg, "raid")
     PRINTED = {}
     NS.InviteGroup(lg)
     Check(table.concat(PRINTED, " | "):find("forming a raid", 1, true), "invite: a raid group's is")
     NS.EndGroupRun()
+    lg.slots = KEEP_SLOTS
     RAID, GROUPED, CONVERTED = wasRaid, wasGrouped, wasConverted
     FireEvent("GROUP_ROSTER_UPDATE")
     FlushTimers()

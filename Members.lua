@@ -10,9 +10,10 @@
 -- A group is for a dungeon or a raid, and a raid has a size. The page lays it
 -- out as parties of five that the members are dragged into (Core.lua keeps who
 -- stands where).
--- "Invite all" invites everyone on the list who isn't in the party or raid,
--- turns a raid group's party into a raid when the list is bigger than five,
--- and starts that group's run.
+-- "Invite all" invites everyone placed in the layout who isn't in the party
+-- or raid (the bench is left out; with nobody placed, it is the whole list),
+-- turns a raid group's party into a raid when that is more than five, and
+-- starts that group's run.
 -- "Arrange raid" moves everyone who is in the raid to the party the layout
 -- has them in, and sets each player's role in the game from their main one.
 local ADDON, NS = ...
@@ -54,10 +55,23 @@ local function MayInvite()
     return Flag(UnitIsGroupLeader) or (InRaid() and Flag(UnitIsGroupAssistant))
 end
 
--- Members of the list who aren't in the party or raid right now.
+-- Who "Invite all" is for: the members placed in the layout, by name. With
+-- nobody placed there is no layout to go by, and it is the whole member list.
+-- Second value: whether it is the layout's.
+function NS.InviteList(g)
+    local _, at = NS.GroupSlots(g)
+    local out = {}
+    for _, name in ipairs(NS.MemberNames(g)) do
+        if at[name] then out[#out + 1] = name end
+    end
+    if #out == 0 then return NS.MemberNames(g), false end
+    return out, true
+end
+
+-- Those of them who aren't in the party or raid right now.
 function NS.MissingMembers(g)
     local here, me, out = NS.ReadRoster(), NS.Me(), {}
-    for _, name in ipairs(NS.MemberNames(g)) do
+    for _, name in ipairs((NS.InviteList(g))) do
         if here[name] == nil and name ~= me then out[#out + 1] = name end
     end
     return out
@@ -74,8 +88,9 @@ function NS.InviteGroup(g)
     end
     NS.StartGroupRun(g.id)
     local missing = NS.MissingMembers(g)
+    local _, laid = NS.InviteList(g)
     if #missing == 0 then
-        NS.Print("everyone on " .. g.name .. "'s list is already here.")
+        NS.Print("everyone " .. (laid and "in " or "on ") .. g.name .. (laid and "'s layout" or "'s list") .. " is already here.")
         return 0
     end
     if not MayInvite() then
@@ -95,7 +110,10 @@ function NS.InviteGroup(g)
         end
     end
     for _, name in ipairs(missing) do Invite(name) end
-    NS.Print(("%s: %d invited%s."):format(g.name, #missing, makeRaid and ", forming a raid" or ""))
+    local bench = laid and #NS.Bench(g) or 0
+    NS.Print(("%s: %d invited%s.%s"):format(g.name, #missing, makeRaid and ", forming a raid" or "",
+        bench > 0 and (" %d on the bench not invited."):format(bench)
+            or (not laid and " Nobody is placed in the layout, so this is the whole member list." or "")))
     return #missing
 end
 
@@ -1675,6 +1693,15 @@ local function Build(parent)
         if shown then NS.InviteGroup(shown) end
     end)
     invite:SetPoint("BOTTOMLEFT", 0, 0)
+    invite:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Invite all")
+        GameTooltip:AddLine("Invites the players placed in the layout.", 1, 1, 1)
+        GameTooltip:AddLine("Nobody placed: invites the whole member list.", 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+    end)
+    invite:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    frame.invite = invite
     runButton = UI.Button(body, "Start group run", 150, 24, function()
         if not shown then return end
         if NS.GroupRun() == shown then NS.EndGroupRun() else NS.StartGroupRun(shown.id) end
@@ -1842,7 +1869,7 @@ function NS.MembersState()
         { slots = slotButtons, boxes = boxes, list = list, roleText = roleText, classText = classText, sizeDD = sizeDD,
             buffs = buffCells, buffHeads = buffHeads, buffBoxes = buffBoxes, buffNote = buffNote,
             pick = pickDD, arrange = arrangeButton, de = roleDDs.de, bank = roleDDs.bank, heads = memberHeads, name = nameEdit,
-            sugPop = sugPop, sugList = sugList, sugCatcher = sugCatcher, scan = frame and frame.scan }
+            sugPop = sugPop, sugList = sugList, sugCatcher = sugCatcher, scan = frame and frame.scan, invite = frame and frame.invite }
 end
 
 NS.OnChange(function()

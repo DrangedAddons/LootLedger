@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.78.0
+
+/reload is enough.
+
+- **Invite all goes by the layout.** It invites the players placed in a group slot and leaves the bench out. Before, it invited the whole member list. The chat line says how many on the bench were not invited. `/ll invite Name` does the same.
+- With nobody placed in the layout at all, it still invites the whole member list, and says so.
+- The Invite all button has a tooltip that says who it invites.
+
 ## 0.77.0
 
 /reload is enough.
