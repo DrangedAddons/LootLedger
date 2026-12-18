@@ -5,7 +5,8 @@
 -- A group keeps a list of its members. The page fills it from the friends
 -- list, the guild and the party or raid: type a few letters and the matching
 -- names are listed to click. A name that matches none of them is looked up
--- with /who; if that finds nobody it is kept as typed and matched when its
+-- with /who on Enter, and the players it finds are listed the same way. If it
+-- finds nobody, Enter again keeps the name as typed, to be matched when its
 -- owner joins the group.
 -- A group is for a dungeon or a raid, and a raid has a size. The page lays it
 -- out as parties of five that the members are dragged into (Core.lua keeps who
@@ -366,6 +367,8 @@ end
 -- for somebody else, so they aren't on its list unless they add themselves),
 -- the party or raid, the friends list, the guild.
 local known = {} -- name -> what the last look at those lists said about them, for the tooltips
+local whoSeen = {} -- the players the last /who found: { name, cls, level, zone }
+local whoLast      -- the text that /who was last asked for and has answered: { text, n, silent }
 
 local function Text(v)
     v = Plain(v)
@@ -394,6 +397,7 @@ local function Candidates()
             c.note = c.note or Text(more.note)
             c.friend = c.friend or more.friend
             c.guild = c.guild or more.guild
+            c.who = c.who or more.who
         end
     end
     local okLv, myLevel = pcall(UnitLevel or function() end, "player")
@@ -421,6 +425,7 @@ local function Candidates()
             end
         end
     end
+    for _, w in ipairs(whoSeen) do Add(w.name, w.cls, "/who", true, { level = w.level, zone = w.zone, who = true }) end
     known = seen
     return out
 end
@@ -463,7 +468,8 @@ local function PlayerTip(owner, name, cls, extra)
 end
 
 -- The candidates that fit what was typed and aren't on the list yet: names that
--- start with it first, then names with a word that starts with it.
+-- start with it first, then names with a word that starts with it, then, of
+-- the players /who found, names that have it anywhere (/who matches that way).
 local function Suggest(g, text)
     text = strtrim(text or ""):lower()
     local members, out = NS.Members(g), {}
@@ -477,6 +483,7 @@ local function Suggest(g, text)
                 for word in low:gmatch("%S+") do
                     if word:sub(1, #text) == text then rank = 1 end
                 end
+                if not rank and c.who and low:find(text, 1, true) then rank = 2 end
             end
             if rank then
                 c.rank = rank
@@ -496,10 +503,14 @@ end
 ---------------------------------------------------------
 --  SECTION: Looking a name up with /who
 ---------------------------------------------------------
-local who       -- the lookup in flight: { g, typed, id, friends }
+local who       -- the lookup in flight: { g, text, id, friends }
 local whoSeq = 0
 local whoFrame = CreateFrame("Frame")
+local AfterWho  -- set by the page: (text, added) once an answer is in
 
+-- The answer: the players with the text in their name (a /who also matches
+-- guilds, zones and classes) become names to pick from. One whose whole name
+-- was typed is added without a pick.
 local function WhoDone(timedOut)
     local w = who
     if not w then return end
@@ -508,41 +519,57 @@ local function WhoDone(timedOut)
     local fl = C_FriendList
     if fl.SetWhoToUi then pcall(fl.SetWhoToUi, false) end
     if w.friends then pcall(FriendsFrame.RegisterEvent, FriendsFrame, "WHO_LIST_UPDATE") end
-    if NS.Group(w.g.id) ~= w.g or not (w.g.unsure and w.g.unsure[w.typed]) then return end
-    local found = {}
+    local found, seen = {}, {}
     if not timedOut then
         local okN, n = pcall(fl.GetNumWhoResults)
         n = okN and Plain(n)
         for i = 1, type(n) == "number" and n or 0 do
             local ok, info = pcall(fl.GetWhoInfo, i)
             local name = ok and type(info) == "table" and NS.Name(info.fullName)
-            if name then
-                found[#found + 1] = name
-                found[name] = info
+            if name and not seen[name] and name:lower():find(w.text, 1, true) then
+                seen[name] = true
+                local class = Plain(info.filename) or ClassToken(info.classStr)
+                local level = Plain(info.level)
+                found[#found + 1] = { name = name, cls = type(class) == "string" and class or nil,
+                    level = type(level) == "number" and level or nil, zone = Text(info.area), classStr = Text(info.classStr) }
             end
         end
     end
-    local name = NS.MatchName(w.typed, found)
-    if name then
-        local info = found[name]
-        local class = Plain(info.filename) or ClassToken(info.classStr)
-        NS.ConfirmMember(w.g, w.typed, name, type(class) == "string" and class or nil)
-        NS.Print(("%s found: level %s %s. Added to %s."):format(name, tostring(Plain(info.level) or "?"),
-            tostring(Plain(info.classStr) or ""), w.g.name))
-    else
-        NS.Print(("/who found no '%s' online. Kept as typed; the name is matched when they join your group."):format(w.typed))
+    whoSeen = found
+    whoLast = { text = w.text, n = #found, silent = timedOut or nil }
+    local g = w.g
+    if NS.Group(g.id) == g then
+        for _, c in ipairs(found) do
+            if c.name:lower() == w.text and NS.Members(g)[c.name] == nil then
+                NS.AddMember(g, c.name, c.cls)
+                NS.Print(("%s found: level %s %s. Added to %s."):format(c.name, tostring(c.level or "?"), c.classStr or "", g.name))
+                whoLast = nil
+                if AfterWho then AfterWho(w.text, true) end
+                return
+            end
+        end
     end
+    if #found > 0 then
+        NS.Print(("/who found %d online for '%s'. Pick from the list under the box."):format(#found, w.typed))
+    elseif timedOut then
+        NS.Print(("/who gave no answer for '%s'. Enter adds the name as typed."):format(w.typed))
+    else
+        NS.Print(("/who found nobody online for '%s'. Enter adds the name as typed."):format(w.typed))
+    end
+    if AfterWho then AfterWho(w.text, false) end
 end
 
 -- Has to run from a key press or a click: the game only sends a /who then.
+-- Returns whether a lookup is on its way.
 local function AskWho(g, typed)
     local fl = C_FriendList
-    if not (fl and fl.SendWho and fl.GetNumWhoResults and fl.GetWhoInfo) or who then
-        NS.Print(("'%s' added as typed; the name is matched when they join your group."):format(typed))
-        return
+    if not (fl and fl.SendWho and fl.GetNumWhoResults and fl.GetWhoInfo) then return false end
+    if who then
+        NS.Print(("still looking for '%s' with /who."):format(who.typed))
+        return true
     end
     whoSeq = whoSeq + 1
-    who = { g = g, typed = typed, id = whoSeq }
+    who = { g = g, typed = typed, text = typed:lower(), id = whoSeq }
     -- the answer goes to WHO_LIST_UPDATE instead of chat, and the game's own Who
     -- pane is kept from reacting to a search it didn't start
     if fl.SetWhoToUi then pcall(fl.SetWhoToUi, true) end
@@ -553,13 +580,13 @@ local function AskWho(g, typed)
     local ok = pcall(fl.SendWho, typed)
     if not ok then
         WhoDone(true)
-        return
+        return true
     end
-    NS.Print(("looking for '%s' with /who..."):format(typed))
     local id = whoSeq
     C_Timer.After(6, function()
         if who and who.id == id then WhoDone(true) end
     end)
+    return true
 end
 whoFrame:SetScript("OnEvent", function() WhoDone(false) end)
 
@@ -638,7 +665,12 @@ local function AddCandidate(c)
     addEdit:SetFocus()
 end
 
--- Enter in the box: the suggestion it names, or a name of its own.
+local RefreshSuggestions
+
+-- Enter in the box: the suggestion it names. A name that is nobody's is looked
+-- up with /who first, and the players found are listed to pick from; when
+-- that found nobody, Enter again keeps the name as typed.
+-- Returns true when the box and what drops down under it are to stay.
 local function AddTyped()
     local text = strtrim(addEdit:GetText() or "")
     if text == "" or not shown then return end
@@ -658,9 +690,20 @@ local function AddTyped()
         addEdit:SetText("")
         return
     end
+    local asked = whoLast and whoLast.text == text:lower()
+    if asked and whoLast.n > 0 then
+        NS.Print("pick a player from the list, or type the whole name.")
+        return true
+    end
+    if not asked and AskWho(shown, text) then
+        sugOpen = true
+        RefreshSuggestions()
+        return true
+    end
     local name = NS.AddMember(shown, Capitalise(text), nil, true)
     addEdit:SetText("")
-    if name and shown.unsure and shown.unsure[name] then AskWho(shown, name) end
+    whoLast = nil
+    if name then NS.Print(("'%s' added as typed; the name is matched when they join your group."):format(name)) end
 end
 
 ---------------------------------------------------------
@@ -846,7 +889,8 @@ local function RenderSuggestion(row, c)
     end
     -- the class's colour whether they are online or not: the line says "offline" itself
     UI.RenderRow(row, "|c" .. NS.ClassColor(c.cls) .. c.name .. "|r")
-    row.state:SetText("|cff888888" .. c.source .. (c.online and "" or ", offline") .. "|r")
+    row.state:SetText("|cff888888" .. c.source .. (c.source == "/who" and c.level and (", level " .. c.level) or "")
+        .. (c.online and "" or ", offline") .. "|r")
 end
 
 -- rolesOnly: the left-click menu, the roles (and out of the layout, for a
@@ -892,9 +936,12 @@ local function MemberMenu(item, rolesOnly, anchor)
     end)
 end
 
-local function RefreshSuggestions()
+function RefreshSuggestions()
     if not (frame and frame:IsVisible() and shown) then return CloseSuggestions() end
     local text = strtrim(addEdit:GetText() or "")
+    -- the box emptied: the /who answer is forgotten. Another name: Enter looks that one up.
+    if text == "" then whoSeen = {} end
+    if whoLast and whoLast.text ~= text:lower() then whoLast = nil end
     local sug = Suggest(shown, text)
     sugList:SetData(sug)
     if text == "" or not sugOpen then
@@ -905,10 +952,32 @@ local function RefreshSuggestions()
     local n = math.min(#sug, SUG_ROWS)
     sugList:SetShown(n > 0)
     if n > 0 then sugList:SetVisibleRows(n) end
+    -- nobody to list: what Enter does next
+    local low, note = text:lower(), "No friend or guild member matches. Enter looks it up with /who."
+    if who and who.text == low then
+        note = "Looking up with /who..."
+    elseif whoLast and whoLast.text == low and whoLast.n == 0 then
+        note = (whoLast.silent and "/who gave no answer." or "/who found nobody online.") .. " Enter adds the name as typed."
+    end
+    sugPop.note:SetText(note)
     sugPop.note:SetShown(n == 0)
     sugPop:SetHeight(n > 0 and (n * 20 + 4) or 24)
     sugCatcher:Show()
     sugPop:Show()
+end
+
+-- A /who answered: its players are in the list under the box, if the box still
+-- has what was asked for. added: the whole name was typed, and they are on the list.
+AfterWho = function(text, added)
+    if not (frame and frame:IsVisible() and addEdit) then return end
+    if strtrim(addEdit:GetText() or ""):lower() ~= text then return RefreshSuggestions() end
+    if added then
+        addEdit:SetText("")
+        CloseSuggestions()
+    else
+        sugOpen = true
+        RefreshSuggestions()
+    end
 end
 
 ---------------------------------------------------------
@@ -1539,8 +1608,7 @@ local function Build(parent)
         RefreshSuggestions()
     end)
     addEdit:SetScript("OnEnterPressed", function()
-        AddTyped()
-        CloseSuggestions()
+        if not AddTyped() then CloseSuggestions() end
     end)
     addEdit:SetScript("OnEscapePressed", function(self)
         self:SetText("")
@@ -1558,13 +1626,12 @@ local function Build(parent)
         if sugPop:IsShown() then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Type a name to search friends, guild and group.", 1, 1, 1)
-        GameTooltip:AddLine("Enter adds it. An unknown name is looked up with /who.", 1, 1, 1)
+        GameTooltip:AddLine("Enter adds it. An unknown name is looked up with /who, to pick from.", 1, 1, 1)
         GameTooltip:Show()
     end)
     addEdit:SetScript("OnLeave", function() GameTooltip:Hide() end)
     local addButton = UI.Button(body, "Add", 54, 22, function()
-        AddTyped()
-        CloseSuggestions()
+        if not AddTyped() then CloseSuggestions() end
     end)
     addButton:SetPoint("LEFT", addEdit, "RIGHT", 8, 0)
 

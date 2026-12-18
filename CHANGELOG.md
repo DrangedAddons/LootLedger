@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.79.0
+
+/reload is enough.
+
+- **Add a player: the /who results are listed to pick from.** Type a name nobody on your friends list, guild or group matches and press Enter: the players /who finds with that in their name show in the list under the box, each with their level. Click one to add them with their class. Before, the typed text was added to the list straight away and /who only filled it in when exactly one player fitted.
+- Hover one for level, class and zone. Typing more letters narrows the list like any other name.
+- Type a whole name that /who finds and Enter adds that player without a pick.
+- If /who finds nobody, the box says so, and Enter again keeps the name as typed (matched when they join your group, as before). The same when /who gives no answer.
+
 ## 0.78.0
 
 /reload is enough.

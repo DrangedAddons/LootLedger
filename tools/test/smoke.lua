@@ -451,24 +451,66 @@ Type("holt")
 Check(Names(sug) == "Kargan Holt", "a surname finds them too")
 Press()
 Check(g2.members["Kargan Holt"] == "WARRIOR" and not (g2.unsure and g2.unsure["Kargan Holt"]), "Enter adds the one suggestion left")
--- not a friend, not in the guild: /who
-WHO = { { fullName = "Alice-Dawn", filename = "MAGE", classStr = "Mage", level = 60 },
-    { fullName = "Malice-Dawn", filename = "ROGUE", classStr = "Rogue", level = 12 } }
+-- not a friend, not in the guild: /who, and its answer to pick from
+WHO = { { fullName = "Alice-Dawn", filename = "MAGE", classStr = "Mage", level = 60, area = "Stormwind" },
+    { fullName = "Malice-Dawn", filename = "ROGUE", classStr = "Rogue", level = 12 },
+    { fullName = "Zed-Elsewhere", filename = "PRIEST", classStr = "Priest", level = 5, area = "Alice Springs" } }
 Type("alice")
 Check(#sug == 0, "no suggestion for a stranger")
 Check(select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.MembersState()).sugPop.note:IsShown()
+    and select(6, NS.MembersState()).sugPop.note:GetText():find("Enter looks it up with /who", 1, true)
     and not select(6, NS.MembersState()).sugList:IsShown(), "what drops down then says Enter looks the name up")
 box:GetScript("OnEnterPressed")(box)
-Check(WHOQ == "Alice" and g2.unsure["Alice"] and g2.members["Alice"] == false, "a stranger's name is added as typed and looked up with /who")
+Check(WHOQ == "alice" and g2.members["Alice"] == nil and Count(g2.members) == 2 and box:GetText() == "alice", "Enter looks a stranger's name up with /who and adds nothing yet")
+Check(select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.MembersState()).sugPop.note:GetText() == "Looking up with /who...",
+    "who: what drops down says it is looking")
+PRINTED = {}
 FireEvent("WHO_LIST_UPDATE")
-Check(g2.members["Alice Dawn"] == "MAGE" and g2.members["Alice"] == nil and not g2.unsure["Alice Dawn"], "/who gives the full name and class")
+mframe, mgroup, mrows, sug = NS.MembersState()
+Check(Names(sug) == "Alice Dawn,Malice Dawn" and Count(g2.members) == 2 and box:GetText() == "alice",
+    "who: the players found with that in their name are listed, not ones matched by zone (" .. Names(sug) .. ")")
+Check(select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.MembersState()).sugList:IsShown() and not select(6, NS.MembersState()).sugPop.note:IsShown()
+    and sugFrame.rows[1].state:GetText() == "|cff888888/who, level 60|r" and sugFrame.rows[1].text:GetText():find("Alice Dawn", 1, true)
+    and table.concat(PRINTED, " | "):find("/who found 2 online for 'alice'", 1, true),
+    "who: in the list under the box, each with /who and the level (" .. tostring(sugFrame.rows[1].state:GetText()) .. ")")
+TIP = {}
+sugFrame.rows[1]:GetScript("OnEnter")(sugFrame.rows[1])
+Check(table.concat(TIP, " | "):find("Level 60 Mage", 1, true) and table.concat(TIP, " | "):find("Online, in Stormwind", 1, true),
+    "who: hovering one says level, class and where they are (" .. table.concat(TIP, " | ") .. ")")
+TIP = nil
+WHOQ = nil
+box:GetScript("OnEnterPressed")(box)
+Check(WHOQ == nil and Count(g2.members) == 2 and select(6, NS.MembersState()).sugPop:IsShown(), "who: Enter with several to pick from asks nothing again and adds nobody")
+Type("mal")
+Check(Names(sug) == "Malice Dawn", "who: other letters narrow them like any other name (" .. Names(sug) .. ")")
+Type("alice")
+sugFrame.rows[1]:Click("LeftButton")
+FlushTimers()
+Check(g2.members["Alice Dawn"] == "MAGE" and g2.members["Alice"] == nil and not (g2.unsure and g2.unsure["Alice Dawn"]) and box:GetText() == "",
+    "who: a click on one adds them with their class")
+-- the whole name typed: no pick needed
+Type("malice dawn")
+box:GetScript("OnEnterPressed")(box)
+FireEvent("WHO_LIST_UPDATE")
+Check(WHOQ == "malice dawn" and g2.members["Malice Dawn"] == "ROGUE" and box:GetText() == "" and not select(6, NS.MembersState()).sugPop:IsShown(),
+    "who: a whole name that /who finds is added without a pick")
+NS.RemoveMember(g2, "Malice Dawn")
+g2.former = nil
 WHO = {}
 Type("bob")
 box:GetScript("OnEnterPressed")(box)
 FireEvent("WHO_LIST_UPDATE")
-Check(g2.members["Bob"] == false and g2.unsure["Bob"], "a name /who doesn't find is kept as typed")
+Check(g2.members["Bob"] == nil and box:GetText() == "bob" and select(6, NS.MembersState()).sugPop.note:IsShown()
+    and select(6, NS.MembersState()).sugPop.note:GetText() == "/who found nobody online. Enter adds the name as typed.",
+    "who: nobody found, the box says so and nothing is added")
+WHOQ = nil
+Press()
+Check(WHOQ == nil and g2.members["Bob"] == false and g2.unsure["Bob"] and box:GetText() == "", "who: Enter again keeps the name as typed")
 Type("tessa quill")
 Press() -- no answer at all this time
+Check(g2.members["Tessa Quill"] == nil and select(6, NS.MembersState()).sugPop.note:GetText() == "/who gave no answer. Enter adds the name as typed.",
+    "who: no answer is said too")
+Press()
 mframe, mgroup, mrows, sug = NS.MembersState()
 Check(g2.unsure["Tessa Quill"] and #mrows == 5 and mrows[5].unsure, "and so is one that gets no answer")
 Type("BOB")
