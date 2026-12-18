@@ -1210,6 +1210,52 @@ end
 
 -- The party boxes, and what the group is made up of. The counts are about the
 -- players in the layout, or the whole list while nobody has been placed.
+-- How a group is made up, as the two lines under its layout: the roles and
+-- the classes of the players placed in it (of the whole list while nobody is
+-- placed). rows: the members, { name, cls }; at: name -> slot. Third value: the
+-- players counted, for what they bring (NS.BuffSummary).
+local function Makeup(g, rows, placed, at)
+    -- how it is made up: "Tanks 2  Healers 4  Melee 6  Ranged 5  No role 2"
+    local counts, also, none, parts, classes, unknown, total = {}, {}, 0, {}, {}, 0, 0
+    local players = {}
+    for _, r in ipairs(rows) do
+        if placed == 0 or at[r.name] then
+            total = total + 1
+            -- counted under the main role; second roles are the "+1" after it
+            local main, second = NS.RaidRoles(g, r.name)
+            players[#players + 1] = { name = r.name, cls = r.cls, role = main, spec = (NS.Spec(g, r.name)) }
+            if main then counts[main] = (counts[main] or 0) + 1 else none = none + 1 end
+            if second then also[second] = (also[second] or 0) + 1 end
+            if r.cls then classes[r.cls] = (classes[r.cls] or 0) + 1 else unknown = unknown + 1 end
+        end
+    end
+    parts[1] = placed > 0 and ("|cff888888In the layout, %d of %d:|r"):format(placed, NS.GroupSize(g))
+        or ("|cff888888Whole list, %d:|r"):format(total)
+    for _, r in ipairs(NS.RAID_ROLES) do
+        parts[#parts + 1] = NS.RoleIcon(r.key, 13) .. (" |cffffd100%s|r %d%s"):format(r.plural, counts[r.key] or 0,
+            also[r.key] and ("|cff888888+" .. also[r.key] .. "|r") or "")
+    end
+    if none > 0 then parts[#parts + 1] = ("|cff888888No role %d|r"):format(none) end
+    if g.de then parts[#parts + 1] = "|cffffd100Disenchanter|r " .. g.de end
+    local roleLine = (#rows > 0 and table.concat(parts, "   ") or "")
+
+    -- and by class, the classes it has none of in grey
+    local words = {}
+    for _, token in ipairs(Classes()) do
+        local n = classes[token] or 0
+        words[#words + 1] = n > 0 and ("|c%s%s|r %d"):format(NS.ClassColor(token), ClassWord(token), n)
+            or ("|cff555555%s 0|r"):format(ClassWord(token))
+        classes[token] = nil
+    end
+    for token, n in pairs(classes) do -- a class the game's list doesn't have
+        words[#words + 1] = ("|c%s%s|r %d"):format(NS.ClassColor(token), ClassWord(token), n)
+    end
+    if unknown > 0 then words[#words + 1] = ("|cff888888Class not known %d|r"):format(unknown) end
+    local classLine = (#rows > 0 and table.concat(words, "   ") or "")
+    return roleLine, classLine, players
+end
+NS.GroupMakeup = Makeup
+
 local function RefreshLayout(rows)
     local slots, at = NS.GroupSlots(shown)
     local parties, dungeon = NS.PartyCount(shown), NS.GroupKind(shown) == "dungeon"
@@ -1247,43 +1293,9 @@ local function RefreshLayout(rows)
         end
     end
 
-    -- how it is made up: "Tanks 2  Healers 4  Melee 6  Ranged 5  No role 2"
-    local counts, also, none, parts, classes, unknown, total = {}, {}, 0, {}, {}, 0, 0
-    local players = {}
-    for _, r in ipairs(rows) do
-        if placed == 0 or at[r.name] then
-            total = total + 1
-            -- counted under the main role; second roles are the "+1" after it
-            local main, second = NS.RaidRoles(shown, r.name)
-            players[#players + 1] = { name = r.name, cls = r.cls, role = main, spec = (NS.Spec(shown, r.name)) }
-            if main then counts[main] = (counts[main] or 0) + 1 else none = none + 1 end
-            if second then also[second] = (also[second] or 0) + 1 end
-            if r.cls then classes[r.cls] = (classes[r.cls] or 0) + 1 else unknown = unknown + 1 end
-        end
-    end
-    parts[1] = placed > 0 and ("|cff888888In the layout, %d of %d:|r"):format(placed, NS.GroupSize(shown))
-        or ("|cff888888Whole list, %d:|r"):format(total)
-    for _, r in ipairs(NS.RAID_ROLES) do
-        parts[#parts + 1] = NS.RoleIcon(r.key, 13) .. (" |cffffd100%s|r %d%s"):format(r.plural, counts[r.key] or 0,
-            also[r.key] and ("|cff888888+" .. also[r.key] .. "|r") or "")
-    end
-    if none > 0 then parts[#parts + 1] = ("|cff888888No role %d|r"):format(none) end
-    if shown.de then parts[#parts + 1] = "|cffffd100Disenchanter|r " .. shown.de end
-    roleText:SetText(#rows > 0 and table.concat(parts, "   ") or "")
-
-    -- and by class, the classes it has none of in grey
-    local words = {}
-    for _, token in ipairs(Classes()) do
-        local n = classes[token] or 0
-        words[#words + 1] = n > 0 and ("|c%s%s|r %d"):format(NS.ClassColor(token), ClassWord(token), n)
-            or ("|cff555555%s 0|r"):format(ClassWord(token))
-        classes[token] = nil
-    end
-    for token, n in pairs(classes) do -- a class the game's list doesn't have
-        words[#words + 1] = ("|c%s%s|r %d"):format(NS.ClassColor(token), ClassWord(token), n)
-    end
-    if unknown > 0 then words[#words + 1] = ("|cff888888Class not known %d|r"):format(unknown) end
-    classText:SetText(#rows > 0 and table.concat(words, "   ") or "")
+    local roleLine, classLine, players = Makeup(shown, rows, placed, at)
+    roleText:SetText(roleLine)
+    classText:SetText(classLine)
     RefreshBuffs(players)
 
     local lines = math.ceil(parties / PER_ROW)
@@ -1564,6 +1576,20 @@ local function Build(parent)
             g.name, NS.RunCount(g.id)), function() NS.DeleteGroup(g.id) end)
     end)
     del:SetPoint("TOPRIGHT", 0, 0)
+    -- two groups side by side (Compare.lua)
+    local compare = UI.Button(body, "Compare groups", 130, 22, function() NS.ShowCompare(shown) end)
+    compare:SetPoint("RIGHT", del, "LEFT", -12, 0)
+    compare:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Compare groups")
+        GameTooltip:AddLine("Shows two groups side by side.", 1, 1, 1)
+        GameTooltip:AddLine("Drag players between them.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    compare:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    frame.compare = compare
+    -- what is on the page besides the editor: hidden while two groups are compared
+    frame.plain = { pickLabel, pickDD, newGroup }
 
     -- left: who is in it
     countText = UI.Text(body, "", "GameFontNormalSmall")
@@ -1843,6 +1869,17 @@ end
 
 function NS.RefreshMembers()
     if not (frame and frame:IsVisible()) then return end
+    -- two groups side by side take the page over (Compare.lua)
+    if NS.RefreshCompare then NS.RefreshCompare() end
+    local comparing = NS.CompareShown and NS.CompareShown() or false
+    for _, part in ipairs(frame.plain or {}) do part:SetShown(not comparing) end
+    if comparing then
+        editor:Hide()
+        emptyText:Hide()
+        CloseSuggestions()
+        CloseGroupMenu()
+        return
+    end
     -- the group on screen is gone (deleted), or none was picked yet: the one the
     -- loot history shows, else the first there is
     if not shown or NS.Group(shown.id) ~= shown then
@@ -1936,7 +1973,7 @@ function NS.MembersState()
         { slots = slotButtons, boxes = boxes, list = list, roleText = roleText, classText = classText, sizeDD = sizeDD,
             buffs = buffCells, buffHeads = buffHeads, buffBoxes = buffBoxes, buffNote = buffNote,
             pick = pickDD, arrange = arrangeButton, de = roleDDs.de, bank = roleDDs.bank, heads = memberHeads, name = nameEdit,
-            sugPop = sugPop, sugList = sugList, sugCatcher = sugCatcher, scan = frame and frame.scan, invite = frame and frame.invite }
+            sugPop = sugPop, sugList = sugList, sugCatcher = sugCatcher, scan = frame and frame.scan, invite = frame and frame.invite, compare = frame and frame.compare }
 end
 
 NS.OnChange(function()

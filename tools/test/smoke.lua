@@ -150,7 +150,7 @@ LootLedgerDB = { runs = {
     { id = 2, group = 2, inst = "Old Raid", map = 2, kind = "raid", start = 1, last = 1, bosses = {}, loot = {}, roster = {} },
 } }
 local NS = LoadAddon(ADDON_DIR, "LootLedger", { "Theme.lua", "Widgets.lua", "Window.lua", "Core.lua",
-    "Plan.lua", "Lookup.lua", "Portrait.lua", "Encounters.lua", "Order.lua", "ArtData.lua", "Buffs.lua", "Capture.lua", "Gargul.lua", "Export.lua", "Grid.lua", "Members.lua", "Calendar.lua",
+    "Plan.lua", "Lookup.lua", "Portrait.lua", "Encounters.lua", "Order.lua", "ArtData.lua", "Buffs.lua", "Capture.lua", "Gargul.lua", "Export.lua", "Grid.lua", "Members.lua", "Compare.lua", "Calendar.lua",
     "Summary.lua", "Rolls.lua", "Gear.lua", "DeathRoll.lua", "History.lua", "Recent.lua", "Config.lua" })
 -- The checks up to "the instance's own boss order" lay sessions out the way an
 -- instance the game's table doesn't have is: bosses in kill order, nothing listed
@@ -6468,6 +6468,156 @@ end
     NS.SetViewAll(wasAll)
     FlushTimers()
     NS.RefreshHistory()
+    if not wasShown then LootLedgerFrame:Hide() end
+end)()
+
+-- two groups side by side, and players moved between them
+;(function()
+    local wasShown = LootLedgerFrame and LootLedgerFrame:IsShown()
+    local wasView, wasAll = NS.ViewGroup(), NS.ViewAll()
+    local a, b = NS.NewGroup("Cmp A"), NS.NewGroup("Cmp B")
+    NS.SetGroupSize(a, 10)
+    NS.SetGroupSize(b, 10)
+    NS.AddMember(a, "Ana Alpha", "WARRIOR")
+    NS.AddMember(a, "Abe Alpha", "PRIEST")
+    NS.AddMember(a, "Ada Alpha", "MAGE")
+    NS.AddMember(b, "Bo Beta", "ROGUE")
+    NS.AddMember(b, "Bea Beta", "DRUID")
+    NS.PlaceMember(a, "Ana Alpha", 1)
+    NS.PlaceMember(a, "Abe Alpha", 2)
+    NS.PlaceMember(b, "Bo Beta", 1)
+    a.roles = { ["Ana Alpha"] = "tank" }
+    a.de = "Abe Alpha"
+    -- the move itself
+    local ok, other = NS.MoveMember(a, b, "Ada Alpha")
+    Check(ok == true and other == nil and a.members["Ada Alpha"] == nil and b.members["Ada Alpha"] == "MAGE" and a.former["Ada Alpha"] == "MAGE"
+        and NS.SlotOf(b, "Ada Alpha") == nil, "move: a member goes to the other group's bench with their class, and stays in the first one's history")
+    ok, other = NS.MoveMember(a, b, "Ana Alpha", 1)
+    Check(ok == true and other == "Bo Beta" and b.slots[1] == "Ana Alpha" and a.slots[1] == "Bo Beta" and a.members["Bo Beta"] == "ROGUE"
+        and b.members["Bo Beta"] == nil and b.roles["Ana Alpha"] == "tank" and a.roles["Ana Alpha"] == nil and not (b.former and b.former["Ana Alpha"]),
+        "move: onto a taken slot the two swap groups and places, and the role goes along")
+    local no, why = NS.MoveMember(a, b, "Nobody Here")
+    Check(no == false and why == nil and NS.MoveMember(a, a, "Abe Alpha") == false, "move: nobody by that name, or the same group, moves nothing")
+    NS.AddMember(a, "Bea Beta", "DRUID")
+    no, why = NS.MoveMember(a, b, "Bea Beta")
+    Check(no == false and why == "there" and a.members["Bea Beta"] == "DRUID" and b.members["Bea Beta"] == "DRUID", "move: a player both groups have stays where they are")
+    NS.PlaceMember(b, "Bea Beta", 2)
+    ok, other = NS.MoveMember(a, b, "Bo Beta", 2)
+    Check(ok == true and other == nil and b.slots[2] == "Bo Beta" and NS.SlotOf(b, "Bea Beta") == nil and b.members["Bea Beta"] == "DRUID"
+        and a.members["Bea Beta"] == "DRUID", "move: one who is in both groups isn't swapped across, they go to the bench")
+    NS.RemoveMember(a, "Bea Beta")
+    FlushTimers()
+
+    -- the view
+    NS.ShowMembers(a)
+    FlushTimers()
+    local parts = select(6, NS.MembersState())
+    Check(parts.compare ~= nil and parts.compare:IsVisible() and not NS.CompareShown() and NS.CompareState() == nil, "compare: the Groups tab has a Compare groups button")
+    TIP = {}
+    parts.compare:GetScript("OnEnter")(parts.compare)
+    Check(table.concat(TIP, " | "):find("side by side", 1, true), "compare: with a tooltip")
+    TIP = nil
+    parts.compare:Click("LeftButton")
+    FlushTimers()
+    local pane, sides = NS.CompareState()
+    Check(NS.CompareShown() and pane:IsVisible() and sides[1].g == a and sides[2].g ~= nil and sides[2].g ~= a and not parts.list:IsVisible()
+        and not parts.pick:IsVisible(), "compare: it shows two groups in place of the group's own page")
+    NS.ShowCompare(a, b)
+    FlushTimers()
+    local L, R = sides[1], sides[2]
+    Check(L.g == a and R.g == b and db.compare[1] == a.id and db.compare[2] == b.id and L.dd.text:GetText():find("Cmp A", 1, true)
+        and R.dd.text:GetText():find("Cmp B", 1, true), "compare: the two groups asked for, each named over its side")
+    Check(L.boxes[1]:IsShown() and L.boxes[2]:IsShown() and L.boxes[3] == nil and L.slots[2].text:GetText():find("Abe Alpha", 1, true)
+        and L.slots[1].text:GetText():find("empty", 1, true) and R.slots[1].text:GetText():find("Ana Alpha", 1, true) and R.slots[2].name == "Bo Beta"
+        and R.boxes[1].count:GetText() == "2/5" and R.boxes[1].title:GetText() == "Group 1", "compare: each side has its group's layout")
+    Check(#R.list.data == 2 and R.list.data[1].name == "Ada Alpha" and R.list.rows[1].text:GetText():find("Ada Alpha", 1, true)
+        and R.benchHead:GetText() == "Bench  |cff8888882|r" and #L.list.data == 0 and L.count:GetText() == "1 members, 1 in the layout"
+        and R.count:GetText() == "4 members, 2 in the layout", "compare: and its bench, with the counts (" .. tostring(R.count:GetText()) .. ")")
+    Check(R.roles:GetText():find("In the layout, 2 of 10", 1, true) and R.classes:GetText():find("Warrior|r 1", 1, true)
+        and R.classes:GetText():find("Rogue|r 1", 1, true) and R.buffs.text:GetText():find("%d+/%d+"),
+        "compare: roles, classes and what it brings, counted like on the group's page (" .. tostring(R.buffs.text:GetText()) .. ")")
+    TIP = {}
+    R.buffs:GetScript("OnEnter")(R.buffs)
+    Check(TIP[1] == "Cmp B" and #TIP >= 3, "compare: hovering what it brings lists what is missing (" .. #TIP .. " lines)")
+    TIP = {}
+    R.slots[1]:GetScript("OnEnter")(R.slots[1])
+    Check(TIP[1] and TIP[1]:find("Ana Alpha", 1, true) and table.concat(TIP, " | "):find("in either group", 1, true), "compare: a player's tooltip says where they can be dragged")
+    TIP = nil
+
+    local function Over(f, on) rawset(f, "IsMouseOver", on and function() return true end or nil) end
+    local function Drag(from, onto)
+        from:GetScript("OnDragStart")(from)
+        if onto then Over(onto, true) end
+        from:GetScript("OnDragStop")(from)
+        if onto then Over(onto, false) end
+        FlushTimers()
+    end
+    PRINTED = {}
+    Drag(L.slots[2], R.slots[3])
+    Check(b.slots[3] == "Abe Alpha" and b.members["Abe Alpha"] == "PRIEST" and a.members["Abe Alpha"] == nil and a.de == nil
+        and R.slots[3].name == "Abe Alpha" and L.slots[2].name == nil and table.concat(PRINTED, " | "):find("moved to Cmp B.", 1, true),
+        "compare: dragged onto a free slot of the other group, the player moves there (" .. table.concat(PRINTED, " | ") .. ")")
+    Drag(R.list.rows[1], L.frame)
+    Check(a.members["Ada Alpha"] == "MAGE" and b.members["Ada Alpha"] == nil and NS.SlotOf(a, "Ada Alpha") == nil and #L.list.data == 1
+        and L.list.data[1].name == "Ada Alpha" and #R.list.data == 1, "compare: dropped anywhere else on the other group, they go to its bench")
+    PRINTED = {}
+    Drag(L.list.rows[1], R.slots[1])
+    Check(b.slots[1] == "Ada Alpha" and a.members["Ana Alpha"] == "WARRIOR" and b.members["Ana Alpha"] == nil and NS.SlotOf(a, "Ana Alpha") == nil
+        and a.roles["Ana Alpha"] == "tank" and table.concat(PRINTED, " | "):find("Ana Alpha|r to Cmp A.", 1, true),
+        "compare: dropped on a taken slot, the two swap groups (" .. table.concat(PRINTED, " | ") .. ")")
+    Drag(L.list.rows[1], L.slots[4])
+    Check(a.slots[4] == "Ana Alpha" and L.slots[4].name == "Ana Alpha" and #L.list.data == 0, "compare: inside a group, the bench to a slot places them")
+    Drag(L.slots[4], L.frame)
+    Check(a.slots[4] == "Ana Alpha", "compare: dropped on their own group away from a slot or the bench, nothing happens")
+    Drag(L.slots[4], L.list)
+    Check(NS.SlotOf(a, "Ana Alpha") == nil and #L.list.data == 1 and a.members["Ana Alpha"] == "WARRIOR", "compare: a slot to their own bench takes them out of the layout")
+    Drag(R.slots[1], nil)
+    Check(b.slots[1] == "Ada Alpha", "compare: let go over nothing, nothing happens")
+    -- the menus
+    L.list.rows[1]:Click("LeftButton")
+    Check(FindMenu():IsShown() and #FindMenu().data == 2 and FindMenu().data[1].label == "Move to Cmp B" and FindMenu().data[2].value == "place",
+        "compare: a click on a player has Move to the other group")
+    FindMenu().onPick("place")
+    FlushTimers()
+    Check(a.slots[1] == "Ana Alpha", "compare: or puts them in the first free slot")
+    L.slots[1]:Click("RightButton")
+    Check(FindMenu().data[2].value == "unplace", "compare: a placed one can be taken out of the layout")
+    FindMenu().onPick("move")
+    FlushTimers()
+    Check(b.members["Ana Alpha"] == "WARRIOR" and a.members["Ana Alpha"] == nil and NS.SlotOf(b, "Ana Alpha") == nil and b.roles["Ana Alpha"] == "tank",
+        "compare: Move to sends them to the other group's bench")
+    R.slots[5]:Click("LeftButton")
+    local names = {}
+    for i, it in ipairs(FindMenu().data) do names[i] = it.value end
+    Check(table.concat(names, ","):find("Ana Alpha", 1, true) and table.concat(names, ","):find("Bea Beta", 1, true), "compare: an empty slot lists that group's bench")
+    FindMenu().onPick("Ana Alpha")
+    FlushTimers()
+    Check(b.slots[5] == "Ana Alpha" and R.slots[5].name == "Ana Alpha", "compare: and a pick places them")
+    Check(Count(a.members) == 0 and L.roles:GetText() == "" and L.buffs.text:GetText() == "" and L.count:GetText() == "0 members, 0 in the layout",
+        "compare: a group with nobody left is an empty layout")
+    -- the group the other side shows: the two change sides
+    L.dd:Click("LeftButton")
+    FindMenu().onPick(b.id)
+    FlushTimers()
+    Check(L.g == b and R.g == a and db.compare[1] == b.id and db.compare[2] == a.id and L.slots[5].name == "Ana Alpha", "compare: picking the other side's group swaps the sides")
+    -- closing it
+    pane.close:Click("LeftButton")
+    FlushTimers()
+    Check(not NS.CompareShown() and not pane:IsVisible() and parts.list:IsVisible() and parts.pick:IsVisible() and select(2, NS.MembersState()) == b,
+        "compare: Close compare goes back to the left group's page")
+    -- a group deleted while it is compared
+    NS.ShowCompare(a, b)
+    FlushTimers()
+    NS.DeleteGroup(b.id)
+    FlushTimers()
+    Check(NS.CompareShown() and sides[1].g == a and sides[2].g ~= nil and sides[2].g ~= b and sides[2].g ~= a, "compare: a deleted group's side takes another group")
+    NS.CloseCompare()
+    NS.DeleteGroup(a.id)
+    db.compare = nil
+    FlushTimers()
+    NS.SetViewGroup(wasView.id)
+    NS.SetViewAll(wasAll)
+    FlushTimers()
     if not wasShown then LootLedgerFrame:Hide() end
 end)()
 

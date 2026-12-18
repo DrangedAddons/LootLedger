@@ -561,6 +561,48 @@ function NS.RemoveMember(g, name)
     NS.Changed()
 end
 
+-- What a group keeps per member besides the class: it goes along when the
+-- member moves to another group.
+local PER_MEMBER = { "unsure", "roles", "specs" }
+
+-- Moves a member to another group, with their class, spec and role. slot: where
+-- in that group's layout (left out: its bench). Whoever stands there comes the
+-- other way, into the place the first one had; a player who is in both groups
+-- goes to the bench of the one they stood in instead.
+-- The group they leave keeps them in its history, like anybody removed from it.
+-- Returns true and the name that came the other way, or false, and "there"
+-- when the other group has that player already.
+function NS.MoveMember(from, to, name, slot)
+    if not (from and to) or from == to or from.pickup or to.pickup then return false end
+    local fm, tm = NS.Members(from), NS.Members(to)
+    if fm[name] == nil then return false end
+    if tm[name] ~= nil then return false, "there" end
+    local _, at = NS.GroupSlots(from)
+    local back = at[name]
+    if type(slot) ~= "number" or slot < 1 or slot > NS.GroupSize(to) or slot % 1 ~= 0 then slot = nil end
+    local other = slot and NS.GroupSlots(to)[slot] or nil
+    if other and fm[other] ~= nil then other = nil end
+    local function Carry(a, b, who)
+        local cls, kept = NS.Members(a)[who], {}
+        for _, key in ipairs(PER_MEMBER) do kept[key] = a[key] and a[key][who] end
+        NS.RemoveMember(a, who)
+        NS.Members(b)[who] = cls or false
+        if b.former then b.former[who] = nil end
+        for _, key in ipairs(PER_MEMBER) do
+            if kept[key] ~= nil then
+                b[key] = b[key] or {}
+                b[key][who] = kept[key]
+            end
+        end
+    end
+    Carry(from, to, name)
+    if other then Carry(to, from, other) end
+    if slot then NS.GroupSlots(to)[slot] = name end
+    if other and back then NS.GroupSlots(from)[back] = other end
+    NS.Changed()
+    return true, other
+end
+
 -- A name typed by hand turned out to be this character.
 function NS.ConfirmMember(g, typed, name, class)
     local m = NS.Members(g)

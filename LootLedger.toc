@@ -2,7 +2,7 @@
 ## Title: LootLedger
 ## Notes: Records who got which drop in dungeons and raids, split into boss loot and trash loot, with a history per raid group and a spreadsheet for each night.
 ## Author: Dranged
-## Version: 0.79.0
+## Version: 0.80.0
 ## OptionalDeps: Gargul, EllesmereUI, ForeverDungeonJournal, Questie, ItemTree
 ## X-DrangedAddons-Games: _forever_
 ## X-DrangedHub-Frame: LootLedgerConfig
@@ -34,6 +34,7 @@ Gargul.lua
 Export.lua
 Grid.lua
 Members.lua
+Compare.lua
 Calendar.lua
 Summary.lua
 Rolls.lua

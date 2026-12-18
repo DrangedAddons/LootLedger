@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.80.0
+
+/reload is enough.
+
+- **Compare groups.** A new button on the Groups tab, next to Delete group, shows two groups side by side. Each has its layout, its bench, its role and class counts, and how many raid buffs and boss debuffs it brings (hover that line for what is missing).
+- **Drag players between the two.** Drop a player on a free slot of the other group and they move there. Drop them on a taken slot and the two players swap groups. Drop them anywhere else on the other group and they go to its bench. Class, spec and role go along.
+- Inside one group dragging works as on the group's own page: onto a slot places or swaps, onto the bench takes them out of the layout.
+- Click a player for a small menu: move to the other group, take out of the layout, or put in the first free slot. Click an empty slot to pick from that group's bench.
+- Each side has a dropdown for its group. Pick the group the other side shows and the two change sides. Close compare goes back to the left group's page.
+- A player moved out of a group stays in its history as removed, like any removed member. A player who is already in the other group is not moved.
+
 ## 0.79.0
 
 /reload is enough.
