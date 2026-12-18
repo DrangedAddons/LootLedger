@@ -9,6 +9,8 @@
 -- player there, with their class and spec (NS.MoveMember); dropped on a taken
 -- slot, the two players swap groups. A player who leaves a group stays in its
 -- history, as anybody removed from it does.
+-- Over each bench is a box that adds a player to that group, the same box as
+-- on the group's own page (NS.AddBox): they land on that bench.
 -- The left group's bench is at the far left and the right group's at the far
 -- right, so the two layouts are next to each other in the middle.
 local ADDON, NS = ...
@@ -379,7 +381,11 @@ local function BuildSide(n)
         if dragged or drag then return end
         PlayerMenu(side, item.name)
     end)
-    side.list:SetPoint("TOPLEFT", side.benchX, BOXES_Y - 16)
+    side.list:SetPoint("TOPLEFT", side.benchX, BOXES_Y - 44)
+    -- a new member for this group: they land on its bench
+    side.add = NS.AddBox(f, function() return side.g end, nil, { hint = "Add a player", popRight = n == 2 })
+    side.add:SetSize(BENCH_W - 10, 20)
+    side.add:SetPoint("TOPLEFT", side.benchX + 8, BOXES_Y - 18)
     -- where a dragged player would land: the whole bench
     side.benchDrop = side.list:CreateTexture(nil, "BORDER")
     side.benchDrop:SetAllPoints()
@@ -394,7 +400,7 @@ local function RefreshSide(side)
     side.dd:Refresh()
     local on = g ~= nil
     side.empty:SetShown(not on)
-    for _, part in ipairs({ side.count, side.roles, side.classes, side.buffs, side.benchHead, side.list }) do part:SetShown(on) end
+    for _, part in ipairs({ side.count, side.roles, side.classes, side.buffs, side.benchHead, side.list, side.add }) do part:SetShown(on) end
     if not on then
         for _, box in ipairs(side.boxes) do box:Hide() end
         side.sections = nil
@@ -470,7 +476,7 @@ local function Build(page)
     pane:Hide()
     pane.close = UI.Button(pane, "Close compare", 120, 22, function() NS.CloseCompare() end)
     pane.close:SetPoint("TOPLEFT", 0, 0)
-    pane.hint = UI.Text(pane, "Drag a player onto a slot or the bench of either group. Dropped on a taken slot of the other group, the two swap groups.",
+    pane.hint = UI.Text(pane, "Drag a player onto a slot or the bench of either group. Dropped on a taken slot of the other group, the two swap groups. Type a name over a bench to add a player.",
         "GameFontDisableSmall")
     pane.hint:SetPoint("LEFT", pane.close, "RIGHT", 14, 0)
     BuildSide(1)

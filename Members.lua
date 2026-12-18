@@ -656,13 +656,25 @@ local function CloseSuggestions()
     if sugCatcher then sugCatcher:Hide() end
 end
 
+-- A name is typed in the page's own box, or in one over a bench of the compare
+-- view (NS.AddBox). addBox: the one typed in last. Each knows the group it
+-- adds to (box.groupOf), and the list of matches drops down under it.
+local addBox
+-- The box in use and its group. A box that is out of sight doesn't count.
+local function ActiveBox()
+    local box = (addBox and addBox:IsVisible() and addBox) or addEdit
+    if not (box and box:IsVisible()) then return nil end
+    return box, box.groupOf()
+end
+
 local function AddCandidate(c)
-    if not shown then return end
-    NS.AddMember(shown, c.name, c.cls)
-    addEdit:SetText("")
+    local box, g = ActiveBox()
+    if not g then return end
+    NS.AddMember(g, c.name, c.cls)
+    box:SetText("")
     CloseSuggestions()
     -- ready for the next name
-    addEdit:SetFocus()
+    box:SetFocus()
 end
 
 local RefreshSuggestions
@@ -672,9 +684,10 @@ local RefreshSuggestions
 -- that found nobody, Enter again keeps the name as typed.
 -- Returns true when the box and what drops down under it are to stay.
 local function AddTyped()
-    local text = strtrim(addEdit:GetText() or "")
-    if text == "" or not shown then return end
-    local sug = Suggest(shown, text)
+    local box, g = ActiveBox()
+    local text = box and strtrim(box:GetText() or "") or ""
+    if text == "" or not g then return end
+    local sug = Suggest(g, text)
     local pick
     for _, c in ipairs(sug) do
         if c.name:lower() == text:lower() then pick = c end
@@ -684,10 +697,10 @@ local function AddTyped()
         AddCandidate(pick)
         return
     end
-    local on = NS.MatchName(text, NS.MemberNames(shown))
+    local on = NS.MatchName(text, NS.MemberNames(g))
     if on then
         NS.Print(on .. " is already on the list.")
-        addEdit:SetText("")
+        box:SetText("")
         return
     end
     local asked = whoLast and whoLast.text == text:lower()
@@ -695,13 +708,13 @@ local function AddTyped()
         NS.Print("pick a player from the list, or type the whole name.")
         return true
     end
-    if not asked and AskWho(shown, text) then
+    if not asked and AskWho(g, text) then
         sugOpen = true
         RefreshSuggestions()
         return true
     end
-    local name = NS.AddMember(shown, Capitalise(text), nil, true)
-    addEdit:SetText("")
+    local name = NS.AddMember(g, Capitalise(text), nil, true)
+    box:SetText("")
     whoLast = nil
     if name then NS.Print(("'%s' added as typed; the name is matched when they join your group."):format(name)) end
 end
@@ -937,12 +950,13 @@ local function MemberMenu(item, rolesOnly, anchor)
 end
 
 function RefreshSuggestions()
-    if not (frame and frame:IsVisible() and shown) then return CloseSuggestions() end
-    local text = strtrim(addEdit:GetText() or "")
+    local box, g = ActiveBox()
+    if not g then return CloseSuggestions() end
+    local text = strtrim(box:GetText() or "")
     -- the box emptied: the /who answer is forgotten. Another name: Enter looks that one up.
     if text == "" then whoSeen = {} end
     if whoLast and whoLast.text ~= text:lower() then whoLast = nil end
-    local sug = Suggest(shown, text)
+    local sug = Suggest(g, text)
     sugList:SetData(sug)
     if text == "" or not sugOpen then
         if sugPop:IsShown() then CloseSuggestions() end
@@ -962,6 +976,13 @@ function RefreshSuggestions()
     sugPop.note:SetText(note)
     sugPop.note:SetShown(n == 0)
     sugPop:SetHeight(n > 0 and (n * 20 + 4) or 24)
+    -- under the box in use; from a box at the window's right edge it opens to the left
+    sugPop:ClearAllPoints()
+    if box.popRight then
+        sugPop:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", 6, -2)
+    else
+        sugPop:SetPoint("TOPLEFT", box, "BOTTOMLEFT", -6, -2)
+    end
     sugCatcher:Show()
     sugPop:Show()
 end
@@ -969,16 +990,70 @@ end
 -- A /who answered: its players are in the list under the box, if the box still
 -- has what was asked for. added: the whole name was typed, and they are on the list.
 AfterWho = function(text, added)
-    if not (frame and frame:IsVisible() and addEdit) then return end
-    if strtrim(addEdit:GetText() or ""):lower() ~= text then return RefreshSuggestions() end
+    local box = ActiveBox()
+    if not box then return end
+    if strtrim(box:GetText() or ""):lower() ~= text then return RefreshSuggestions() end
     if added then
-        addEdit:SetText("")
+        box:SetText("")
         CloseSuggestions()
     else
         sugOpen = true
         RefreshSuggestions()
     end
 end
+
+-- A box to type a name in. groupOf: returns the group it adds to. opts.hint:
+-- grey words in the box while it is empty; opts.popRight: its matches open to
+-- the left. A box of its own rather than the kit's: the kit's saves when focus
+-- is lost, and a click on a suggestion takes the focus away first.
+local function MakeAddBox(parent, groupOf, name, opts)
+    local box = CreateFrame("EditBox", name, parent, "InputBoxTemplate")
+    box:SetSize(180, 20)
+    box:SetAutoFocus(false)
+    box:SetMaxLetters(40)
+    box.groupOf = groupOf
+    box.popRight = opts and opts.popRight or nil
+    if opts and opts.hint then
+        box.hint = UI.Text(box, opts.hint, "GameFontDisableSmall")
+        box.hint:SetPoint("LEFT", 2, 0)
+    end
+    box:SetScript("OnTextChanged", function(self)
+        local text = strtrim(self:GetText() or "")
+        if self.hint then self.hint:SetShown(text == "") end
+        -- an empty box that isn't the one in use has nothing to say
+        if text == "" and addBox ~= nil and addBox ~= self and addBox:IsVisible() then return end
+        addBox = self
+        sugOpen = text ~= ""
+        RefreshSuggestions()
+    end)
+    box:SetScript("OnEnterPressed", function(self)
+        addBox = self
+        if not AddTyped() then CloseSuggestions() end
+    end)
+    box:SetScript("OnEscapePressed", function(self)
+        self:SetText("")
+        self:ClearFocus()
+        CloseSuggestions()
+    end)
+    -- back in the box with a name half typed: its matches again
+    box:SetScript("OnEditFocusGained", function(self)
+        addBox = self
+        if strtrim(self:GetText() or "") ~= "" then
+            sugOpen = true
+            RefreshSuggestions()
+        end
+    end)
+    box:SetScript("OnEnter", function(self)
+        if sugPop:IsShown() then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Type a name to search friends, guild and group.", 1, 1, 1)
+        GameTooltip:AddLine("Enter adds it. An unknown name is looked up with /who, to pick from.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return box
+end
+NS.AddBox = MakeAddBox
 
 ---------------------------------------------------------
 --  SECTION: The layout
@@ -1622,40 +1697,8 @@ local function Build(parent)
     -- under it: adding players
     local addLabel = UI.Text(body, "Add a player", "GameFontNormalSmall")
     addLabel:SetPoint("TOPLEFT", list, "BOTTOMLEFT", 2, -12)
-    -- A box of its own rather than the kit's: the kit's saves when focus is lost,
-    -- and a click on a suggestion takes the focus away first.
-    addEdit = CreateFrame("EditBox", "LootLedgerMembersAdd", body, "InputBoxTemplate")
-    addEdit:SetSize(180, 20)
-    addEdit:SetAutoFocus(false)
-    addEdit:SetMaxLetters(40)
+    addEdit = MakeAddBox(body, function() return shown end, "LootLedgerMembersAdd")
     addEdit:SetPoint("LEFT", addLabel, "RIGHT", 14, 0)
-    addEdit:SetScript("OnTextChanged", function(self)
-        sugOpen = strtrim(self:GetText() or "") ~= ""
-        RefreshSuggestions()
-    end)
-    addEdit:SetScript("OnEnterPressed", function()
-        if not AddTyped() then CloseSuggestions() end
-    end)
-    addEdit:SetScript("OnEscapePressed", function(self)
-        self:SetText("")
-        self:ClearFocus()
-        CloseSuggestions()
-    end)
-    -- back in the box with a name half typed: its matches again
-    addEdit:SetScript("OnEditFocusGained", function(self)
-        if strtrim(self:GetText() or "") ~= "" then
-            sugOpen = true
-            RefreshSuggestions()
-        end
-    end)
-    addEdit:SetScript("OnEnter", function(self)
-        if sugPop:IsShown() then return end
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Type a name to search friends, guild and group.", 1, 1, 1)
-        GameTooltip:AddLine("Enter adds it. An unknown name is looked up with /who, to pick from.", 1, 1, 1)
-        GameTooltip:Show()
-    end)
-    addEdit:SetScript("OnLeave", function() GameTooltip:Hide() end)
     local addButton = UI.Button(body, "Add", 54, 22, function()
         if not AddTyped() then CloseSuggestions() end
     end)
@@ -1876,7 +1919,7 @@ function NS.RefreshMembers()
     if comparing then
         editor:Hide()
         emptyText:Hide()
-        CloseSuggestions()
+        RefreshSuggestions() -- a name can be typed over either bench there
         CloseGroupMenu()
         return
     end

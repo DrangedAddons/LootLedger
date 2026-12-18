@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.81.0
+
+/reload is enough.
+
+- **Compare groups: add a player from there.** Over each bench is an "Add a player" box. It works like the one on the group's own page: type a few letters for friends, guild and group, click a name or press Enter, and an unknown name is looked up with /who to pick from. The player is added to that side's group and lands on its bench.
+- The bench lists moved down a little to make room for the box.
+
 ## 0.80.0
 
 /reload is enough.

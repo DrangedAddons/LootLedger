@@ -6595,6 +6595,40 @@ end)()
     Check(b.slots[5] == "Ana Alpha" and R.slots[5].name == "Ana Alpha", "compare: and a pick places them")
     Check(Count(a.members) == 0 and L.roles:GetText() == "" and L.buffs.text:GetText() == "" and L.count:GetText() == "0 members, 0 in the layout",
         "compare: a group with nobody left is an empty layout")
+    -- a new member, typed over a bench: onto that group's bench
+    local function TypeIn(box, text)
+        box:SetText(text)
+        box:GetScript("OnTextChanged")(box)
+        return select(4, NS.MembersState())
+    end
+    Check(L.add ~= nil and R.add ~= nil and L.add:IsVisible() and L.add.hint:IsShown() and L.add.hint:GetText() == "Add a player",
+        "compare: over each bench is a box to add a player")
+    local sugs = TypeIn(L.add, "mira")
+    local who = sugs[1] and sugs[1].name
+    Check(parts.sugPop:IsShown() and who ~= nil and not L.add.hint:IsShown() and (parts.sugPop:GetPoint(1)) == "TOPLEFT"
+        and select(2, parts.sugPop:GetPoint(1)) == L.add, "compare: typing there lists the names that fit, under that box (" .. tostring(who) .. ")")
+    parts.sugList.rows[1]:Click("LeftButton")
+    FlushTimers()
+    Check(who and a.members[who] ~= nil and b.members[who] == nil and NS.SlotOf(a, who) == nil and #L.list.data == 1 and L.list.data[1].name == who
+        and L.add:GetText() == "" and not parts.sugPop:IsShown(), "compare: a pick adds them to that group, on its bench")
+    sugs = TypeIn(R.add, "mira")
+    Check(sugs[1] and sugs[1].name == who and (parts.sugPop:GetPoint(1)) == "TOPRIGHT" and select(2, parts.sugPop:GetPoint(1)) == R.add,
+        "compare: the right group's box lists them for that group, opening to the left")
+    R.add:GetScript("OnEnterPressed")(R.add)
+    FlushTimers()
+    Check(who and b.members[who] ~= nil and NS.SlotOf(b, who) == nil and R.add:GetText() == "", "compare: Enter adds the one name left to the right group")
+    WHO = {}
+    WHOQ = nil
+    TypeIn(L.add, "zzyx")
+    L.add:GetScript("OnEnterPressed")(L.add)
+    Check(WHOQ == "zzyx" and parts.sugPop:IsShown() and parts.sugPop.note:GetText() == "Looking up with /who...", "compare: an unknown name is looked up with /who from there too")
+    FireEvent("WHO_LIST_UPDATE")
+    Check(parts.sugPop.note:GetText():find("found nobody online", 1, true) and a.members["Zzyx"] == nil, "compare: and the answer shows under that box")
+    L.add:GetScript("OnEnterPressed")(L.add)
+    FlushTimers()
+    Check(a.members["Zzyx"] == false and a.unsure["Zzyx"] and b.members["Zzyx"] == nil and L.add:GetText() == "", "compare: Enter again keeps the name as typed, in that group")
+    NS.RemoveMember(a, "Zzyx")
+    FlushTimers()
     -- the group the other side shows: the two change sides
     L.dd:Click("LeftButton")
     FindMenu().onPick(b.id)
@@ -6605,6 +6639,12 @@ end)()
     FlushTimers()
     Check(not NS.CompareShown() and not pane:IsVisible() and parts.list:IsVisible() and parts.pick:IsVisible() and select(2, NS.MembersState()) == b,
         "compare: Close compare goes back to the left group's page")
+    local pbox = select(5, NS.MembersState())
+    pbox:SetText("zq")
+    pbox:GetScript("OnTextChanged")(pbox)
+    Check(parts.sugPop:IsShown() and select(2, parts.sugPop:GetPoint(1)) == pbox and (parts.sugPop:GetPoint(1)) == "TOPLEFT",
+        "compare: back on the page, its own box has the matches again")
+    pbox:GetScript("OnEscapePressed")(pbox)
     -- a group deleted while it is compared
     NS.ShowCompare(a, b)
     FlushTimers()
