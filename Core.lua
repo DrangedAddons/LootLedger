@@ -603,6 +603,35 @@ function NS.MoveMember(from, to, name, slot)
     return true, other
 end
 
+-- Adds a member of one group to another as well, with their class, spec and
+-- role: they are in both afterwards. slot: where in the other group's layout
+-- (left out: its bench); whoever stands there goes to that group's bench.
+-- Returns true, or false, and "there" when the other group has them already.
+function NS.CopyMember(from, to, name, slot)
+    if not (from and to) or from == to or from.pickup or to.pickup then return false end
+    local fm, tm = NS.Members(from), NS.Members(to)
+    if fm[name] == nil then return false end
+    if tm[name] ~= nil then return false, "there" end
+    tm[name] = fm[name] or false
+    if to.former then to.former[name] = nil end
+    for _, key in ipairs(PER_MEMBER) do
+        local v = from[key] and from[key][name]
+        if v ~= nil then
+            -- a main and a second spec are a table: the copy has its own
+            if type(v) == "table" then
+                local own = {}
+                for k, x in pairs(v) do own[k] = x end
+                v = own
+            end
+            to[key] = to[key] or {}
+            to[key][name] = v
+        end
+    end
+    if type(slot) == "number" then NS.PlaceMember(to, name, slot) end
+    NS.Changed()
+    return true
+end
+
 -- A name typed by hand turned out to be this character.
 function NS.ConfirmMember(g, typed, name, class)
     local m = NS.Members(g)

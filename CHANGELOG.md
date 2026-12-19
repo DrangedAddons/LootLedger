@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.82.0
+
+/reload is enough.
+
+- **Compare groups: copy a player to the other group.** Hold Ctrl while you drop them on the other group and they are added there and stay where they were, with class, spec and role. The name you are dragging shows "copy" while Ctrl is held over the other group.
+- The player menu has **Copy to** next to Move to.
+- Copied onto a taken slot, whoever stood there goes to that group's bench (nobody swaps, since nobody leaves).
+- A player who is already in the other group is not copied again.
+
 ## 0.81.0
 
 /reload is enough.

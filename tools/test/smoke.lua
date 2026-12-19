@@ -6573,15 +6573,56 @@ end)()
     Check(NS.SlotOf(a, "Ana Alpha") == nil and #L.list.data == 1 and a.members["Ana Alpha"] == "WARRIOR", "compare: a slot to their own bench takes them out of the layout")
     Drag(R.slots[1], nil)
     Check(b.slots[1] == "Ada Alpha", "compare: let go over nothing, nothing happens")
+    -- a copy: in both groups afterwards
+    ok, other = NS.CopyMember(a, b, "Ana Alpha")
+    Check(ok == true and a.members["Ana Alpha"] == "WARRIOR" and b.members["Ana Alpha"] == "WARRIOR" and a.roles["Ana Alpha"] == "tank"
+        and b.roles["Ana Alpha"] == "tank" and NS.SlotOf(b, "Ana Alpha") == nil and not (a.former and a.former["Ana Alpha"] and a.members["Ana Alpha"] == nil),
+        "copy: a member is added to the other group too, with class and role, and stays in the first")
+    no, why = NS.CopyMember(a, b, "Ana Alpha")
+    Check(no == false and why == "there" and NS.CopyMember(a, b, "Nobody Here") == false and NS.CopyMember(a, a, "Ana Alpha") == false,
+        "copy: not twice, not nobody, not into the same group")
+    a.specs = a.specs or {}
+    a.specs["Ana Alpha"] = { "one", "two" }
+    NS.RemoveMember(b, "Ana Alpha")
+    NS.CopyMember(a, b, "Ana Alpha", 1)
+    Check(b.slots[1] == "Ana Alpha" and NS.SlotOf(b, "Ada Alpha") == nil and b.members["Ada Alpha"] == "MAGE" and a.members["Ada Alpha"] == nil
+        and b.specs["Ana Alpha"] ~= a.specs["Ana Alpha"] and b.specs["Ana Alpha"][2] == "two",
+        "copy: onto a taken slot, whoever stood there goes to that group's bench; a spec pair is the copy's own")
+    a.specs["Ana Alpha"] = nil
+    NS.RemoveMember(b, "Ana Alpha")
+    NS.PlaceMember(b, "Ada Alpha", 1)
+    FlushTimers()
+    local wasCtrl = IsControlKeyDown
+    IsControlKeyDown = function() return true end
+    PRINTED = {}
+    Drag(L.list.rows[1], R.slots[4])
+    Check(b.slots[4] == "Ana Alpha" and a.members["Ana Alpha"] == "WARRIOR" and #L.list.data == 1 and R.slots[4].name == "Ana Alpha"
+        and table.concat(PRINTED, " | "):find("copied to Cmp B.", 1, true), "compare: dropped with Ctrl held, the player is copied (" .. table.concat(PRINTED, " | ") .. ")")
+    PRINTED = {}
+    Drag(L.list.rows[1], R.slots[5])
+    Check(b.slots[5] == nil and table.concat(PRINTED, " | "):find("is already in Cmp B", 1, true), "compare: one who is in both groups already isn't copied again")
+    IsControlKeyDown = wasCtrl
+    NS.RemoveMember(b, "Ana Alpha")
+    FlushTimers()
+    TIP = {}
+    L.list.rows[1]:GetScript("OnEnter")(L.list.rows[1])
+    Check(table.concat(TIP, " | "):find("Ctrl-drag to the other group to copy.", 1, true), "compare: the tooltip says how to copy")
+    TIP = nil
     -- the menus
     L.list.rows[1]:Click("LeftButton")
-    Check(FindMenu():IsShown() and #FindMenu().data == 2 and FindMenu().data[1].label == "Move to Cmp B" and FindMenu().data[2].value == "place",
-        "compare: a click on a player has Move to the other group")
+    Check(FindMenu():IsShown() and #FindMenu().data == 3 and FindMenu().data[1].label == "Move to Cmp B" and FindMenu().data[2].label == "Copy to Cmp B"
+        and FindMenu().data[3].value == "place", "compare: a click on a player has Move to and Copy to the other group")
     FindMenu().onPick("place")
     FlushTimers()
     Check(a.slots[1] == "Ana Alpha", "compare: or puts them in the first free slot")
     L.slots[1]:Click("RightButton")
-    Check(FindMenu().data[2].value == "unplace", "compare: a placed one can be taken out of the layout")
+    Check(FindMenu().data[3].value == "unplace", "compare: a placed one can be taken out of the layout")
+    FindMenu().onPick("copy")
+    FlushTimers()
+    Check(b.members["Ana Alpha"] == "WARRIOR" and a.slots[1] == "Ana Alpha" and NS.SlotOf(b, "Ana Alpha") == nil, "compare: Copy to puts them on the other group's bench as well")
+    NS.RemoveMember(b, "Ana Alpha")
+    FlushTimers()
+    L.slots[1]:Click("RightButton")
     FindMenu().onPick("move")
     FlushTimers()
     Check(b.members["Ana Alpha"] == "WARRIOR" and a.members["Ana Alpha"] == nil and NS.SlotOf(b, "Ana Alpha") == nil and b.roles["Ana Alpha"] == "tank",

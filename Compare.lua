@@ -8,7 +8,8 @@
 -- a group that is the layout's own placing. Onto the other group it moves the
 -- player there, with their class and spec (NS.MoveMember); dropped on a taken
 -- slot, the two players swap groups. A player who leaves a group stays in its
--- history, as anybody removed from it does.
+-- history, as anybody removed from it does. With Ctrl held when letting go the
+-- player is copied instead (NS.CopyMember): in both groups afterwards.
 -- Over each bench is a box that adds a player to that group, the same box as
 -- on the group's own page (NS.AddBox): they land on that bench.
 -- The left group's bench is at the far left and the right group's at the far
@@ -39,16 +40,22 @@ local function Colored(g, name)
     return "|c" .. NS.ClassColor(NS.Members(g)[name] or nil) .. name .. "|r"
 end
 
--- To the other group; slot: where in its layout, or nil for its bench.
-local function Move(from, name, to, slot)
+local function CtrlDown() return (IsControlKeyDown and IsControlKeyDown()) and true or false end
+
+-- To the other group; slot: where in its layout, or nil for its bench. copy:
+-- they stay in this one too.
+local function Move(from, name, to, slot, copy)
     if not (from.g and to.g) then return end
     local label = Colored(from.g, name)
-    local ok, other = NS.MoveMember(from.g, to.g, name, slot)
+    local ok, other
+    if copy then ok, other = NS.CopyMember(from.g, to.g, name, slot) else ok, other = NS.MoveMember(from.g, to.g, name, slot) end
     if not ok then
         if other == "there" then NS.Print(("%s is already in %s."):format(label, to.g.name)) end
         return
     end
-    if other then
+    if copy then
+        NS.Print(("%s copied to %s."):format(label, to.g.name))
+    elseif other then
         NS.Print(("%s moved to %s, %s to %s."):format(label, to.g.name, Colored(from.g, other), from.g.name))
     else
         NS.Print(("%s moved to %s."):format(label, to.g.name))
@@ -70,7 +77,10 @@ local function PlayerMenu(side, name, anchor)
     local g, other = side.g, Other(side)
     if not g then return end
     local items = {}
-    if other.g then items[#items + 1] = { value = "move", label = "Move to " .. other.g.name } end
+    if other.g then
+        items[#items + 1] = { value = "move", label = "Move to " .. other.g.name }
+        items[#items + 1] = { value = "copy", label = "Copy to " .. other.g.name }
+    end
     if NS.SlotOf(g, name) then
         items[#items + 1] = { value = "unplace", label = "Take out of the layout" }
     else
@@ -78,8 +88,8 @@ local function PlayerMenu(side, name, anchor)
     end
     UI.OpenMenu(anchor or NS.AtCursor(), items, nil, function(v)
         if side.g ~= g or NS.Members(g)[name] == nil then return end
-        if v == "move" then
-            Move(side, name, other, nil)
+        if v == "move" or v == "copy" then
+            Move(side, name, other, nil, v == "copy")
         elseif v == "unplace" then
             NS.Unplace(g, name)
         elseif v == "place" then
@@ -155,17 +165,25 @@ local function StartDrag(side, name)
             local scale = UIParent:GetEffectiveScale()
             self:ClearAllPoints()
             self:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / scale + 14, y / scale - 6)
-            MarkTarget(DragTarget())
+            local side, target = DragTarget()
+            MarkTarget(side, target)
+            -- with Ctrl held over the other group: a copy
+            local copy = CtrlDown() and drag ~= nil and side ~= nil and side ~= drag.side
+            if copy ~= self.copy then
+                self.copy = copy
+                self.text:SetText(self.label .. (copy and "  |cff40ff40copy|r" or ""))
+            end
         end)
     end
     drag = { side = side, name = name }
-    dragTag.text:SetText(Colored(side.g, name))
+    dragTag.label, dragTag.copy = Colored(side.g, name), false
+    dragTag.text:SetText(dragTag.label)
     dragTag:Show()
 end
 
 -- Let go. In their own group: onto a slot places them, onto the bench takes
 -- them out of the layout. In the other group: onto a slot or anywhere else on
--- it moves them there.
+-- it moves them there, or copies them with Ctrl held.
 local function EndDrag()
     local d = drag
     local side, target = DragTarget()
@@ -184,7 +202,7 @@ local function EndDrag()
             NS.Unplace(g, d.name)
         end
     else
-        Move(d.side, d.name, side, type(target) == "number" and target or nil)
+        Move(d.side, d.name, side, type(target) == "number" and target or nil, CtrlDown())
     end
 end
 
@@ -195,6 +213,7 @@ local function PlayerTip(owner, side, name)
     GameTooltip:AddLine(Colored(g, name))
     for _, line in ipairs(NS.RaidRoleLines(g, name)) do GameTooltip:AddLine(line, 1, 0.82, 0) end
     GameTooltip:AddLine("Drag to a slot or a bench, in either group.", 0.6, 0.6, 0.6)
+    GameTooltip:AddLine("Ctrl-drag to the other group to copy.", 0.6, 0.6, 0.6)
     GameTooltip:AddLine("Click for more.", 0.6, 0.6, 0.6)
     GameTooltip:Show()
 end
@@ -476,7 +495,7 @@ local function Build(page)
     pane:Hide()
     pane.close = UI.Button(pane, "Close compare", 120, 22, function() NS.CloseCompare() end)
     pane.close:SetPoint("TOPLEFT", 0, 0)
-    pane.hint = UI.Text(pane, "Drag a player onto a slot or the bench of either group. Dropped on a taken slot of the other group, the two swap groups. Type a name over a bench to add a player.",
+    pane.hint = UI.Text(pane, "Drag a player onto a slot or the bench of either group. Dropped on a taken slot of the other group, the two swap groups. Hold Ctrl to copy instead. Type a name over a bench to add a player.",
         "GameFontDisableSmall")
     pane.hint:SetPoint("LEFT", pane.close, "RIGHT", 14, 0)
     BuildSide(1)
