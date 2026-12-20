@@ -3833,7 +3833,7 @@ do
     Check(NS.StartRoll(items[2]) == false, "roll: one at a time")
     pop.buttons[1]:Click("LeftButton")
     Check(s.chose == 100 and s.myRoll and s.myRoll.pick == "Main spec" and s.myRoll.hi == 100 and s.myRoll.n >= 1 and s.myRoll.n <= 100 and #ROLLED == 0
-        and pop.note:GetText():find("You rolled", 1, true) and #mrolls.data == 1 and mrolls.data[1].name == me, "test: my own roll is made up too, and shows at once")
+        and not pop:IsShown() and #mrolls.data == 1 and mrolls.data[1].name == me, "test: my own roll is made up too, shows at once, and the roll window closes")
     pop.buttons[2]:Click("LeftButton")
     Check(s.chose == 100, "roll window: one answer a roll")
     FlushTimers()
@@ -4088,8 +4088,9 @@ do
     Addon("Nobody-Atall", "P", s.sid, "pass")
     Check(s.rolls["Bob Stonefist"] and s.rolls["Bob Stonefist"].n == 57 and s.rolls["Alice Dawn"].pick == "Off spec" and s.rolls["Alice Dawn"].hi == 99 and s.rolls["Tessa Quill"].n == 12
         and s.passed["Nobody Atall"] and #mrolls.data == 4, "roll: /roll results are read, the first of each player, 1-100 as main spec and 1-99 as off spec")
+    Check(pop:IsShown(), "roll window: open until this player answers, whatever the others roll")
     pop.buttons[3]:Click("LeftButton")
-    Check(s.passed[me] and #SENT == 2 and #ROLLED == 0 and pop.note:GetText():find("You passed", 1, true), "roll: the loot master can pass too")
+    Check(s.passed[me] and #SENT == 2 and #ROLLED == 0 and not pop:IsShown(), "roll: the loot master can pass too, and that closes the roll window")
     NS.EndRoll()
     FlushTimers()
     Check(NS.RollSession() == nil and SENT[3] == "LootLedger/RAID/1\tE\t" .. s.sid and #p.rolls == 3 and p.rolls[1].name == "Bob Stonefist"
@@ -4590,17 +4591,18 @@ do
     Check(s and s.open and not s.mine and s.by == "Bob Stonefist" and s.secs == 30 and s.item == 16800 and pop:IsShown()
         and pop.by:GetText() == "Loot master: Bob Stonefist", "player: a roll someone else starts opens the window")
     pop.buttons[2]:Click("LeftButton")
-    Check(#ROLLED == 1 and ROLLED[1] == "1-99" and #SENT == 0 and pop.note:GetText() == "Rolling...", "player: Off spec does /roll 99")
+    Check(#ROLLED == 1 and ROLLED[1] == "1-99" and #SENT == 0 and not pop:IsShown(), "player: Off spec does /roll 99 and closes the window")
     Sys("Tester rolls 40 (1-99)")
-    Check(s.myRoll and s.myRoll.n == 40 and pop.note:GetText():find("You rolled |cffffffff40|r, Off spec.", 1, true), "player: and the window shows the result")
+    Check(s.myRoll and s.myRoll.n == 40 and s.myRoll.pick == "Off spec" and not pop:IsShown(), "player: the roll is counted, and the window stays closed")
     Addon("Bob-Stonefist", "E", "other")
     Check(NS.RollSession() == s, "player: another roll's end doesn't close this one")
     Addon("Bob-Stonefist", "E", "77.1")
-    Check(NS.RollSession() == nil and pop.note:GetText():find("The roll is closed.", 1, true), "player: the loot master's end closes it")
+    Check(NS.RollSession() == nil and not pop:IsShown(), "player: the loot master's end closes it")
     FlushTimers()
     Addon("Bob-Stonefist", "S", "77.2", "16800", "30", boots)
+    Check(pop:IsShown() and pop.buttons[3]:IsEnabled() and pop.note:GetText():find("/roll 100", 1, true), "player: the next roll opens the window again, to answer")
     pop.buttons[3]:Click("LeftButton")
-    Check(#SENT == 1 and SENT[1] == "LootLedger/RAID/1\tP\t77.2\tpass" and #ROLLED == 1, "player: Pass tells the loot master, without a roll")
+    Check(#SENT == 1 and SENT[1] == "LootLedger/RAID/1\tP\t77.2\tpass" and #ROLLED == 1 and not pop:IsShown(), "player: Pass tells the loot master, without a roll, and closes the window")
     Addon("Bob-Stonefist", "S", "77.3", "17073", "30", shaker)
     Check(NS.RollSession().sid == "77.2", "player: a second roll doesn't replace the open one")
     FireEvent("CHAT_MSG_ADDON", "LootLedger", "2\tS\t78.1\t16800\t30\t" .. boots, "RAID", "Bob-Stonefist")
@@ -4619,7 +4621,7 @@ do
     local sentBefore = #SENT
     pop.buttons[1]:Click("LeftButton")
     Sys("Tester rolls 9 (1-50)")
-    Check(#ROLLED == 1 and ROLLED[1] == "1-50" and s.myRoll and s.myRoll.pick == "Alt" and pop.note:GetText():find("You rolled |cffffffff9|r, Alt.", 1, true),
+    Check(#ROLLED == 1 and ROLLED[1] == "1-50" and s.myRoll and s.myRoll.pick == "Alt" and s.myRoll.n == 9 and not pop:IsShown(),
         "player: and its buttons roll with the loot master's numbers")
     Check(#SENT == sentBefore + 1 and SENT[#SENT] == "LootLedger/RAID/1\tG\t77.4\t1\t1\t" .. boots, "player: with the roll goes what I have on there")
     Addon("Bob-Stonefist", "E", "77.4")
@@ -4628,6 +4630,16 @@ do
     Addon("Bob-Stonefist", "S", "77.6", "16800", "30", boots)
     Check(#NS.RollSession().types == 2 and NS.RollSession().types[2].label == "Off spec", "player: kinds sent for another roll don't count for this one")
     Addon("Bob-Stonefist", "E", "77.6")
+    Check(pop:IsShown() and pop.note:GetText() == "You didn't roll. The roll is closed." and not pop.buttons[1]:IsEnabled(),
+        "player: left unanswered, the window says the roll is closed")
+    FlushTimers()
+    Check(not pop:IsShown(), "player: and goes away a few seconds later")
+    -- a /roll typed in chat is an answer too
+    Addon("Bob-Stonefist", "S", "77.7", "16800", "30", boots)
+    Check(pop:IsShown(), "player: open for the next roll")
+    Sys("Tester rolls 61 (1-100)")
+    Check(NS.RollSession().myRoll and NS.RollSession().myRoll.n == 61 and not pop:IsShown(), "player: a /roll typed in chat closes the window as well")
+    Addon("Bob-Stonefist", "E", "77.7")
     FlushTimers()
 
     -- what the group has on: one inspect a day of each player, in a raid group's session

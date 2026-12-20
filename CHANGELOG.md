@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.83.0
+
+/reload is enough. Each player's own LootLedger closes their window, so raiders need this version to see the change.
+
+- **The roll window closes once you have answered.** Click Main spec, Off spec (or any other kind of roll) or Pass and the window goes away at once. Before, it stayed up with its buttons greyed out until the roll ended.
+- Typing /roll in chat while the window is open closes it too.
+- Your roll shows in chat as before, and the loot master sees it on the Loot master tab.
+- A window you don't answer stays until a few seconds after the roll ends, as before.
+
 ## 0.82.0
 
 /reload is enough.

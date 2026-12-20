@@ -1236,7 +1236,11 @@ local function Record(s, name, n, hi)
     local label = TypeLabel(s.types, hi)
     if not (name and label and s.open) or s.rolls[name] or s.passed[name] then return end
     s.rolls[name] = { n = n, hi = hi, pick = label }
-    if name == NS.Me() then s.myRoll = s.rolls[name] end
+    if name == NS.Me() then
+        s.myRoll = s.rolls[name]
+        -- rolled, by a button or by typing /roll: the roll window has done its job
+        if NS.RollPopupAnswered then NS.RollPopupAnswered(s) end
+    end
     -- what they have on where the item goes: asked for here, told from there
     if s.mine then
         local p = ItemOf(s)
@@ -1353,7 +1357,8 @@ function NS.RollChoose(kind)
         pcall(RandomRoll, 1, kind)
     end
     Refresh()
-    if NS.RollPopupUpdate then NS.RollPopupUpdate() end
+    -- the answer is in: the window goes away. The roll shows in chat.
+    if NS.RollPopupAnswered then NS.RollPopupAnswered(s) end
 end
 
 -- A made-up roll to look at: on the first test item that has no winner, with
@@ -1595,7 +1600,9 @@ end
 ---------------------------------------------------------
 -- What a player sees when a roll opens: the item, the time left, and a button
 -- for each kind of roll, then Pass. Above the middle of the screen, where it
--- isn't behind the unit frames.
+-- isn't behind the unit frames. It closes when the player has answered (a
+-- button, or a /roll typed in chat); left unanswered it stays until a few
+-- seconds after the roll ends.
 local BAR_W = 348
 
 local function BuildPopup()
@@ -1759,6 +1766,14 @@ function NS.RollPopupShow(s)
     if popup.nsTitle then popup.nsTitle:SetText((s.test or s.live) and "Test roll" or "Roll") end
     popup:Show()
     NS.RollPopupUpdate()
+end
+
+-- This player rolled or passed: the window closes, with a button's tooltip.
+function NS.RollPopupAnswered(s)
+    if not (popup and popup.session == s and popup:IsShown()) then return end
+    local owner = GameTooltip.GetOwner and GameTooltip:GetOwner()
+    if owner and (owner == popup.icon or owner.kind ~= nil and owner:GetParent() == popup.body) then GameTooltip:Hide() end
+    popup:Hide()
 end
 
 function NS.RollPopupClosed(s, note)
