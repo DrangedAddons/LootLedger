@@ -4696,13 +4696,41 @@ do
         Check(e.to == "Alice Dawn" and e.how == "roll" and e.roll == 80 and e.pick == "Main spec" and #e.rolls == 2 and p.winner == "Alice Dawn" and OnList(p),
             "re-roll: the winner named is who the log says has it now")
         Check(SAID[1] and SAID[1]:find("goes to Alice Dawn (Main spec, rolled 80). Bob Stonefist has it: please trade it.", 1, true)
-            and table.concat(PRINTED, " | "):find("Bob Stonefist has it and trades it.", 1, true), "re-roll: the group is told who trades it (" .. tostring(SAID[1]) .. ")")
+            and table.concat(PRINTED, " | "):find("Bob Stonefist has it: they trade it, or give it back to you to trade.", 1, true), "re-roll: the group is told who trades it (" .. tostring(SAID[1]) .. ")")
         local prow = PinRow(p)
         TIP = {}
         prow:GetScript("OnEnter")(prow)
-        Check(not prow.parts.buttons.trade.on and prow.parts.buttons.roll.label == "Re-roll"
-            and table.concat(TIP, " | "):find("Bob Stonefist has it, and trades it to the winner.", 1, true), "re-roll: no Trade button for an item somebody else has; the tooltip says who")
+        Check(prow.parts.buttons.trade.on and prow.parts.buttons.roll.label == "Re-roll"
+            and table.concat(TIP, " | "):find("Bob Stonefist has it. Trade works once it is in your bags.", 1, true), "re-roll: the Trade button is on with a winner named; the tooltip says who has the item")
         TIP = nil
+        -- Trade while it is still with the one who got it: the trade opens, and chat says where the item is
+        TRADES, USED, PRINTED = {}, {}, {}
+        NS.RollTrade(p)
+        Check(#TRADES == 1 and TRADES[1] == "raid3" and table.concat(PRINTED, " | "):find("isn't in your bags: Bob Stonefist still has it.", 1, true),
+            "re-roll: Trade opens the trade with the winner, and says the item isn't here yet")
+        UNITS.NPC = UNITS.raid3
+        FireEvent("TRADE_SHOW")
+        Check(#USED == 0 and p.holder == "Bob Stonefist", "re-roll: nothing to put in while somebody else has it")
+        FireEvent("TRADE_CLOSED")
+        -- they give it back: it is mine to trade, like any item of the list
+        local wasSlot, wasTip = BAG[6], TIPS[6]
+        BAG[6] = 18821
+        TIPS[6] = { "Quick Strike Ring", "Soulbound", (BIND_TRADE_TIME_REMAINING:gsub("%%s", "1 hour 12 min")) }
+        Wait(6)
+        NS.Changed()
+        FlushTimers()
+        Check(NS.TradeTimeText(p):find("1 h 12 m", 1, true) and not NS.TradeTimeText(p):find("~", 1, true) and p.holder == nil,
+            "re-roll: back in my bags, the item has no other holder and shows its own trade time (" .. NS.TradeTimeText(p) .. ")")
+        TRADES, USED, PRINTED = {}, {}, {}
+        NS.RollTrade(p)
+        FireEvent("TRADE_SHOW")
+        Check(#TRADES == 1 and #USED == 1 and USED[1] == "0:6" and not table.concat(PRINTED, " | "):find("still has it", 1, true),
+            "re-roll: Trade then puts it in the trade window")
+        FireEvent("TRADE_CLOSED")
+        -- taken back for the checks that follow, as the log had it
+        BAG[6], TIPS[6] = wasSlot, wasTip
+        p.holder = "Bob Stonefist"
+        Wait(6)
         -- taken back: as the log had it
         NS.RollUnaward(p)
         FlushTimers()

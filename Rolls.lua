@@ -327,7 +327,9 @@ end
 --   was    for a drop put on the list from the log (NS.RollFromLog): how the
 --          log had it, put back when the decision is taken back
 --   holder who has the item, when that isn't this character: the one group
---          loot gave it to. The winner is named here; the holder trades it.
+--          loot gave it to. Once they have traded it back and it is in these
+--          bags there is no holder any more (Holder), and the item is traded
+--          out like any other of the list.
 local function Items()
     db.pending = db.pending or {}
     return db.pending
@@ -398,6 +400,30 @@ local function FindInBags(itemID, skip)
     return nil
 end
 
+local function CountInBags(itemID)
+    local n = 0
+    for bag = 0, 4 do
+        local slots = BagCall("GetContainerNumSlots", bag)
+        for slot = 1, type(slots) == "number" and slots or 0 do
+            if BagCall("GetContainerItemID", bag, slot) == itemID then n = n + 1 end
+        end
+    end
+    return n
+end
+
+-- Who has an item that was put on the list from the log, or nil when it is
+-- this character's to trade. The holder gave it back when these bags hold one
+-- more of it than the list's other items of that kind account for.
+local function Holder(p)
+    if not p.holder or p.test then return nil end
+    local mine = 0
+    for _, x in ipairs(db.pending or {}) do
+        if x ~= p and x.item == p.item and not x.test and not x.holder then mine = mine + 1 end
+    end
+    if CountInBags(p.item) > mine then p.holder = nil end
+    return p.holder
+end
+
 local scan
 local function TipLines(bag, slot)
     local out = {}
@@ -457,7 +483,7 @@ local function TradeLeft(p)
     if c and Clock() - c.at < 5 then return c.secs, c.exact, c.inBags end
     local secs, exact = math.max(0, p.t + TRADE_WINDOW - NS.Now()), false
     -- with somebody else: 2 hours from when it was looted is all there is to go by
-    if p.holder then return secs, false, false end
+    if Holder(p) then return secs, false, false end
     local bag, slot = FindInBags(p.item)
     if bag then
         local pattern, lines, found = TradePattern(), TipLines(bag, slot), false
@@ -476,7 +502,7 @@ end
 
 local function TimeText(p)
     local secs, exact, inBags = TradeLeft(p)
-    if not inBags and not p.holder then return "|cff808080not in bags|r" end
+    if not inBags and not Holder(p) then return "|cff808080not in bags|r" end
     if not secs then return "|cff808080no limit|r" end
     local text
     if secs >= 3600 then
@@ -682,7 +708,7 @@ function NS.RollAward(p, name, opts)
         -- "de" only when sent there; a trash drop for the trash holder keeps its mark
         e.tag = opts.de and "de" or (NS.TagFor(run, e) == "bank" and "bank" or nil)
     end
-    local holder = p.holder
+    local holder = Holder(p)
     if not p.test then
         if holder and holder ~= name then
             Announce(("%s goes to %s (%s). %s has it: please trade it."):format(LinkOf(p), name, Why(p), holder))
@@ -694,7 +720,7 @@ function NS.RollAward(p, name, opts)
         -- it is where it goes: nothing left to hand out
         Done(p, name == NS.Me() and ("yours (" .. Why(p) .. ")") or ("stays with " .. name .. " (" .. Why(p) .. ")"))
     elseif holder then
-        NS.Print(("%s goes to %s (%s). %s has it and trades it."):format(LinkOf(p), name, Why(p), holder))
+        NS.Print(("%s goes to %s (%s). %s has it: they trade it, or give it back to you to trade."):format(LinkOf(p), name, Why(p), holder))
     else
         NS.Print(("%s goes to %s (%s). Trade it when you can."):format(LinkOf(p), name, Why(p)))
     end
@@ -767,7 +793,7 @@ function NS.RollMoved(e, name)
     if not e.pid then return end
     for _, p in ipairs(Items()) do
         if p.id == e.pid and not p.test then
-            if name == (p.holder or NS.Me()) then
+            if name == (Holder(p) or NS.Me()) then
                 p.winner, p.pick, p.roll, p.de = nil, nil, nil, nil
             else
                 p.winner, p.pick, p.roll, p.de = name, nil, nil, (e.tag == "de") or nil
@@ -1596,6 +1622,9 @@ function NS.RollTrade(p)
         NS.Print(p.winner .. " isn't in the group.")
         return
     end
+    -- still with whoever got it: the trade opens, with nothing to put in yet
+    local holder = Holder(p)
+    if holder then NS.Print(("%s isn't in your bags: %s still has it."):format(LinkOf(p), holder)) end
     if not InitiateTrade then
         NS.Print("this game has no call for opening a trade; open it yourself and the item is put in.")
         return
@@ -1611,7 +1640,7 @@ local function OnTradeShow()
     if type(use) ~= "function" then return end
     local used, n = {}, 0
     for _, p in ipairs(Items()) do
-        if p.winner == trade.partner and not p.test and not p.holder and n < 6 then
+        if p.winner == trade.partner and not p.test and not Holder(p) and n < 6 then
             local bag, slot = FindInBags(p.item, used)
             if bag then
                 used[bag .. ":" .. slot] = true
@@ -1893,7 +1922,8 @@ local function StateText(p)
         return ("Top: %s %d  |cff999999%d rolled|r"):format(Colored(rolls[1].name), rolls[1].n, #rolls)
     end
     if p.rolls then return ("|cff999999nobody rolled%s|r"):format(#passed > 0 and (", " .. #passed .. " passed") or "") end
-    if p.holder then return Colored(p.holder) .. "  |cff999999has it|r" end
+    local holder = Holder(p)
+    if holder then return Colored(holder) .. "  |cff999999has it|r" end
     return "|cff999999to hand out|r"
 end
 NS.RollStateText = StateText
@@ -2187,7 +2217,7 @@ local function RowParts(row)
         if not pcall(GameTooltip.SetHyperlink, GameTooltip, p.link or ("item:" .. p.item)) then GameTooltip:AddLine(LinkOf(p)) end
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine(("From %s, looted %s"):format(p.from or "?", date("%H:%M", p.t)), 0.6, 0.6, 0.6)
-        if p.holder then GameTooltip:AddLine(("%s has it, and trades it to the winner."):format(p.holder), 0.6, 0.6, 0.6) end
+        if Holder(p) then GameTooltip:AddLine(("%s has it. Trade works once it is in your bags."):format(p.holder), 0.6, 0.6, 0.6) end
         if p.winner then GameTooltip:AddLine(("Goes to %s (%s)"):format(p.winner, Why(p)), 1, 0.82, 0) end
         -- the rolls, for where there is no list of them next to it
         local rolls, passed = RollsOf(p)
@@ -2301,7 +2331,7 @@ local function RenderItem(row, p)
     b.roll:SetIcon(rolling and ICON.stop or ICON.roll)
     b.roll.label = rolling and "End roll" or ((p.rolls or p.winner) and "Re-roll" or "Roll")
     b.roll:SetActive(rolling or session == nil)
-    b.trade:SetActive(p.winner ~= nil and not rolling and not p.holder)
+    b.trade:SetActive(p.winner ~= nil and not rolling)
     b.give:SetActive(not rolling)
     b.de:SetActive(not rolling)
 end

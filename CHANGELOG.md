@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.85.1
+
+/reload is enough.
+
+- **Trade works for items put back on the Loot master list.** The Trade button was switched off for a drop that came back from the loot history. It is on now once a winner is named, as for any item.
+- When the player who got the item trades it back to you, the list notices it in your bags: the line stops saying "<name> has it", shows the item's own trade time, and Trade puts it in the trade window for the winner. Once traded it leaves the list.
+- Trade pressed while the item is still with the other player opens the trade and says in chat that the item isn't in your bags yet.
+
 ## 0.85.0
 
 /reload is enough.
