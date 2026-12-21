@@ -345,6 +345,15 @@ local function TagRuns(runs, id)
     end
 end
 
+-- The Summary line as a link: the phase the summary is showing (Share.lua).
+function NS.LinkSummary(row, onlyOpen)
+    local g = row and row.summary and NS.Group(row.group)
+    if not g or g.pickup then return false end
+    local index = #NS.Phases(g)
+    if summary and summary.g == g then index = summary:PhaseShown() end
+    return NS.LinkPhase(g, index, onlyOpen)
+end
+
 -- A session is tagged with a raid group, or with none: then it is a pick-up
 -- run. It can have a note as well.
 local function RunMenu(run)
@@ -703,6 +712,7 @@ local function RenderRun(row, run)
             if r.summary then
                 GameTooltip:AddLine("The group's members with what each has", 1, 1, 1)
                 GameTooltip:AddLine("been given this phase, and its next raid.", 1, 1, 1)
+                GameTooltip:AddLine("Shift-click while typing in chat to link the phase", 0.6, 0.6, 0.6)
                 GameTooltip:Show()
                 return
             end
@@ -1177,8 +1187,8 @@ local function Build()
         end
         if mouse == "RightButton" then
             PickOnly(run)
-        elseif IsShiftKeyDown() and NS.LinkRun(run, true) then
-            -- a chat line is being typed: the session's link goes in it
+        elseif IsShiftKeyDown() and (NS.LinkSummary(run, true) or NS.LinkRun(run, true)) then
+            -- a chat line is being typed: the link of the session, or of the phase, goes in it
             list.selected = selected
             return
         else
@@ -1247,12 +1257,17 @@ local function Build()
     -- the session as a link another LootLedger user can import from (Share.lua)
     do
         local link = UI.Button(body, "Link in chat", 100, 24, function()
-            if selected and not selected.draft then NS.LinkRun(selected) end
+            if selected and selected.summary then
+                NS.LinkSummary(selected)
+            elseif selected and not selected.draft then
+                NS.LinkRun(selected)
+            end
         end)
         link:SetPoint("RIGHT", scan, "LEFT", -8, 0)
         link:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine("Click to link this session in chat.")
+            GameTooltip:AddLine("With the Summary picked: the phase it shows.", 1, 1, 1)
             GameTooltip:AddLine("A LootLedger user clicks the link to import it.", 1, 1, 1)
             GameTooltip:Show()
         end)

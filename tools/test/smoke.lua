@@ -7705,6 +7705,203 @@ end)()
     Check(#MAIL == 0 and Printed("boss fight") and not win:IsShown(), "share: during a boss fight nothing can be asked, and it says so")
     LOCKED = false
 
+    -- a whole phase in one link
+    do
+        local me = NS.Me()
+        local function Pieces(k)
+            MAIL = {}
+            From("Carl-Hill", "1\tQ\t" .. k)
+            FlushTimers()
+            local got = MAIL
+            MAIL = {}
+            return got
+        end
+        local function Feed(who, list)
+            for _, m in ipairs(list) do From(who, m.msg) end
+        end
+        ACTIVE, TYPED, OPENED = nil, {}, {}
+        IsShiftKeyDown = function() return false end
+        local ptext = NS.PhaseLinkText(g, 1)
+        local pkey = NS.Phases(g)[1].share
+        Check(type(pkey) == "string" and #pkey == 8 and pkey ~= key and ptext == "[LootLedger: Share Team, Phase 1, 2 sessions - " .. pkey .. "]"
+            and NS.PhaseLinkText(g, 1) == ptext, "phase: a phase's chat text names the group and phase and carries a key of its own (" .. tostring(ptext) .. ")")
+        local _, shownLine = NS.ShareFilter(nil, "CHAT_MSG_RAID", "here " .. ptext, "Alice Dawn")
+        Check(type(shownLine) == "string" and shownLine:find("|Haddon:LootLedger:share:Alice_Dawn:" .. pkey .. "|h", 1, true) ~= nil,
+            "phase: in chat it becomes a link like a session's")
+        local allText = NS.PhaseLinkText(g, nil)
+        Check(allText:find("Share Team, all phases, 2 sessions", 1, true) and g.share ~= nil and g.share ~= pkey, "phase: all phases together have a link too")
+        NS.StartPhase(g)
+        PRINTED = {}
+        Check(NS.PhaseLinkText(g, 2) == nil and NS.LinkPhase(g, 2) == false and Printed("no sessions") and #OPENED == 0, "phase: a phase with no session links nothing, and says so")
+        NS.UndoPhase(g)
+
+        -- from the Summary line
+        NS.ShowHistory("loot")
+        NS.SetViewGroup(g.id, true)
+        FlushTimers()
+        local _, _, _, list = NS.HistoryState()
+        local sumRow
+        for i, r in ipairs(list) do
+            if r.summary then sumRow = runList.rows[i] end
+        end
+        sumRow:Click("LeftButton")
+        FlushTimers()
+        Check(select(2, NS.HistoryState()).summary == true, "phase: (the Summary line is picked)")
+        NS.linkButton:GetScript("OnClick")(NS.linkButton)
+        Check(#OPENED == 1 and OPENED[1] == ptext, "phase: Link in chat with the Summary picked links the phase it shows")
+        ACTIVE = {}
+        IsShiftKeyDown = function() return true end
+        sumRow:Click("LeftButton")
+        FlushTimers()
+        Check(#TYPED == 1 and TYPED[1] == ptext, "phase: a shift-click on the Summary line puts the phase's link in the chat line")
+        IsShiftKeyDown = function() return false end
+        ACTIVE = nil
+        TIP = {}
+        sumRow:GetScript("OnEnter")(sumRow)
+        local sumTip = table.concat(TIP, " | ")
+        TIP = nil
+        Check(sumTip:find("Shift-click while typing in chat to link the phase", 1, true) ~= nil, "phase: the Summary line's tooltip says so")
+
+        -- asked for: the list of its sessions goes back
+        PRINTED = {}
+        local listPieces = Pieces(pkey)
+        local whole = {}
+        for i, m in ipairs(listPieces) do whole[i] = m.msg:match("^1\tD\t%w+\t%d+\t%d+\t(.*)$") end
+        local phase = NS.UnpackPhase(table.concat(whole))
+        Check(phase ~= nil and phase.group == "Share Team" and phase.phase == "Phase 1" and #phase.runs == 2 and Printed("the session list of Share Team, Phase 1 to Carl Hill"),
+            "phase: asked with its key, the phase goes back as the list of its sessions")
+        Check(phase.runs[1].key == key and phase.runs[1].name == "Hyjal Summit" and phase.runs[1].kind == "raid" and phase.runs[1].drops == 32
+            and phase.runs[1].kills == 1 and phase.runs[1].lock == 777 and phase.runs[1].start == run.start
+            and phase.runs[2].key == other.share and phase.runs[2].kind == "party" and phase.runs[2].lock == nil,
+            "phase: each session with its own key, date, size and lockout number")
+        Check(NS.UnpackPhase("hello") == nil and select(2, NS.UnpackPhase((table.concat(whole):gsub("^LLP\t2\t", "LLP\t3\t")))) == "newer"
+            and NS.UnpackRun(table.concat(whole)) == nil, "phase: anything else is refused, and a later LootLedger's says so")
+        local runPieces, otherPieces = Pieces(key), Pieces(other.share)
+
+        -- my own session of that raid is five drops short of theirs
+        for _ = 1, 5 do table.remove(run.loot) end
+        other.loot[1] = { t = other.start + 60, item = 14047, link = L(1, 14047, "Runecloth"), q = 1, n = 2, to = me, how = "loot", src = "trash" }
+        otherPieces = Pieces(other.share)
+        listPieces = Pieces(pkey)
+        NS.Changed()
+        FlushTimers()
+
+        -- a click on somebody's phase link
+        local before = #NS.AllRuns()
+        NS.ShareLinkClicked("addon:LootLedger:share:Alice_Dawn:" .. pkey, "[LootLedger: Share Team, Phase 1, 2 sessions]")
+        FlushTimers()
+        win, ask = NS.ShareState()
+        Check(ask.state == "wait" and #MAIL == 1 and MAIL[1].msg == "1\tQ\t" .. pkey and win.status:GetText():find("Asking Alice Dawn", 1, true), "phase: a click asks for the list")
+        MAIL = {}
+        Feed("Alice-Dawn", listPieces)
+        local rows = win.list.rows
+        Check(ask.state == "phase" and win.list:IsShown() and not win.grid:IsShown() and #win.list.data == 2 and win.head:GetText():find("Share Team, Phase 1", 1, true)
+            and win.info:GetText():find("2 sessions, 28 drops", 1, true), "phase: the window lists its sessions (" .. win.info:GetText() .. ")")
+        Check(rows[1].cells.name:GetText() == "Hyjal Summit" and rows[1].cells.kind:GetText() == "Raid" and rows[1].cells.drops:GetText() == "27 drops"
+            and rows[1].cells.status:GetText():find("merges into it", 1, true) and rows[1].cells.tick:IsShown(),
+            "phase: a raid I have a session of is ticked, to be merged into it (" .. tostring(rows[1].cells.status:GetText()) .. ")")
+        Check(rows[2].cells.kind:GetText() == "Dungeon" and rows[2].cells.status:GetText() == "new" and rows[2].cells.tick:IsShown(),
+            "phase: a dungeon is ticked as a session of its own, whether I ran it too or not")
+        Check(win.import:GetText() == "Import 2" and win.import:IsEnabled() and win.keep:IsShown() and win.tag:IsShown() and ask.group == g.id
+            and not win.mode:IsShown() and win.warn:GetText():find("merged into it", 1, true), "phase: Import counts the ticked ones; the tag is the group of the same name")
+        run.lock = nil
+        win.all:GetScript("OnClick")(win.all)
+        Check(rows[1].cells.status:GetText():find("may be a raid you have", 1, true) and win.keep:IsShown(),
+            "phase: with no lockout number on my side, a raid of mine there at the same time may be it")
+        run.lock = 778
+        win.all:GetScript("OnClick")(win.all)
+        Check(rows[1].cells.status:GetText() == "new" and not win.keep:IsShown() and win.warn:GetText() == "", "phase: another lockout number is another raid")
+        run.lock = 777
+        win.all:GetScript("OnClick")(win.all)
+        rows[1]:Click("LeftButton")
+        Check(ask.phase.runs[1].on == false and not rows[1].cells.tick:IsShown() and win.import:GetText() == "Import 1" and not win.keep:IsShown(),
+            "phase: a click unticks a session")
+        win.none:GetScript("OnClick")(win.none)
+        Check(win.import:GetText() == "Import 0" and not win.import:IsEnabled(), "phase: None unticks all, and there is nothing to import")
+        win.all:GetScript("OnClick")(win.all)
+        Check(win.import:GetText() == "Import 2" and win.import:IsEnabled(), "phase: All ticks all")
+
+        -- one of them looked over first
+        rows[2]:Click("RightButton")
+        FlushTimers()
+        local _, look = NS.ShareState()
+        Check(look ~= ask and look.state == "wait" and #MAIL == 1 and MAIL[1].msg == "1\tQ\t" .. other.share and MAIL[1].to == "Alice Dawn"
+            and not win.list:IsShown() and win.back:IsShown(), "phase: a right-click asks for that session, to look it over")
+        MAIL = {}
+        Feed("Alice-Dawn", otherPieces)
+        Check(look.state == "ready" and win.grid:IsShown() and win.import:GetText() == "Import" and look.group == g.id and win.back:IsShown()
+            and win.warn:GetText() == "", "phase: it is shown like a session linked by itself")
+        win.back:GetScript("OnClick")(win.back)
+        Check(select(2, NS.ShareState()) == ask and win.list:IsShown() and not win.grid:IsShown() and not win.back:IsShown() and #NS.AllRuns() == before,
+            "phase: Back to the list leaves it as it was")
+
+        -- the ticked ones, one after another
+        PRINTED = {}
+        win.import:GetScript("OnClick")(win.import)
+        FlushTimers()
+        Check(ask.busy ~= nil and #MAIL == 1 and MAIL[1].msg == "1\tQ\t" .. key and win.import:GetText() == "Importing..." and not win.import:IsEnabled()
+            and rows[1].cells.status:GetText():find("asking", 1, true) and rows[2].cells.status:GetText():find("waiting", 1, true),
+            "phase: Import asks for the first ticked session; the rest wait")
+        rows[2]:Click("LeftButton")
+        Check(ask.phase.runs[2].on == true, "phase: nothing can be unticked while it runs")
+        MAIL = {}
+        From("Alice-Dawn", runPieces[1].msg)
+        Check(rows[1].cells.status:GetText():find("receiving: 1 of " .. #runPieces, 1, true) ~= nil, "phase: its line says how far it is")
+        for i = 2, #runPieces do From("Alice-Dawn", runPieces[i].msg) end
+        FlushTimers()
+        Check(#run.loot == 32 and run.merged ~= nil and #run.merged == 1 and run.merged[1].who == "Alice Dawn" and run.merged[1].key == key and run.merged[1].added == 5
+            and rows[1].cells.status:GetText():find("merged: 5 added, 0 changed", 1, true) and #NS.AllRuns() == before,
+            "phase: the raid is merged into my session of it (" .. tostring(rows[1].cells.status:GetText()) .. ")")
+        Check(#MAIL == 1 and MAIL[1].msg == "1\tQ\t" .. other.share, "phase: then the next one is asked for")
+        MAIL = {}
+        Feed("Alice-Dawn", otherPieces)
+        FlushTimers()
+        local new
+        for _, r in ipairs(NS.AllRuns()) do
+            if r.from and r.from.key == other.share then new = r end
+        end
+        Check(#NS.AllRuns() == before + 1 and new ~= nil and new ~= other and new.from.who == "Alice Dawn" and new.group == g.id and new.closed == true and #new.loot == 1
+            and other.merged == nil, "phase: the dungeon is imported as a session of its own, under the tag picked")
+        Check(ask.busy == nil and ask.state == "phase" and win:IsShown() and win.list:IsShown() and win.import:GetText() == "Import 0"
+            and rows[2].cells.status:GetText():find("imported", 1, true) and not rows[2].cells.tick:IsShown()
+            and Printed("Share Team, Phase 1 from Alice Dawn: 1 imported, 1 merged, 0 failed."), "phase: done, the list says what became of each, and chat sums it up")
+        win:Hide()
+
+        -- the same link again: nothing in it is new
+        NS.ShareLinkClicked("addon:LootLedger:share:Alice_Dawn:" .. pkey)
+        FlushTimers()
+        win, ask = NS.ShareState()
+        Check(ask.state == "wait" and #MAIL == 1 and MAIL[1].msg == "1\tQ\t" .. pkey, "phase: a click on the link later asks for the list afresh")
+        MAIL = {}
+        Feed("Alice-Dawn", listPieces)
+        rows = win.list.rows
+        Check(ask.state == "phase" and rows[1].cells.status:GetText():find("merged before", 1, true) and not rows[1].cells.tick:IsShown()
+            and rows[2].cells.status:GetText():find("imported before", 1, true) and not rows[2].cells.tick:IsShown() and win.import:GetText() == "Import 0",
+            "phase: what was imported or merged before is not ticked again")
+
+        -- nobody answers
+        win.all:GetScript("OnClick")(win.all)
+        PRINTED = {}
+        win.import:GetScript("OnClick")(win.import)
+        FlushTimers()
+        MAIL = {}
+        Wait(25)
+        NS.ShareTick()
+        FlushTimers()
+        Check(ask.busy == nil and #MAIL == 0 and rows[1].cells.status:GetText():find("no answer", 1, true) and rows[2].cells.status:GetText():find("not asked", 1, true)
+            and Printed("0 imported, 0 merged, 2 failed."), "phase: with no answer for one, the rest are not waited for")
+        win:Hide()
+
+        -- my own phase link
+        MAIL = {}
+        NS.ShareLinkClicked("addon:LootLedger:share:.:" .. pkey)
+        FlushTimers()
+        Check(#MAIL == 0 and not win:IsShown() and NS.ViewGroup() == g, "phase: my own phase link opens that group")
+
+        NS.UnmergeRun(run, 1)
+        NS.DeleteRun(new)
+    end
+
     -- as it was
     NS.DeleteRun(again)
     NS.DeleteRun(other)

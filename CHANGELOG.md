@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.90.0
+
+/reload is enough if you have restarted the game since 0.88.0. Sender and receiver both need 0.90.0 for a phase link.
+
+- **A whole phase in one link.** In a raid group's session list, shift-click the **Summary** line while typing in chat, or pick it and press **Link in chat**. The link is for the phase the summary is showing: the current one, an older one, or all phases.
+- **Clicking a phase link** opens the import window on the list of that phase's sessions: date, name, raid or dungeon, drops. Tick the ones you want and press **Import**. They are fetched and imported one after another, and each line says how it went.
+- **What is ticked to begin with:** everything you don't have yet. A session you imported or merged before is left unticked.
+- **Raids you have a session of yourself are merged into it**, as with a single session's link (the lockout number, or the kills and drops). The list says which ones up front. **Where they differ keep** applies to all of them. Each merge can be undone from that session's right-click menu.
+- **Dungeons are always sessions of their own.**
+- **Right-click a line to look that session over first**, in the same view a single session's link opens. **Back to the list** returns without importing it.
+- New sessions get the tag picked at the bottom; your group with the same name as the sender's is picked for you.
+- Clicking the link again later asks for the list afresh, so sessions added since show up.
+- If the sender doesn't answer for one session, the rest are not waited for. Press Import again when they are back.
+
 ## 0.89.0
 
 /reload is enough if you have restarted the game since 0.88.0. Sender and receiver both need 0.89.0: a session sent from 0.89.0 can't be read by 0.88.0, which says to update.

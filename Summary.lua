@@ -455,6 +455,12 @@ function NS.SummaryPane(parent, width, height)
         self:Refresh()
     end
 
+    -- The phase on screen: its place in the group's phases, nil for all of them.
+    function s:PhaseShown()
+        if not self.g then return nil end
+        return (PhaseIndex())
+    end
+
     function s:Refresh()
         local g = self.g
         if not g then return end

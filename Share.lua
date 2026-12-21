@@ -11,9 +11,13 @@
 -- A session can only be asked for by its key (run.share), and it has one only
 -- once its owner has linked it.
 --
+-- A phase is linked the same way. Its key (on the phase, or on the group for
+-- all phases) is answered with the list of its sessions, each with its own
+-- key; the ones the other player ticks are then asked for one after another.
+--
 -- Messages (prefix LootLedgerShare, whispered, tab-separated, first field the
 -- version):
---   1 Q key            send me that session
+--   1 Q key            send me that session, or that phase's list
 --   1 N key            I don't have it (any more)
 --   1 D key i n data   piece i of n
 --
@@ -90,7 +94,13 @@ local ENTRY = {
     { "moved", "p" }, { "os", "b" }, { "hand", "b" }, { "wait", "b" }, { "inst", "t" },
     { "note", "s", 80 }, { "rolls", "L", ROLL }, { "passed", "P" },
 }
-local LIMIT = { also = 20, names = 600, items = 5000, texts = 2000, bosses = 300, loot = 6000, list = 120 }
+local LIMIT = { also = 20, names = 600, items = 5000, texts = 2000, bosses = 300, loot = 6000, list = 120, sessions = 400 }
+-- A phase: what it is, and its sessions by their keys
+local PHASE = { { "group", "s", 60 }, { "phase", "s", 60 }, { "from", "n" }, { "to", "n" } }
+local PSESSION = {
+    { "key", "s", 12 }, { "name", "s", 160 }, { "start", "n" }, { "kind", "s", 12 }, { "drops", "n" }, { "kills", "n" },
+    { "lock", "n" }, { "map", "n" }, { "last", "n" }, { "inst", "s", 80 },
+}
 
 -- Text as it may be sent and shown: no escape codes, nothing unprintable.
 local function Clean(s, max)
@@ -438,6 +448,12 @@ local function NewKey()
     for _, r in ipairs(NS.AllRuns()) do
         if r.share then taken[r.share] = true end
     end
+    for _, g in ipairs(NS.Groups()) do
+        if g.share then taken[g.share] = true end
+        for _, p in ipairs(g.phases or {}) do
+            if p.share then taken[p.share] = true end
+        end
+    end
     local key
     repeat
         key = ""
@@ -469,13 +485,95 @@ local function ActiveChat()
     return ok and box or nil
 end
 
+-- A group's sessions in one phase (index nil: in all of them), oldest first.
+function NS.PhaseSessions(g, index)
+    local out = {}
+    for _, r in ipairs(NS.PhaseRuns(g, index)) do
+        if not r.test and not r.draft then out[#out + 1] = r end
+    end
+    return out
+end
+
+local function PhaseName(g, index)
+    local p = index and NS.Phases(g)[index]
+    return p and p.name or "all phases"
+end
+
+-- A phase as text: the list of its sessions. Each gets its key here, so that
+-- it can be asked for.
+function NS.PackPhase(g, index)
+    local phases = NS.Phases(g)
+    local w = { names = {}, nameAt = {}, items = {}, itemAt = {}, texts = {}, textAt = {} }
+    local out = { "LLP", ("%d"):format(FORMAT) }
+    PutRecord(w, out, PHASE, { group = g.name, phase = PhaseName(g, index),
+        from = index and phases[index] and phases[index].t or nil, to = index and phases[index + 1] and phases[index + 1].t or nil })
+    local list = {}
+    for _, r in ipairs(NS.PhaseSessions(g, index)) do
+        r.share = r.share or NewKey()
+        list[#list + 1] = { key = r.share, name = NS.RunName(r), start = r.start, kind = r.kind, drops = #r.loot, kills = #r.bosses,
+            lock = r.lock or (r.from and r.from.lock) or nil, map = r.map, last = r.last, inst = r.inst }
+    end
+    PutList(w, out, PSESSION, list, LIMIT.sessions)
+    return table.concat(out, "\t")
+end
+
+local function ReadPhase(text)
+    local r = { tok = {}, i = 0, names = {}, items = {}, texts = {} }
+    for part in (text .. "\t"):gmatch("(.-)\t") do r.tok[#r.tok + 1] = part end
+    if Next(r) ~= "LLP" then Bad("not a phase") end
+    if NextNumber(r) > FORMAT then Bad("newer") end
+    local head = GetRecord(r, PHASE)
+    local runs = GetList(r, PSESSION, LIMIT.sessions)
+    for _, x in ipairs(runs) do
+        if not (x.key and x.key:match("^%w+$") and x.start and x.start > 0) then Bad("session") end
+        x.name, x.kind = x.name or "?", x.kind == "raid" and "raid" or "party"
+        x.drops, x.kills = x.drops or 0, x.kills or 0
+    end
+    return { group = head.group or "?", phase = head.phase or "?", from = head.from, to = head.to, runs = runs }
+end
+
+-- The phase a text holds, or nil and why not.
+function NS.UnpackPhase(text)
+    if type(text) ~= "string" then return nil, "bad" end
+    local ok, phase = pcall(ReadPhase, text)
+    if ok and type(phase) == "table" then return phase end
+    return nil, phase == "newer" and "newer" or "bad"
+end
+
+-- What goes in the chat line for a phase; nil when it has no session.
+function NS.PhaseLinkText(g, index)
+    local n = #NS.PhaseSessions(g, index)
+    if n == 0 then return nil end
+    local holder = index and NS.Phases(g)[index] or g
+    holder.share = holder.share or NewKey()
+    local title = ("%s, %s, %d session%s"):format(g.name, PhaseName(g, index), n, n == 1 and "" or "s")
+    return ("[LootLedger: %s - %s]"):format((title:gsub("[%[%]|%c]", " ")), holder.share)
+end
+
+local InsertText
+
 -- Puts a session's link in the chat line being typed. onlyOpen: only when one
 -- is being typed (a shift-click); otherwise a chat line is opened for it.
 -- True when it went in.
 function NS.LinkRun(run, onlyOpen)
     if not run or run.draft then return false end
     if onlyOpen and not ActiveChat() then return false end
-    local text = NS.RunLinkText(run)
+    return InsertText(NS.RunLinkText(run), onlyOpen)
+end
+
+-- The same for a group's phase (index nil: all its phases).
+function NS.LinkPhase(g, index, onlyOpen)
+    if not g or g.pickup then return false end
+    if onlyOpen and not ActiveChat() then return false end
+    local text = NS.PhaseLinkText(g, index)
+    if not text then
+        NS.Print(("%s has no sessions in %s to link."):format(g.name, PhaseName(g, index)))
+        return false
+    end
+    return InsertText(text, onlyOpen)
+end
+
+function InsertText(text, onlyOpen)
     local insert = ChatEdit_InsertLink or (ChatFrameUtil and ChatFrameUtil.InsertLink)
     if type(insert) == "function" then
         local ok, done = pcall(insert, text)
@@ -621,15 +719,33 @@ local function RunWithKey(key)
 end
 
 -- Somebody clicked a link of mine.
+local function PhaseWithKey(key)
+    for _, g in ipairs(NS.Groups()) do
+        if g.share == key then return g, nil end
+        for i, p in ipairs(g.phases or {}) do
+            if p.share == key then return g, i end
+        end
+    end
+end
+
 local function Answer(sender, key)
     local run = RunWithKey(key)
-    if not run then
+    local text, title
+    if run then
+        text, title = NS.PackRun(run), RunTitle(run)
+    else
+        local g, index = PhaseWithKey(key)
+        if g then
+            text, title = NS.PackPhase(g, index), ("the session list of %s, %s"):format(g.name, PhaseName(g, index))
+        end
+    end
+    if not text then
         Queue(sender, table.concat({ PROTO, "N", key }, "\t"))
         return
     end
     local job = sender .. "\t" .. key
     if jobs[job] or jobCount >= MAX_JOBS then return end
-    local parts = Pieces(NS.PackRun(run))
+    local parts = Pieces(text)
     if #parts > MAX_PARTS then
         Queue(sender, table.concat({ PROTO, "N", key }, "\t"))
         return
@@ -639,7 +755,7 @@ local function Answer(sender, key)
     for i, data in ipairs(parts) do
         Queue(sender, table.concat({ PROTO, "D", key, i, #parts, data }, "\t"), job, i == #parts)
     end
-    NS.Print(("Sending %s to %s."):format(RunTitle(run), NS.Name(sender) or sender))
+    NS.Print(("Sending %s to %s."):format(title, NS.Name(sender) or sender))
 end
 
 ---------------------------------------------------------
@@ -899,8 +1015,14 @@ end
 local win
 local asks = {}     -- key -> { from, name, key, parts, got, n, state, why, run, group, mode, keep }
 local shown         -- the one in the window
+-- A phase's ask has state "phase" and .phase = { group, phase, runs = { session } }.
+-- Each session of the list: { key, name, start, kind, drops, kills, lock, map,
+-- on = ticked, plan, done = what became of it, result }. One being fetched for
+-- it is an ask of its own with .parent (the phase's ask) and .entry (its line);
+-- .auto when it is imported as soon as it is in, without being looked at.
 
 local Render
+local AutoFailed
 
 -- late: nothing came in time. What did come is kept: the other side may only
 -- be held up (a boss fight stops every addon message), and goes on after it.
@@ -909,6 +1031,7 @@ local function Fail(ask, why, late)
     ask.state, ask.why, ask.late = "fail", why, late or nil
     if not late then ask.parts, ask.got = {}, 0 end
     if shown == ask then Render() end
+    if ask.auto and ask.parent then AutoFailed(ask, late) end
 end
 
 local function Clock() return (GetTime and GetTime()) or NS.Now() end
@@ -975,6 +1098,53 @@ local function Modes(ask)
     return items
 end
 
+-- Settles how a session that has arrived is imported: ask.earlier, ask.match
+-- and ask.mode (what was picked, when it is still on offer).
+local function Decide(ask)
+    ask.earlier = Earlier(ask)
+    ask.match, ask.matchWhy = nil, nil
+    if not ask.earlier then ask.match, ask.matchWhy = Match(ask.run) end
+    local modes, mode = Modes(ask), nil
+    for _, item in ipairs(modes) do
+        if item.value == ask.mode then mode = ask.mode end
+    end
+    ask.mode = mode or modes[1].value
+    return modes
+end
+
+-- What importing one session of a phase's list would be, going by the list
+-- alone: "replace" (imported before), "again" (merged before), "merge" (a raid
+-- with the lockout number of one of mine), "maybe" (a raid of mine in the same
+-- place at the same time, with no lockout number on one side to settle it: the
+-- kills and drops do, once it is here) or "new".
+local function PlanOf(ask, x)
+    for _, r in ipairs(NS.AllRuns()) do
+        if r.from and r.from.key == x.key and r.from.who == ask.name then return "replace" end
+    end
+    local plan = "new"
+    for _, r in ipairs(NS.AllRuns()) do
+        for _, m in ipairs(r.merged or {}) do
+            if m.who == ask.name and m.key == x.key then return "again" end
+        end
+        local place
+        if r.map and x.map then place = r.map == x.map else place = r.inst == x.inst end
+        if x.kind == "raid" and r.kind == "raid" and not r.test and not r.also and place then
+            local lock = LockOf(r)
+            if lock and x.lock then
+                if lock == x.lock then plan = "merge" end
+            elseif plan == "new" and x.start <= (r.last or r.start) and r.start <= (x.last or x.start) then
+                plan = "maybe"
+            end
+        end
+    end
+    return plan
+end
+
+local PLAN_TEXT = {
+    new = "new", merge = "|cffffb040a raid you have: merges into it|r", maybe = "|cffffb040may be a raid you have: merges if it is|r",
+    again = "|cff888888merged before|r", replace = "|cff888888imported before|r",
+}
+
 local KEEP = { { value = "mine", label = "mine" }, { value = "theirs", label = "theirs" } }
 
 local function TagItems()
@@ -998,9 +1168,56 @@ local WHAT = { who = "who got it", how = "how it was won", mark = "its mark", sp
 
 local function Plural(n, one, many) return ("%d %s"):format(n, n == 1 and one or many) end
 
+-- A phase: its sessions with a tick box each.
+local function RenderPhase(f, ask)
+    local phase = ask.phase
+    f.grid:Hide()
+    f.status:Hide()
+    f.again:Hide()
+    f.mode:Hide()
+    f.modeLabel:Hide()
+    f.back:Hide()
+    f.list:Show()
+    f.all:Show()
+    f.none:Show()
+    f.tag:Show()
+    f.tagLabel:Show()
+    local drops, ticked, merges = 0, 0, false
+    for _, x in ipairs(phase.runs) do
+        if not x.done then x.plan = PlanOf(ask, x) end
+        drops = drops + x.drops
+        if x.on then
+            ticked = ticked + 1
+            if x.plan == "merge" or x.plan == "maybe" or x.plan == "again" then merges = true end
+        end
+    end
+    f.head:SetText(("%s sent: |cffffffff%s, %s|r"):format(Colored(ask.name, nil), phase.group, phase.phase))
+    f.info:SetText(("%d sessions, %d drops. Tick the ones to import. Right-click one to look it over first."):format(#phase.runs, drops))
+    f.warn:SetText(merges and "|cffffb040A raid you have a session of yourself is merged into it: what you lack is added. Undo is in that session's right-click menu.|r" or "")
+    f.plan = nil
+    f.keep:SetShown(merges)
+    f.keepLabel:SetShown(merges)
+    f.import:Show()
+    f.import:SetText(ask.busy and "Importing..." or ("Import %d"):format(ticked))
+    f.import:SetEnabled(not ask.busy and ticked > 0)
+    f.list.selected = nil
+    f.list:SetData(phase.runs)
+    f.tag:Refresh()
+    f.keep:Refresh()
+end
+
 function Render()
     local f, ask = win, shown
     if not (f and ask) then return end
+    if ask.state == "phase" then
+        RenderPhase(f, ask)
+        return
+    end
+    f.list:Hide()
+    f.all:Hide()
+    f.none:Hide()
+    f.back:SetShown(ask.parent ~= nil and ask.parent.state == "phase")
+    f.import:SetEnabled(true)
     local run = ask.state == "ready" and ask.run or nil
     f.grid:SetShown(run ~= nil)
     f.status:SetShown(run == nil)
@@ -1037,16 +1254,8 @@ function Render()
     f.info:SetText(info)
 
     -- what it can be imported as
-    ask.earlier = Earlier(ask)
-    ask.match, ask.matchWhy = nil, nil
-    if not ask.earlier then ask.match, ask.matchWhy = Match(run) end
-    local modes, mode = Modes(ask), nil
-    for _, item in ipairs(modes) do
-        if item.value == ask.mode then mode = ask.mode end
-    end
-    mode = mode or modes[1].value
-    ask.mode = mode
-    local match = ask.match
+    local modes = Decide(ask)
+    local mode, match = ask.mode, ask.match
     local whose = match and (match.from and ("the session from " .. tostring(match.from.who)) or "your session") or nil
     local warn
     if mode == "replace" then
@@ -1101,12 +1310,66 @@ local function PlanTip(self)
     GameTooltip:Show()
 end
 
+local Step, Look
+
+-- A line of a phase's list.
+local function SessionCells(row)
+    if row.cells then return row.cells end
+    local c = {}
+    local function Cell(x, w, font)
+        local fs = UI.Text(row, "", font or "GameFontHighlight")
+        fs:SetPoint("LEFT", row, "LEFT", x, 0)
+        fs:SetWidth(w)
+        fs:SetWordWrap(false)
+        return fs
+    end
+    c.box = row:CreateTexture(nil, "ARTWORK")
+    c.box:SetSize(18, 18)
+    c.box:SetPoint("LEFT", 2, 0)
+    c.box:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
+    c.tick = row:CreateTexture(nil, "OVERLAY")
+    c.tick:SetSize(18, 18)
+    c.tick:SetPoint("LEFT", 2, 0)
+    c.tick:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+    c.date = Cell(26, 100)
+    c.name = Cell(130, 260)
+    c.kind = Cell(396, 64)
+    c.drops = Cell(464, 70)
+    c.status = Cell(540, GRID_W - 540 - 20, "GameFontHighlightSmall")
+    row:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Click to tick.")
+        GameTooltip:AddLine("Right-click to look it over.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    row.cells = c
+    return c
+end
+
+local RESULT_HEX = { imported = "|cff40ff40", merged = "|cff40ff40", failed = "|cffff5555" }
+
+local function RenderSession(row, x)
+    UI.RenderRow(row, "")
+    local c = SessionCells(row)
+    c.tick:SetShown(x.on == true)
+    c.date:SetText(date("%d %b %H:%M", x.start))
+    c.name:SetText(x.name)
+    c.kind:SetText(x.kind == "raid" and "Raid" or "Dungeon")
+    c.drops:SetText(("%d drops"):format(x.drops))
+    if x.done then
+        c.status:SetText((RESULT_HEX[x.result] or "|cffffffff") .. x.done .. "|r")
+    else
+        c.status:SetText(PLAN_TEXT[x.plan] or "")
+    end
+end
+
 local function Window()
     if win then return win end
     local f = UI.Window({ name = "LootLedgerImport", title = "Session from another player", width = GRID_W + 36, height = 400 })
     f.head = UI.Text(f.body, "", "GameFontNormal")
     f.head:SetPoint("TOPLEFT", 0, 0)
-    f.head:SetWidth(GRID_W)
+    f.head:SetWidth(GRID_W - 150)
     f.head:SetWordWrap(false)
     f.info = UI.Text(f.body, "", "GameFontHighlightSmall")
     f.info:SetPoint("TOPLEFT", 0, -18)
@@ -1173,6 +1436,43 @@ local function Window()
         Render()
     end)
     f.keep:SetPoint("LEFT", f.keepLabel, "RIGHT", 8, 0)
+    -- a phase: its sessions, where the grid is for one session
+    f.list = UI.List(f.body, GRID_W, 20, math.floor((f.grid:GetHeight() - 4) / 20), RenderSession, function(list, x, mouse)
+        list.selected = nil
+        local ask = shown
+        if not (ask and ask.state == "phase") or ask.busy then
+            list:Update()
+            return
+        end
+        if mouse == "RightButton" then
+            Look(ask, x)
+            return
+        end
+        x.on = not x.on
+        if x.on then x.done, x.result = nil, nil end
+        Render()
+    end)
+    f.list:SetPoint("TOPLEFT", 0, -86)
+    f.list:Hide()
+    local function TickAll(on)
+        local ask = shown
+        if not (ask and ask.state == "phase") or ask.busy then return end
+        for _, x in ipairs(ask.phase.runs) do
+            x.on = on
+            if on then x.done, x.result = nil, nil end
+        end
+        Render()
+    end
+    f.all = UI.Button(f.body, "All", 50, 24, function() TickAll(true) end)
+    f.all:SetPoint("BOTTOMLEFT", 0, 0)
+    f.none = UI.Button(f.body, "None", 50, 24, function() TickAll(false) end)
+    f.none:SetPoint("LEFT", f.all, "RIGHT", 6, 0)
+    f.back = UI.Button(f.body, "Back to the list", 140, 22, function()
+        local ask = shown
+        if ask and ask.parent and Look then Look(ask.parent) end
+    end)
+    f.back:SetPoint("TOPRIGHT", 0, 4)
+    f.back:Hide()
     f:SetHeight(44 + 86 + f.grid:GetHeight() + 14 + 24 + 16)
     if NS.NoteThemeFonts then NS.NoteThemeFonts() end
     win = f
@@ -1193,16 +1493,21 @@ function NS.ShareAsk(from, key, title)
     local name = NS.Name(from) or from
     if name == NS.Me() then
         local run = RunWithKey(key)
+        local g = not run and PhaseWithKey(key) or nil
         if run and NS.ShowRun then
             NS.ShowRun(run)
+        elseif g then
+            NS.ShowHistory("loot")
+            NS.SetViewGroup(g.id, true)
         else
             NS.Print("That link is your own, and the session it was for is gone.")
         end
         return
     end
     local ask = asks[key]
-    if ask and ask.name == name and (ask.state == "wait" or ask.state == "ready") then
-        Show(ask)
+    -- (a phase's list is asked for afresh, unless it is being imported: it may have grown)
+    if ask and ask.name == name and (ask.state == "wait" or ask.state == "ready" or (ask.state == "phase" and ask.busy)) then
+        Show(ask.auto and ask.parent or ask)
         return
     end
     if Lockdown() then
@@ -1228,11 +1533,33 @@ local function Part(sender, key, i, n, data)
     ask.got = ask.got + 1
     if ask.got < n then
         Watch(ask)
+        if ask.auto and ask.entry then
+            ask.entry.done = ("receiving: %d of %d"):format(ask.got, n)
+            if shown == ask.parent then Render() end
+        end
         if shown == ask then Render() end
         return
     end
-    local run, why = NS.UnpackRun(table.concat(ask.parts))
+    local text = table.concat(ask.parts)
     ask.parts = {}
+    if text:sub(1, 4) == "LLP\t" then
+        local phase, bad = NS.UnpackPhase(text)
+        if not phase or ask.parent then
+            Fail(ask, bad == "newer" and ("%s has a newer LootLedger. Update yours to read this."):format(ask.name)
+                or ("What %s sent could not be read."):format(ask.name))
+            return
+        end
+        local g = NS.GroupNamed(phase.group)
+        ask.state, ask.phase, ask.group, ask.keep = "phase", phase, g and g.id or NS.PICKUP, "mine"
+        -- ticked to begin with: what is new here
+        for _, x in ipairs(phase.runs) do
+            x.plan = PlanOf(ask, x)
+            x.on = x.plan == "new" or x.plan == "merge" or x.plan == "maybe"
+        end
+        if shown == ask then Render() end
+        return
+    end
+    local run, why = NS.UnpackRun(text)
     if not run then
         Fail(ask, why == "newer" and ("%s has a newer LootLedger. Update yours to read this session."):format(ask.name)
             or ("What %s sent could not be read."):format(ask.name))
@@ -1242,7 +1569,12 @@ local function Part(sender, key, i, n, data)
     local g = run.tag and NS.GroupNamed(run.tag) or nil
     ask.state, ask.run, ask.group = "ready", run, g and g.id or NS.PICKUP
     ask.mode, ask.keep = nil, "mine"
-    if shown == ask then Render() end
+    if ask.parent then ask.group, ask.keep = ask.parent.group, ask.parent.keep end
+    if ask.auto then
+        NS.ShareAuto(ask)
+    elseif shown == ask then
+        Render()
+    end
 end
 
 local function OnAddon(prefix, text, _, sender)
@@ -1306,27 +1638,144 @@ function NS.ImportRun(run, who, key, groupId)
     return run, old ~= nil
 end
 
--- The Import button: a session of its own, or merged into the same raid.
-function NS.ShareImport()
-    local ask = shown
-    if not (ask and ask.state == "ready" and ask.run) then return end
+-- Does what the window offers for a session that has arrived (ask.mode).
+-- Returns the session it is in now, a few words for a list, and "merged" or
+-- "imported". quiet: no chat line.
+local function Apply(ask, quiet)
     local sent, title = ask.run, RunTitle(ask.run)
-    local run
+    local run, word, result
     if ask.mode == "merge" and ask.match and NS.CurrentRun() ~= ask.match then
         run = ask.match
         local m = NS.MergeRun(run, sent, ask.name, ask.key, ask.keep)
-        NS.Print(("%s from %s merged into %s: %s and %s added, %s changed to theirs."):format(title, ask.name,
-            run.from and ("the session from " .. tostring(run.from.who)) or "your session",
-            Plural(m.added, "drop", "drops"), Plural(m.kills, "kill", "kills"), Plural(m.changed, "drop", "drops")))
+        word, result = ("merged: %d added, %d changed"):format(m.added, m.changed), "merged"
+        if not quiet then
+            NS.Print(("%s from %s merged into %s: %s and %s added, %s changed to theirs."):format(title, ask.name,
+                run.from and ("the session from " .. tostring(run.from.who)) or "your session",
+                Plural(m.added, "drop", "drops"), Plural(m.kills, "kill", "kills"), Plural(m.changed, "drop", "drops")))
+        end
     else
         local again
         run, again = NS.ImportRun(sent, ask.name, ask.key, ask.group)
-        local g = NS.Group(run.group)
-        NS.Print(("%s from %s %s: %d drops, %s."):format(title, ask.name, again and "imported again" or "imported", #run.loot,
-            (g and not g.pickup) and ("tagged as " .. g.name) or "no group tag"))
+        word, result = again and "imported again" or "imported", "imported"
+        if not quiet then
+            local g = NS.Group(run.group)
+            NS.Print(("%s from %s %s: %d drops, %s."):format(title, ask.name, word, #run.loot,
+                (g and not g.pickup) and ("tagged as " .. g.name) or "no group tag"))
+        end
     end
     ask.state, ask.run = "done", nil
     asks[ask.key] = nil
+    return run, word, result
+end
+
+-- A phase's ticked sessions are fetched and imported one after another.
+local function Finish(parent)
+    parent.busy, parent.queue = nil, nil
+    local n = { imported = 0, merged = 0, failed = 0 }
+    for _, x in ipairs(parent.phase.runs) do
+        if x.result and x.batch then
+            n[x.result] = (n[x.result] or 0) + 1
+            x.batch = nil
+        end
+    end
+    NS.Print(("%s, %s from %s: %d imported, %d merged, %d failed."):format(parent.phase.group, parent.phase.phase, parent.name,
+        n.imported, n.merged, n.failed))
+    if shown == parent then Render() end
+end
+
+function Step(parent)
+    local x = table.remove(parent.queue, 1)
+    if not x then
+        Finish(parent)
+        return
+    end
+    local child = { from = parent.from, name = parent.name, key = x.key, parent = parent, entry = x, auto = true, title = x.name }
+    asks[x.key] = child
+    parent.busy = child
+    x.done, x.result = "asking", nil
+    Send(child)
+    if shown == parent then Render() end
+end
+
+-- One of them is in: imported as the window would offer it. A raid whose
+-- session here is being recorded right now is left for later.
+function NS.ShareAuto(child)
+    local parent, x = child.parent, child.entry
+    Decide(child)
+    if child.match and NS.CurrentRun() == child.match then
+        x.done, x.result = "left: your session of it is being recorded", "failed"
+        child.state, child.run = "done", nil
+        asks[child.key] = nil
+    else
+        -- one imported before stays under the tag it has now
+        if child.earlier then child.group = child.earlier.group end
+        local _, word, result = Apply(child, true)
+        x.done, x.result = word, result
+    end
+    x.on = false
+    if parent.busy == child then
+        Step(parent)
+    elseif shown == parent then
+        Render()
+    end
+end
+
+function AutoFailed(child, late)
+    local parent, x = child.parent, child.entry
+    local silent = late and child.got == 0
+    x.done, x.result = silent and "no answer" or "failed", "failed"
+    if parent.busy ~= child then return end
+    -- nobody there: the rest would each wait as long
+    if silent then
+        for _, rest in ipairs(parent.queue) do rest.done, rest.result = "not asked", "failed" end
+        parent.queue = {}
+    end
+    Step(parent)
+end
+
+-- One session of a phase's list, to look over before importing it; with no
+-- session given, back to the list.
+function Look(parent, x)
+    if not x then
+        Show(parent)
+        return
+    end
+    if parent.busy then return end
+    local child = asks[x.key]
+    if not (child and child.parent == parent and not child.auto and (child.state == "wait" or child.state == "ready")) then
+        child = { from = parent.from, name = parent.name, key = x.key, parent = parent, entry = x, title = x.name }
+        asks[x.key] = child
+        Send(child)
+    end
+    Show(child)
+end
+
+-- The Import button. One session: a session of its own, or merged into the
+-- same raid. A phase: every ticked session, one after another.
+function NS.ShareImport()
+    local ask = shown
+    if not ask then return end
+    if ask.state == "phase" then
+        if ask.busy then return end
+        ask.queue = {}
+        for _, x in ipairs(ask.phase.runs) do
+            if x.on then
+                x.batch = true
+                x.done, x.result = "waiting", nil
+                ask.queue[#ask.queue + 1] = x
+            end
+        end
+        if #ask.queue > 0 then Step(ask) end
+        return
+    end
+    if not (ask.state == "ready" and ask.run) then return end
+    local parent, x = ask.parent, ask.entry
+    local run, word, result = Apply(ask)
+    if parent and parent.state == "phase" then
+        if x then x.done, x.result, x.on = word, result, false end
+        Show(parent)
+        return run
+    end
     shown = nil
     if win then win:Hide() end
     if NS.ShowRun then NS.ShowRun(run) end
