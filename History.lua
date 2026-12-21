@@ -348,7 +348,7 @@ end
 -- A session is tagged with a raid group, or with none: then it is a pick-up
 -- run. It can have a note as well.
 local function RunMenu(run)
-    local items = { { value = "copy", label = "Copy this run as a table" } }
+    local items = { { value = "copy", label = "Copy this run as a table" }, { value = "link", label = "Link in chat" } }
     for _, g in ipairs(NS.AllGroups()) do
         if g.id ~= run.group and not g.pickup then items[#items + 1] = { value = g.id, label = "Tag as " .. g.name } end
     end
@@ -366,6 +366,8 @@ local function RunMenu(run)
     UI.OpenMenu(AtCursor(), items, nil, function(v)
         if v == "copy" then
             NS.ShowExport({ run }, nil, NS.RunName(run))
+        elseif v == "link" then
+            NS.LinkRun(run)
         elseif v == "note" then
             EditNote({ run })
         elseif v == "nonote" then
@@ -733,7 +735,11 @@ local function RenderRun(row, run)
                 GameTooltip:AddLine("Lockout " .. r.lock, 0.6, 0.6, 0.6)
             end
             if r.char then GameTooltip:AddLine("Recorded on " .. r.char, 0.6, 0.6, 0.6) end
+            if r.from then
+                GameTooltip:AddLine(("Imported from %s, %s"):format(tostring(r.from.who), date("%d %b %Y", r.from.t or r.start)), 0.4, 0.8, 1)
+            end
             GameTooltip:AddLine("Right-click for options", 0.6, 0.6, 0.6)
+            GameTooltip:AddLine("Shift-click while typing in chat to link it", 0.6, 0.6, 0.6)
             GameTooltip:AddLine("Shift-click another to select them all,", 0.6, 0.6, 0.6)
             GameTooltip:AddLine("Ctrl-click to add one: then right-click", 0.6, 0.6, 0.6)
             GameTooltip:Show()
@@ -1151,6 +1157,10 @@ local function Build()
         end
         if mouse == "RightButton" then
             PickOnly(run)
+        elseif IsShiftKeyDown() and NS.LinkRun(run, true) then
+            -- a chat line is being typed: the session's link goes in it
+            list.selected = selected
+            return
         else
             run = PickClick(list, run) or run
         end
@@ -1214,6 +1224,21 @@ local function Build()
     -- an inspect of everyone in the party or raid (Gear.lua)
     local scan = NS.ScanButton(body, 100)
     scan:SetPoint("RIGHT", copy, "LEFT", -8, 0)
+    -- the session as a link another LootLedger user can import from (Share.lua)
+    do
+        local link = UI.Button(body, "Link in chat", 100, 24, function()
+            if selected and not selected.draft then NS.LinkRun(selected) end
+        end)
+        link:SetPoint("RIGHT", scan, "LEFT", -8, 0)
+        link:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine("Click to link this session in chat.")
+            GameTooltip:AddLine("A LootLedger user clicks the link to import it.", 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        link:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        NS.linkButton = link
+    end
 
     frame:HookScript("OnShow", function()
         ShowTab(tab) -- the accent colour follows the look
@@ -1334,6 +1359,17 @@ function NS.OpenPlanned(occ)
         local nextRow = PlanRow(g)
         selected = FocusRow(g, nextRow) or nextRow
     end
+    NS.RefreshHistory()
+end
+
+-- The loot history on one session, wherever it is filed.
+function NS.ShowRun(run)
+    if not run or run.draft then return end
+    NS.ShowHistory("loot")
+    NS.SetViewGroup(run.group, true)
+    PickOnly(run)
+    selected = run
+    Reveal(run)
     NS.RefreshHistory()
 end
 

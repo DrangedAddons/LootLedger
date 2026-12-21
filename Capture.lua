@@ -776,7 +776,7 @@ end
 function NS.RefileRecent()
     local now, n = NS.Now(), 0
     for _, r in ipairs(NS.AllRuns()) do
-        if not r.test and (r == run or now - (r.last or r.start or 0) < RAID_GAP) then n = n + Refile(r) end
+        if not r.test and not r.from and (r == run or now - (r.last or r.start or 0) < RAID_GAP) then n = n + Refile(r) end
     end
     if n > 0 then
         Say(("%d drop%s moved from Trash to the boss: the loot lists were read again."):format(n, n == 1 and "" or "s"))

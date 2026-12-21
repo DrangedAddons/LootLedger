@@ -151,7 +151,7 @@ LootLedgerDB = { runs = {
 } }
 local NS = LoadAddon(ADDON_DIR, "LootLedger", { "Theme.lua", "Widgets.lua", "Window.lua", "Core.lua",
     "Plan.lua", "Lookup.lua", "Portrait.lua", "Encounters.lua", "Order.lua", "ArtData.lua", "Buffs.lua", "Capture.lua", "Gargul.lua", "Export.lua", "Grid.lua", "Members.lua", "Compare.lua", "Calendar.lua",
-    "Summary.lua", "Rolls.lua", "Gear.lua", "DeathRoll.lua", "History.lua", "Recent.lua", "Config.lua" })
+    "Summary.lua", "Rolls.lua", "Gear.lua", "DeathRoll.lua", "History.lua", "Recent.lua", "Share.lua", "Config.lua" })
 -- The checks up to "the instance's own boss order" lay sessions out the way an
 -- instance the game's table doesn't have is: bosses in kill order, nothing listed
 -- as not killed. The table is put back there.
@@ -7238,6 +7238,320 @@ end)()
     FlushTimers()
     Check(#NS.PhaseLoot("Hista One") == 0, "phase loot: gone with its sessions")
     SENT, SAID, PRINTED = {}, {}, {}
+end)()
+
+---------------------------------------------------------
+--  A session sent to another LootLedger user (Share.lua)
+---------------------------------------------------------
+;(function()
+    local wasChat, wasInsert, wasActive, wasOpen, wasShift = C_ChatInfo, ChatEdit_InsertLink, ChatEdit_GetActiveWindow, ChatFrame_OpenChat, IsShiftKeyDown
+    local wasGroupDays = LootLedgerDB.groupDays
+    LootLedgerDB.groupDays = false
+    local MAIL, RESULTS, LOCKED = {}, {}, false
+    C_ChatInfo = {
+        SendAddonMessage = function(prefix, msg, channel, to)
+            local res = table.remove(RESULTS, 1)
+            if res == nil or res == 0 then MAIL[#MAIL + 1] = { prefix = prefix, msg = msg, channel = channel, to = to } end
+            return res
+        end,
+        RegisterAddonMessagePrefix = function() end,
+        InChatMessagingLockdown = function() return LOCKED end,
+    }
+    local TYPED, ACTIVE, OPENED = {}, nil, {}
+    function ChatEdit_GetActiveWindow() return ACTIVE end
+    function ChatEdit_InsertLink(text)
+        if not ACTIVE then return false end
+        TYPED[#TYPED + 1] = text
+        return true
+    end
+    function ChatFrame_OpenChat(text) OPENED[#OPENED + 1] = text end
+    local function From(who, msg) FireEvent("CHAT_MSG_ADDON", "LootLedgerShare", msg, "WHISPER", who) end
+    local function Printed(text)
+        for _, line in ipairs(PRINTED) do
+            if line:find(text, 1, true) then return true end
+        end
+        return false
+    end
+
+    -- a raid night to send
+    NOW = NOW + 86400
+    local g = NS.NewGroup("Share Team")
+    local run = NS.NewRun({ group = g.id, inst = "Hyjal Summit", map = 2981, kind = "raid" })
+    run.roster = { ["Ann One"] = "MAGE", ["Bea Two"] = "PRIEST", ["Cid Three"] = false, [NS.Me()] = "DRUID" }
+    run.bosses[1] = { id = 3337, name = "Bandalar, Summit Guardian", t = NOW + 600 }
+    run.bosses[2] = { name = "Old Gloomlurker", t = NOW + 1200, lone = true, npc = 250070, rare = true }
+    run.note = "second group"
+    run.lock, run.reset, run.guids = 777, NOW + 9999, { ["Creature-0-1-2981-1-250081-00"] = 1 }
+    local won = { t = NOW + 610, item = 278215, link = "|cnIQ4:|Hitem:278215::::::::60:1484:::::::::|h[Drape of the Black Thorn]|h|r", q = 4, n = 1,
+        to = "Ann One", cls = "MAGE", how = "roll", roll = 88, pick = "Main spec", src = "boss", boss = 1, pid = 44,
+        rolls = { { name = "Ann One", pick = "Main spec", n = 88 }, { name = "Bea Two", pick = "Off spec", n = 97 } }, passed = { "Cid Three", "Dee Four" } }
+    local sent = { t = NOW + 1210, item = 278205, link = L(4, 278205, "Longwatch Handguards"), q = 4, n = 1, to = "Bea Two", cls = "PRIEST",
+        how = "ml", src = "boss", boss = 2, tag = "de", moved = "Ann One", hand = true, spec = "os" }
+    local mat = { t = NOW + 1300, item = 14344, link = "|cff0070dd|Hitem:14344:0:0:0:0:0:-5:77:60:1484|h[Large Brilliant Shard]|h|r", q = 3, n = 3,
+        to = "Bea Two", cls = "PRIEST", how = "loot", src = "trash", gear = false, mob = "Summit Watcher" }
+    run.loot = { won, sent, mat }
+    for i = 1, 40 do
+        run.loot[#run.loot + 1] = { t = NOW + 1300 + i, item = 14047, link = L(1, 14047, "Runecloth"), q = 1, n = 1 + i % 3,
+            to = i % 2 == 0 and "Ann One" or "Cid Three", how = "loot", src = "trash" }
+    end
+    run.last = NOW + 1400
+    NS.Changed()
+    FlushTimers()
+
+    -- written out and read back
+    local text = NS.PackRun(run)
+    local copy, why = NS.UnpackRun(text)
+    Check(type(text) == "string" and not text:find("[|\n]") and copy ~= nil and why == nil, "share: a session is written as one line of plain fields and read back")
+    Check(copy.inst == "Hyjal Summit" and copy.map == 2981 and copy.kind == "raid" and copy.start == run.start and copy.last == run.last
+        and copy.note == "second group" and copy.tag == "Share Team" and copy.char == NS.Me(), "share: the session's own facts come through, with the group tag it had")
+    Check(copy.lock == nil and copy.reset == nil and next(copy.guids) == nil and copy.id == nil and copy.group == nil and copy.share == nil,
+        "share: what belongs to the sender's own game stays behind (lockout, session number, group)")
+    Check(copy.roster["Ann One"] == "MAGE" and copy.roster["Cid Three"] == false and copy.roster["Dee Four"] == nil and copy.roster[NS.Me()] == "DRUID",
+        "share: the roster with its classes; somebody who only passed is not in it")
+    Check(#copy.bosses == 2 and copy.bosses[1].id == 3337 and copy.bosses[1].name == "Bandalar, Summit Guardian" and copy.bosses[1].t == NOW + 600
+        and copy.bosses[2].lone == true and copy.bosses[2].npc == 250070 and copy.bosses[2].rare == true and copy.bosses[2].id == nil, "share: the kills")
+    local c1, c2, c3 = copy.loot[1], copy.loot[2], copy.loot[3]
+    Check(#copy.loot == 43 and c1.item == 278215 and c1.to == "Ann One" and c1.cls == "MAGE" and c1.how == "roll" and c1.roll == 88 and c1.pick == "Main spec"
+        and c1.src == "boss" and c1.boss == 1 and c1.t == NOW + 610 and c1.q == 4 and c1.n == 1 and c1.pid == nil, "share: a drop, who got it and how")
+    Check(#c1.rolls == 2 and c1.rolls[2].name == "Bea Two" and c1.rolls[2].pick == "Off spec" and c1.rolls[2].n == 97
+        and #c1.passed == 2 and c1.passed[2] == "Dee Four", "share: the rolls and passes of a drop")
+    Check(c1.spec == "ms" and c2.spec == "os", "share: main spec or off spec is sent as it counted for the sender")
+    Check(c2.tag == "de" and c2.moved == "Ann One" and c2.hand == true and c2.boss == 2 and c2.how == "ml", "share: marks set by hand")
+    Check(c3.gear == false and c3.n == 3 and c3.src == "trash" and c3.boss == nil and c3.mob == "Summit Watcher", "share: trash, counts, and what is not gear")
+    Check(c1.link == "|cffa335ee|Hitem:278215:::::::|h[Drape of the Black Thorn]|h|r" and NS.ItemName(c1) == "Drape of the Black Thorn",
+        "share: the link is built again from the item's number, quality and name (" .. tostring(c1.link) .. ")")
+    Check(c3.link == "|cff0070dd|Hitem:14344:0:0:0:0:0:-5:77|h[Large Brilliant Shard]|h|r", "share: a suffix stays, the looter's level does not (" .. tostring(c3.link) .. ")")
+    Check(#text < 1400, "share: 43 drops are about a kilobyte (" .. #text .. ")")
+
+    -- what can't be trusted
+    Check(NS.UnpackRun("hello") == nil and NS.UnpackRun(text:sub(1, #text - 20)) == nil and NS.UnpackRun(nil) == nil and NS.UnpackRun("") == nil,
+        "share: anything that is not a whole session is refused")
+    local newer = text:gsub("^LLS\t1\t", "LLS\t2\t")
+    Check(select(2, NS.UnpackRun(newer)) == "newer", "share: one written by a later LootLedger says so")
+    local nasty = NS.UnpackRun((text:gsub("Drape of the Black Thorn", "Drape|TInterface\\Icons\\x:999|t")))
+    Check(nasty ~= nil and not nasty.loot[1].link:find("|T", 1, true) and select(2, nasty.loot[1].link:gsub("|", "")) == 5,
+        "share: escape codes in what was sent are taken out")
+    local toks = {}
+    for part in (text .. "\t"):gmatch("(.-)\t") do toks[#toks + 1] = part end
+    toks[#toks - 2] = "999" -- the last drop is its fields, t, item, to, how, n
+    Check(NS.UnpackRun(table.concat(toks, "\t")) == nil, "share: a drop naming a player who is not in the list is refused")
+
+    -- the link
+    local link = NS.RunLinkText(run)
+    local key = run.share
+    Check(type(key) == "string" and #key == 8 and link == "[LootLedger: Hyjal Summit, " .. date("%d %b %H:%M", run.start) .. " - " .. key .. "]"
+        and NS.RunLinkText(run) == link, "share: a session's chat text names it and carries its key, the same each time (" .. link .. ")")
+    Check(NS.LinkRun(run, true) == false and #TYPED == 0 and #OPENED == 0, "share: a shift-click with no chat line open links nothing")
+    Check(NS.LinkRun(run) == true and #OPENED == 1 and OPENED[1] == link, "share: Link in chat opens a chat line with it")
+    ACTIVE = {}
+    Check(NS.LinkRun(run, true) == true and TYPED[1] == link, "share: with a chat line open it goes into that line")
+    TYPED = {}
+
+    -- from the sessions list
+    NOW = NOW + 7200
+    local other = NS.NewRun({ group = g.id, inst = "Stratholme", map = 329, kind = "party" })
+    NS.ShowHistory("loot")
+    NS.SetViewGroup(g.id)
+    FlushTimers()
+    local _, _, _, hruns = NS.HistoryState()
+    local runList
+    for _, f in ipairs(ALL_FRAMES()) do
+        if rawget(f, "data") == hruns and rawget(f, "rows") then runList = f end
+    end
+    local row = {}
+    for i, r in ipairs(hruns) do row[r] = runList.rows[i] end
+    row[other]:Click("LeftButton")
+    FlushTimers()
+    IsShiftKeyDown = function() return true end
+    row[run]:Click("LeftButton")
+    FlushTimers()
+    Check(TYPED[1] == link and select(2, NS.HistoryState()) == other and #select(8, NS.HistoryState()) == 1,
+        "share: Shift-click on a session while typing in chat links it, and selects nothing")
+    ACTIVE, TYPED = nil, {}
+    row[run]:Click("LeftButton")
+    FlushTimers()
+    Check(#TYPED == 0 and #select(8, NS.HistoryState()) == 2, "share: with no chat line open, Shift-click selects as before")
+    IsShiftKeyDown = wasShift
+    row[run]:Click("LeftButton")
+    FlushTimers()
+    row[run]:Click("RightButton")
+    FlushTimers()
+    local hasLink = false
+    for _, item in ipairs(FindMenu().data) do
+        if item.value == "link" and item.label == "Link in chat" then hasLink = true end
+    end
+    OPENED = {}
+    FindMenu().onPick("link")
+    Check(hasLink and OPENED[1] == link, "share: Link in chat is in a session's menu")
+    OPENED = {}
+    NS.linkButton:GetScript("OnClick")(NS.linkButton)
+    Check(OPENED[1] == link, "share: and a button under the session")
+
+    -- in a chat line
+    local shown = { NS.ShareFilter(nil, "CHAT_MSG_RAID", "last night: " .. link .. " have a look", "Alice Dawn", "x") }
+    Check(shown[1] == false and shown[2] == "last night: |Haddon:LootLedger:share:Alice_Dawn:" .. key .. "|h|cff66ccff[LootLedger: Hyjal Summit, "
+        .. date("%d %b %H:%M", run.start) .. "]|r|h have a look" and shown[3] == "Alice Dawn" and shown[4] == "x",
+        "share: in chat the text is drawn as a link that names who wrote the line (" .. tostring(shown[2]) .. ")")
+    Check(select("#", NS.ShareFilter(nil, "CHAT_MSG_RAID", "nothing here", "Alice Dawn")) == 1
+        and select("#", NS.ShareFilter(nil, "CHAT_MSG_RAID", "[LootLedger: half", "Alice Dawn")) == 1, "share: other chat lines are left alone")
+    local mine = select(2, NS.ShareFilter(nil, "CHAT_MSG_WHISPER_INFORM", link, "Alice Dawn"))
+    Check(mine:find("share:.:" .. key, 1, true) ~= nil, "share: a whisper I sent is my line, not the other player's")
+
+    -- a click: the session is asked for
+    PRINTED = {}
+    NS.ShareLinkClicked("addon:LootLedger:share:Alice_Dawn:" .. key, shown[2])
+    local win, ask = NS.ShareState()
+    Check(win == LootLedgerImport and win:IsShown() and ask.state == "wait" and ask.name == "Alice Dawn" and not win.grid:IsShown() and not win.import:IsShown()
+        and win.status:GetText():find("Asking Alice Dawn", 1, true) and win.head:GetText():find("Hyjal Summit", 1, true),
+        "share: a click opens the window, which says who is being asked")
+    FlushTimers()
+    Check(#MAIL == 1 and MAIL[1].prefix == "LootLedgerShare" and MAIL[1].channel == "WHISPER" and MAIL[1].to == "Alice Dawn" and MAIL[1].msg == "1\tQ\t" .. key,
+        "share: the request is a whisper between the addons to whoever wrote the line")
+    Check(ask.state == "wait", "share: still waiting a moment later")
+
+    -- the other side: somebody asks me
+    MAIL = {}
+    From("Carl-Hill", "1\tQ\t" .. key)
+    FlushTimers()
+    local whole, okSize, okTo = {}, true, true
+    for i, m in ipairs(MAIL) do
+        local k, at, n, data = m.msg:match("^1\tD\t(%w+)\t(%d+)\t(%d+)\t(.*)$")
+        if #m.msg > 255 or k ~= key or tonumber(at) ~= i or tonumber(n) ~= #MAIL then okSize = false end
+        if m.to ~= "Carl-Hill" or m.channel ~= "WHISPER" then okTo = false end
+        whole[i] = data or ""
+    end
+    Check(#MAIL >= 4 and okSize and okTo and table.concat(whole) == NS.PackRun(run) and Printed("to Carl Hill"),
+        "share: asked with its key, the session goes back in numbered pieces that fit a message (" .. #MAIL .. " pieces)")
+    local pieces = MAIL
+    MAIL = {}
+    From("Carl-Hill", "1\tQ\tnosuchkey")
+    FlushTimers()
+    Check(#MAIL == 1 and MAIL[1].msg == "1\tN\tnosuchkey", "share: a key no session has gets a no")
+    MAIL = {}
+    RESULTS = { 3 }
+    From("Carl-Hill", "1\tQ\tnosuchkey")
+    FlushTimers()
+    Check(#MAIL == 1 and #RESULTS == 0, "share: a message the game holds back for going too fast is sent again")
+    MAIL = {}
+
+    -- the pieces arrive
+    From("Mallory-Bad", pieces[1].msg)
+    Check(ask.got == 0, "share: pieces from anybody but the player asked are ignored")
+    From("Alice-Dawn", pieces[2].msg)
+    Check(ask.got == 1 and ask.state == "wait" and win.status:GetText() == ("Receiving: 1 of %d"):format(#pieces), "share: the window counts the pieces")
+    From("Alice-Dawn", pieces[2].msg)
+    Check(ask.got == 1, "share: a piece twice counts once")
+    for i, m in ipairs(pieces) do
+        if i ~= 2 then From("Alice-Dawn", m.msg) end
+    end
+    local got = ask.run
+    Check(ask.state == "ready" and got ~= nil and #got.loot == 43 and got.draft == true and win.grid:IsShown() and win.grid.run == got
+        and win.import:IsShown() and win.import:GetText() == "Import" and not win.again:IsShown(),
+        "share: all in, in any order: the session is shown as a grid to look over")
+    Check(win.info:GetText():find("2 bosses", 1, true) and win.info:GetText():find("4 players", 1, true) and win.info:GetText():find("Share Team", 1, true)
+        and win.head:GetText():find("Alice Dawn", 1, true), "share: with its bosses, drops, players and the tag it had (" .. win.info:GetText() .. ")")
+    Check(ask.group == g.id and win.tag.text:GetText() == "Share Team", "share: a group of mine with the same name is offered as its tag")
+    Check(win.warn:GetText():find("your own session", 1, true) ~= nil, "share: a session of my own of the same raid is pointed out")
+    local before = #NS.AllRuns()
+    Check(before == #LootLedgerDB.runs and got.id == nil and not Printed("imported"), "share: nothing is in the loot history yet")
+
+    -- import
+    ask.group = NS.PICKUP
+    win.tag:Refresh()
+    PRINTED = {}
+    local new = NS.ShareImport()
+    FlushTimers()
+    Check(new ~= nil and #NS.AllRuns() == before + 1 and new.from.who == "Alice Dawn" and new.from.key == key and new.from.tag == "Share Team"
+        and new.closed == true and new.draft == nil and new.tag == nil and new.id ~= run.id and new.group == NS.PICKUP and #new.loot == 43,
+        "share: Import puts it in the loot history as a closed session, under the tag picked")
+    Check(not win:IsShown() and select(2, NS.HistoryState()) == new and NS.TabShown("loot") and Printed("imported: 43 drops, no group tag"),
+        "share: and the loot history opens on it")
+    local at, atOwn
+    for i, r in ipairs(NS.AllRuns()) do
+        if r == new then at = i end
+        if r == other then atOwn = i end
+    end
+    Check(at < atOwn, "share: it sits in the list by its own date, not as the newest")
+    Check(NS.CurrentRun() ~= new, "share: nothing is recorded into it")
+
+    -- its line says where it came from
+    local _, _, _, runs2 = NS.HistoryState()
+    local tipRow
+    for i, r in ipairs(runs2) do
+        if r == new then tipRow = runList.rows[i] end
+    end
+    TIP = {}
+    tipRow:GetScript("OnEnter")(tipRow)
+    local tip = table.concat(TIP, " | ")
+    TIP = nil
+    Check(tip:find("Imported from Alice Dawn", 1, true) ~= nil and tip:find("Shift-click while typing in chat", 1, true) ~= nil, "share: a session's tooltip says who it was imported from")
+
+    -- again: the copy is replaced
+    NS.ShareLinkClicked("addon:LootLedger:share:Alice_Dawn:" .. key)
+    FlushTimers()
+    win, ask = NS.ShareState()
+    for _, m in ipairs(pieces) do From("Alice-Dawn", m.msg) end
+    Check(ask.state == "ready" and win.warn:GetText():find("Imported before", 1, true) and win.import:GetText() == "Import again",
+        "share: a session imported before says so")
+    ask.group = g.id
+    local id = new.id
+    local again = NS.ShareImport()
+    FlushTimers()
+    Check(#NS.AllRuns() == before + 1 and again.id == id and again.group == g.id and again ~= new and Printed("imported again"),
+        "share: importing it again replaces the earlier copy")
+    MAIL = {}
+
+    -- no answer
+    NS.ShareLinkClicked("addon:LootLedger:share:Dana-Fox:zzz99")
+    FlushTimers()
+    win, ask = NS.ShareState()
+    NS.ShareTick()
+    Check(ask.state == "wait" and MAIL[1].to == "Dana-Fox", "share: waiting for an answer")
+    Wait(25)
+    NS.ShareTick()
+    Check(ask.state == "fail" and win.status:GetText():find("No answer from Dana Fox", 1, true) and win.again:IsShown() and not win.import:IsShown(),
+        "share: no answer in 20 seconds says so, with a way to ask again")
+    From("Dana-Fox", "1\tD\tzzz99\t1\t2\tLLS")
+    Check(ask.state == "wait" and ask.got == 1 and win.status:GetText() == "Receiving: 1 of 2" and not win.again:IsShown(),
+        "share: pieces that come after all are taken (the sender was held up)")
+    Wait(25)
+    NS.ShareTick()
+    Check(ask.state == "fail" and win.status:GetText():find("stopped sending after 1 of 2", 1, true), "share: a session that stops half way says so")
+    MAIL = {}
+    win.again:GetScript("OnClick")(win.again)
+    FlushTimers()
+    Check(ask.state == "wait" and ask.got == 0 and #MAIL == 1 and MAIL[1].msg == "1\tQ\tzzz99", "share: Ask again asks again, from the start")
+    From("Dana-Fox", "1\tD\tzzz99\t1\t1\tnot a session")
+    Check(ask.state == "fail" and win.status:GetText():find("could not be read", 1, true), "share: something that is not a session says so")
+    win.again:GetScript("OnClick")(win.again)
+    FlushTimers()
+    From("Dana-Fox", "1\tN\tzzz99")
+    Check(ask.state == "fail" and win.status:GetText():find("no longer has that session", 1, true), "share: a no from the other side says so")
+    win:Hide()
+
+    -- my own link, and a boss fight
+    MAIL = {}
+    NS.ShareLinkClicked("addon:LootLedger:share:.:" .. key)
+    FlushTimers()
+    Check(#MAIL == 0 and select(2, NS.HistoryState()) == run and not win:IsShown(), "share: my own link opens my own session")
+    LOCKED = true
+    PRINTED = {}
+    NS.ShareLinkClicked("addon:LootLedger:share:Erin_Gale:abc")
+    FlushTimers()
+    Check(#MAIL == 0 and Printed("boss fight") and not win:IsShown(), "share: during a boss fight nothing can be asked, and it says so")
+    LOCKED = false
+
+    -- as it was
+    NS.DeleteRun(again)
+    NS.DeleteRun(other)
+    NS.DeleteRun(run)
+    NS.DeleteGroup(g.id)
+    LootLedgerDB.groupDays = wasGroupDays
+    C_ChatInfo, ChatEdit_InsertLink, ChatEdit_GetActiveWindow, ChatFrame_OpenChat, IsShiftKeyDown = wasChat, wasInsert, wasActive, wasOpen, wasShift
+    LootLedgerFrame:Hide()
+    NS.Changed()
+    FlushTimers()
+    PRINTED = {}
 end)()
 
 if LOOK == "none" and OUT_DIR then

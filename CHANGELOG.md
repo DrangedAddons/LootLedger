@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.88.0
+
+A new file: restart the game for this one, /reload is not enough. Both players need 0.88.0 or later.
+
+- **Send a session to another LootLedger user.** Link a session in chat; whoever has LootLedger clicks the link, looks the session over and imports it into their own loot history.
+- **Linking:** Shift-click a session in the Loot history list while you are typing a chat line, or use **Link in chat** (the button under the session, or the session's right-click menu), which opens a chat line with it. It works in any chat: whisper, party, raid, guild, a channel.
+- The chat line reads `[LootLedger: Hyjal Summit, 21 Dec 20:14 - k3f9a2xw]`. Players with LootLedger see it as a blue link; others see the text.
+- **Clicking a link** opens a window and asks the player who wrote the line for the session. It comes over in pieces: a dungeon run in a second or two, a long raid night in up to 20 seconds. The window counts them.
+- **Looking it over:** the window shows the session as the loot history draws it, players by boss, with its bosses, drops, players, who recorded it and the group it was tagged with there. Nothing is saved yet.
+- **Importing:** pick the group to tag it with (a group of yours with the same name is picked for you) and press Import. It goes into the loot history at its own date, with every drop, who got it, how it was won, the rolls and passes, main spec or off spec, and the marks set by hand. It counts in that group's summary like a session of your own.
+- An imported session says who it came from in its tooltip. Nothing is ever recorded into it.
+- Importing the same session again replaces the earlier copy, so the sender can fix something and send it once more.
+- If you were in that raid yourself and have your own session of it, the window says so before you import: the loot would count twice.
+- A session can only be fetched by somebody who has its link, and only while the player who linked it is online. The sender gets a chat line each time it is sent.
+- Addon messages don't go through during a boss fight. A link clicked then says so; a session being sent waits for the fight to end.
+
 ## 0.87.1
 
 /reload is enough.
