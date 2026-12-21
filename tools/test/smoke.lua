@@ -5280,9 +5280,10 @@ do
         end
         Check(hallLine and hallLine.depth == 1 and hallDrop and hallDrop.e and hallDrop.depth == 1, "recent: what is under a date line is set in")
         if monthOld == today:sub(1, 7) then
-            local keep = HeadOf("Old Keep")
-            local keepRow = keep and RowFor(keep)
-            Check(keep and keep.folded and keepRow.when:GetText() == date("%d %b", tOld), "recent: a single session of another day this month is one collapsed line with its date")
+            local keepRow, keepLine = RowFor("d:" .. NS.Night(tOld))
+            Check(keepLine and keepLine.date.level == "day" and keepLine.date.n == 1 and not keepLine.date.open and keepLine.depth == 0
+                and keepRow.text:GetText() == date("%A %d %B", tOld - 6 * 3600) and HeadOf("Old Keep") == nil,
+                "recent: a single session of another day this month is under its own day line, closed")
         else
             local _, line = RowFor("m:" .. monthOld)
             Check(line and not line.date.open and HeadOf("Old Keep") == nil, "recent: a session of last month is under its month's line, closed")
@@ -5300,16 +5301,20 @@ do
         Check(LootLedgerDB.recentFold[yearKey] == false and monthLine and monthLine.date.level == "month" and not monthLine.date.open and monthLine.depth == 1
             and monthRow.text:GetText() == date("%B %Y", tGone - 6 * 3600) and HeadOf("Gone Mine") == nil, "recent: a click opens the year: its months, closed")
         monthRow:Click("LeftButton")
+        local nightRow, nightLine = RowFor("d:" .. goneNight)
+        Check(nightLine and nightLine.date.level == "day" and nightLine.date.n == 1 and not nightLine.date.open and nightLine.depth == 2 and HeadOf("Gone Mine") == nil,
+            "recent: and the month: its nights, closed")
+        nightRow:Click("LeftButton")
         local mineHead = HeadOf("Gone Mine")
         local mineRow, mineLine = RowFor(mineHead)
-        Check(mineHead and mineHead.folded and mineLine.depth == 2 and mineRow.when:GetText() == date("%d %b", tGone), "recent: and the month: its sessions, collapsed")
+        Check(mineHead and mineHead.folded and mineLine.depth == 3 and mineRow.when:GetText() == date("%d %b", tGone), "recent: and the night: its session, collapsed")
         mineRow:Click("LeftButton")
         mineHead = HeadOf("Gone Mine")
         local under
         for at, r in ipairs(rl.data) do
             if r.head == mineHead then under = rl.data[at + 1] end
         end
-        Check(mineHead and not mineHead.folded and under and under.e and under.e.t == tGone and under.depth == 2, "recent: and the session: its drops")
+        Check(mineHead and not mineHead.folded and under and under.e and under.e.t == tGone and under.depth == 3, "recent: and the session: its drops")
         dayRow = RowFor(dayKey)
         dayRow:Click("LeftButton")
         Check(LootLedgerDB.recentFold[dayKey] == true and HeadOf("Other Hall") == nil and HeadOf(run.inst) == nil and select(2, RowFor(dayKey)).date.open == false,
@@ -6416,8 +6421,17 @@ end
         end
         return table.concat(out, " ")
     end
-    Check(Shape() == "S -d:2026-12-20 B A C +d:2026-12-12 +m:2026-11 +y:2025",
-        "fold: today's sessions are under an open day line, a night alone is one line, older nights, months and years are closed (" .. Shape() .. ")")
+    Check(Shape() == "S -d:2026-12-20 B A +d:2026-12-19 +d:2026-12-12 +m:2026-11 +y:2025",
+        "fold: today's sessions are under an open day line; older nights, months and years are closed (" .. Shape() .. ")")
+    local lone = Head("d:2026-12-19")
+    Check(lone and lone.n == 1 and lone.level == "day" and not lone.open and RowOf(lone).line:find("|cffffd100+|r ", 1, true) and RowOf(lone).line:find("19 Dec", 1, true)
+        and RowOf(lone).line:find("1 session|r", 1, true) and RowOf(lone).foldBack:IsShown() and RowOf(C) == nil,
+        "fold: a night with one session has a day line like the others (" .. RowOf(lone).line .. ")")
+    RowOf(lone):Click("LeftButton")
+    FlushTimers()
+    Check(Shape() == "S -d:2026-12-20 B A -d:2026-12-19 C +d:2026-12-12 +m:2026-11 +y:2025", "fold: and opens to its session (" .. Shape() .. ")")
+    RowOf(lone):Click("LeftButton")
+    FlushTimers()
     local today, old, month, year = Head("d:2026-12-20"), Head("d:2026-12-12"), Head("m:2026-11"), Head("y:2025")
     Check(today.n == 2 and today.open and old.n == 3 and old.drops == 3 and not old.open and month.n == 3 and year.n == 1 and year.drops == 1
         and today.draft and old.level == "day" and month.level == "month" and year.level == "year",
@@ -6436,21 +6450,25 @@ end
     FlushTimers()
     RowOf(old):Click("LeftButton")
     FlushTimers()
-    Check(Shape() == "S -d:2026-12-20 B A C -d:2026-12-12 F E D +m:2026-11 +y:2025" and Sel() == A and NS.FoldState("d:2026-12-12") == false
+    Check(Shape() == "S -d:2026-12-20 B A +d:2026-12-19 -d:2026-12-12 F E D +m:2026-11 +y:2025" and Sel() == A and NS.FoldState("d:2026-12-12") == false
         and runList.selected == A, "fold: a click opens a day; the session shown stays (" .. Shape() .. ")")
     RowOf(today):Click("LeftButton")
     FlushTimers()
-    Check(Shape() == "S +d:2026-12-20 C -d:2026-12-12 F E D +m:2026-11 +y:2025" and Sel() == A and NS.FoldState("d:2026-12-20") == true
+    Check(Shape() == "S +d:2026-12-20 +d:2026-12-19 -d:2026-12-12 F E D +m:2026-11 +y:2025" and Sel() == A and NS.FoldState("d:2026-12-20") == true
         and select(5, NS.HistoryState()):IsShown(), "fold: today's line can be closed; the session picked is still on the right (" .. Shape() .. ")")
     RowOf(month):Click("LeftButton")
     RowOf(year):Click("RightButton")
     FlushTimers()
-    Check(Shape() == "S +d:2026-12-20 C -d:2026-12-12 F E D -m:2026-11 +d:2026-11-28 I -y:2025 +m:2025-08",
+    Check(Shape() == "S +d:2026-12-20 +d:2026-12-19 -d:2026-12-12 F E D -m:2026-11 +d:2026-11-28 +d:2026-11-14 -y:2025 +m:2025-08",
         "fold: a month opens to its nights, a year to its months (" .. Shape() .. ")")
     RowOf(Head("m:2025-08")):Click("LeftButton")
     RowOf(Head("d:2026-11-28")):Click("LeftButton")
     FlushTimers()
-    Check(Shape() == "S +d:2026-12-20 C -d:2026-12-12 F E D -m:2026-11 -d:2026-11-28 H G I -y:2025 -m:2025-08 J", "fold: all the way down to the sessions (" .. Shape() .. ")")
+    RowOf(Head("d:2026-11-14")):Click("LeftButton")
+    RowOf(Head("d:2025-08-03")):Click("LeftButton")
+    FlushTimers()
+    Check(Shape() == "S +d:2026-12-20 +d:2026-12-19 -d:2026-12-12 F E D -m:2026-11 -d:2026-11-28 H G -d:2026-11-14 I -y:2025 -m:2025-08 -d:2025-08-03 J",
+        "fold: all the way down to the sessions (" .. Shape() .. ")")
     -- picking sessions still works under the lines
     RowOf(F):Click("LeftButton")
     FlushTimers()
@@ -6460,7 +6478,7 @@ end
     LootLedgerCharDB.fold = nil
     NS.RefreshHistory()
     FlushTimers()
-    Check(Shape() == "S +d:2026-12-20 C +d:2026-12-12 +m:2026-11 +y:2025", "fold: the next day, yesterday's sessions are closed too (" .. Shape() .. ")")
+    Check(Shape() == "S +d:2026-12-20 +d:2026-12-19 +d:2026-12-12 +m:2026-11 +y:2025", "fold: the next day, yesterday's sessions are closed too (" .. Shape() .. ")")
     -- next month: December is a month line
     NOW = os.time({ year = 2027, month = 1, day = 2, hour = 19, min = 0, sec = 0 })
     NS.RefreshHistory()

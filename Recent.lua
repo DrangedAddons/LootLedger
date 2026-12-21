@@ -9,7 +9,7 @@
 --
 -- Today's loot only, unless "Show all" is ticked (db.recentAll). With all of
 -- it, the sessions are under lines for their day, month and year as in the
--- main window's sessions list: a day line when the night had two or more, a
+-- main window's sessions list: a day line for every night, a
 -- month line for everything before this month, a year line for everything
 -- before this year. Today's line starts open, the others closed.
 --
@@ -130,11 +130,10 @@ end
 -- there was one. Third: the sections that are in, fourth: every date line's key.
 local function Lines(secs, all, asGrid)
     local today = NS.Night()
-    local live, hidden, perDay = {}, false, {}
+    local live, hidden = {}, false
     for _, s in ipairs(secs) do
         if #s.rows > 0 then
             live[#live + 1] = s
-            perDay[s.night] = (perDay[s.night] or 0) + 1
         else
             hidden = true
         end
@@ -145,7 +144,7 @@ local function Lines(secs, all, asGrid)
             local d, chain = s.night, {}
             if d:sub(1, 4) ~= today:sub(1, 4) then chain[#chain + 1] = { "y:" .. d:sub(1, 4), "year" } end
             if d:sub(1, 7) ~= today:sub(1, 7) then chain[#chain + 1] = { "m:" .. d:sub(1, 7), "month" } end
-            if perDay[d] > 1 then chain[#chain + 1] = { "d:" .. d, "day" } end
+            chain[#chain + 1] = { "d:" .. d, "day" }
             chainOf[s] = chain
             for _, c in ipairs(chain) do
                 -- t: a time inside the night, for the line's date

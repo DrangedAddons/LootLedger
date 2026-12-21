@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.84.0
+
+/reload is enough.
+
+- **Sessions list: every day is a day line.** A day with one session now folds into a "+ 18 Dec, 1 session" line like the days with several, so the list reads the same all the way down. Click the line to see the session. Before, a lone session sat in the list as its own line between the folded days.
+- Today's line still starts open, and a line you opened or closed by hand stays that way.
+- The same in the Loot history window with Show all ticked.
+
 ## 0.83.0
 
 /reload is enough. Each player's own LootLedger closes their window, so raiders need this version to see the change.

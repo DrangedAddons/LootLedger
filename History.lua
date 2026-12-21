@@ -86,9 +86,9 @@ local selected  -- the run shown on the right
 ---------------------------------------------------------
 --  SECTION: Days, months and years in the sessions list
 ---------------------------------------------------------
--- The sessions of one night fold into a day line when there are two or more
--- of them (a night is NS.Night's: a raid that runs past midnight stays on the
--- evening's date). Everything before this month folds into a line for its
+-- The sessions of one night fold into a day line, a night with one session
+-- too, so that every night reads the same (a night is NS.Night's: a raid that
+-- runs past midnight stays on the evening's date). Everything before this month folds into a line for its
 -- month, and everything before this year into a line for its year, with the
 -- months inside. A click on such a line opens or closes it. Today's line
 -- starts out open and every other one closed; a line opened or closed by hand
@@ -107,12 +107,12 @@ local function FoldOpen(key, level, today)
 end
 
 -- The lines a session is under, outermost first: { key, level }.
-local function FoldChain(run, today, perDay)
+local function FoldChain(run, today)
     local d = NS.Night(run.start)
     local chain = {}
     if d:sub(1, 4) ~= today:sub(1, 4) then chain[#chain + 1] = { "y:" .. d:sub(1, 4), "year" } end
     if d:sub(1, 7) ~= today:sub(1, 7) then chain[#chain + 1] = { "m:" .. d:sub(1, 7), "month" } end
-    if not perDay or (perDay[d] or 0) > 1 then chain[#chain + 1] = { "d:" .. d, "day" } end
+    chain[#chain + 1] = { "d:" .. d, "day" }
     return chain
 end
 
@@ -123,16 +123,10 @@ local FOLD_TITLE = { day = "%A %d %B %Y", month = "%B %Y", year = "%Y" }
 local function FoldRuns(runs)
     if NS.db.groupDays == false then return runs end
     local today = NS.Night()
-    local perDay, chainOf, stats = {}, {}, {}
+    local chainOf, stats = {}, {}
     for _, r in ipairs(runs) do
         if not r.draft then
-            local d = NS.Night(r.start)
-            perDay[d] = (perDay[d] or 0) + 1
-        end
-    end
-    for _, r in ipairs(runs) do
-        if not r.draft then
-            local chain = FoldChain(r, today, perDay)
+            local chain = FoldChain(r, today)
             chainOf[r] = chain
             local drops = NS.ShownCount(r)
             for _, c in ipairs(chain) do
@@ -173,7 +167,7 @@ end
 local function Reveal(run)
     if not run or run.draft or NS.db.groupDays == false then return end
     local today = NS.Night()
-    for _, c in ipairs(FoldChain(run, today, nil)) do
+    for _, c in ipairs(FoldChain(run, today)) do
         if not FoldOpen(c[1], c[2], today) then NS.SetFold(c[1], false, true) end
     end
 end
