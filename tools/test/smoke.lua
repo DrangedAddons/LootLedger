@@ -7304,8 +7304,9 @@ end)()
     Check(type(text) == "string" and not text:find("[|\n]") and copy ~= nil and why == nil, "share: a session is written as one line of plain fields and read back")
     Check(copy.inst == "Hyjal Summit" and copy.map == 2981 and copy.kind == "raid" and copy.start == run.start and copy.last == run.last
         and copy.note == "second group" and copy.tag == "Share Team" and copy.char == NS.Me(), "share: the session's own facts come through, with the group tag it had")
-    Check(copy.lock == nil and copy.reset == nil and next(copy.guids) == nil and copy.id == nil and copy.group == nil and copy.share == nil,
-        "share: what belongs to the sender's own game stays behind (lockout, session number, group)")
+    Check(copy.reset == nil and next(copy.guids) == nil and copy.id == nil and copy.group == nil and copy.share == nil,
+        "share: what belongs to the sender's own game stays behind (session number, group, reset time)")
+    Check(copy.lock == 777, "share: the raid's lockout number comes along, to tell the same raid by")
     Check(copy.roster["Ann One"] == "MAGE" and copy.roster["Cid Three"] == false and copy.roster["Dee Four"] == nil and copy.roster[NS.Me()] == "DRUID",
         "share: the roster with its classes; somebody who only passed is not in it")
     Check(#copy.bosses == 2 and copy.bosses[1].id == 3337 and copy.bosses[1].name == "Bandalar, Summit Guardian" and copy.bosses[1].t == NOW + 600
@@ -7326,8 +7327,12 @@ end)()
     -- what can't be trusted
     Check(NS.UnpackRun("hello") == nil and NS.UnpackRun(text:sub(1, #text - 20)) == nil and NS.UnpackRun(nil) == nil and NS.UnpackRun("") == nil,
         "share: anything that is not a whole session is refused")
-    local newer = text:gsub("^LLS\t1\t", "LLS\t2\t")
+    local newer = text:gsub("^LLS\t2\t", "LLS\t3\t")
     Check(select(2, NS.UnpackRun(newer)) == "newer", "share: one written by a later LootLedger says so")
+    run.lock = nil
+    local older = NS.UnpackRun((NS.PackRun(run):gsub("^LLS\t2\t", "LLS\t1\t")))
+    run.lock = 777
+    Check(older ~= nil and older.lock == nil and #older.loot == 43, "share: one written by 0.88.0, without the lockout number, is still read")
     local nasty = NS.UnpackRun((text:gsub("Drape of the Black Thorn", "Drape|TInterface\\Icons\\x:999|t")))
     Check(nasty ~= nil and not nasty.loot[1].link:find("|T", 1, true) and select(2, nasty.loot[1].link:gsub("|", "")) == 5,
         "share: escape codes in what was sent are taken out")
@@ -7446,12 +7451,22 @@ end)()
     end
     local got = ask.run
     Check(ask.state == "ready" and got ~= nil and #got.loot == 43 and got.draft == true and win.grid:IsShown() and win.grid.run == got
-        and win.import:IsShown() and win.import:GetText() == "Import" and not win.again:IsShown(),
+        and win.import:IsShown() and not win.again:IsShown(),
         "share: all in, in any order: the session is shown as a grid to look over")
     Check(win.info:GetText():find("2 bosses", 1, true) and win.info:GetText():find("4 players", 1, true) and win.info:GetText():find("Share Team", 1, true)
         and win.head:GetText():find("Alice Dawn", 1, true), "share: with its bosses, drops, players and the tag it had (" .. win.info:GetText() .. ")")
     Check(ask.group == g.id and win.tag.text:GetText() == "Share Team", "share: a group of mine with the same name is offered as its tag")
-    Check(win.warn:GetText():find("your own session", 1, true) ~= nil, "share: a session of my own of the same raid is pointed out")
+    -- it is a raid I have a session of myself: merging is what is offered
+    Check(ask.mode == "merge" and win.mode:IsShown() and win.mode.text:GetText():find("Merge into my session", 1, true) and win.import:GetText() == "Merge"
+        and not win.tag:IsShown() and not win.keep:IsShown(), "merge: a raid I have a session of is offered as a merge into it")
+    Check(win.warn:GetText():find("The same raid as your session", 1, true) and win.warn:GetText():find("the same lockout", 1, true)
+        and win.warn:GetText():find("adds 0 drops and 0 kills; 43 are the same in both; 0 are written down differently.", 1, true),
+        "merge: the window says what tells it is the same raid and what merging would do (" .. win.warn:GetText() .. ")")
+    win.mode:GetScript("OnClick")(win.mode)
+    Check(#FindMenu().data == 2 and FindMenu().data[2].value == "new", "merge: or it can be a session of its own")
+    FindMenu().onPick("new")
+    Check(ask.mode == "new" and win.import:GetText() == "Import" and win.tag:IsShown() and win.warn:GetText():find("its loot counts twice", 1, true),
+        "merge: as a session of its own the window warns that the loot counts twice")
     local before = #NS.AllRuns()
     Check(before == #LootLedgerDB.runs and got.id == nil and not Printed("imported"), "share: nothing is in the loot history yet")
 
@@ -7464,6 +7479,8 @@ end)()
     Check(new ~= nil and #NS.AllRuns() == before + 1 and new.from.who == "Alice Dawn" and new.from.key == key and new.from.tag == "Share Team"
         and new.closed == true and new.draft == nil and new.tag == nil and new.id ~= run.id and new.group == NS.PICKUP and #new.loot == 43,
         "share: Import puts it in the loot history as a closed session, under the tag picked")
+    Check(new.lock == nil and new.from.lock == 777 and NS.UnpackRun(NS.PackRun(new)).lock == 777 and #run.loot == 43 and run.merged == nil,
+        "share: its lockout number is kept apart from where my own sessions have theirs, and goes along when it is sent on")
     Check(not win:IsShown() and select(2, NS.HistoryState()) == new and NS.TabShown("loot") and Printed("imported: 43 drops, no group tag"),
         "share: and the loot history opens on it")
     local at, atOwn
@@ -7485,6 +7502,8 @@ end)()
     local tip = table.concat(TIP, " | ")
     TIP = nil
     Check(tip:find("Imported from Alice Dawn", 1, true) ~= nil and tip:find("Shift-click while typing in chat", 1, true) ~= nil, "share: a session's tooltip says who it was imported from")
+    Check(tipRow.cells.date:GetText():find("66ccff", 1, true) ~= nil and not row[run].cells.date:GetText():find("66ccff", 1, true),
+        "share: an imported session's date is blue in the list (" .. tostring(tipRow.cells.date:GetText()) .. ")")
 
     -- again: the copy is replaced
     NS.ShareLinkClicked("addon:LootLedger:share:Alice_Dawn:" .. key)
@@ -7500,6 +7519,151 @@ end)()
     Check(#NS.AllRuns() == before + 1 and again.id == id and again.group == g.id and again ~= new and Printed("imported again"),
         "share: importing it again replaces the earlier copy")
     MAIL = {}
+
+    -- merging: the copy is gone, and my own session is what somebody who left early would have
+    NS.DeleteRun(again)
+    local me = NS.Me()
+    local function Arrive()
+        NS.ShareLinkClicked("addon:LootLedger:share:Alice_Dawn:" .. key)
+        FlushTimers()
+        win, ask = NS.ShareState()
+        for _, m in ipairs(pieces) do From("Alice-Dawn", m.msg) end
+        MAIL = {}
+        return ask
+    end
+    table.remove(run.bosses, 2)
+    table.remove(run.loot, 2)                       -- the drop of the boss I missed
+    for _ = 1, 10 do table.remove(run.loot) end     -- and the last of the trash
+    local seen = run.loot[1]                        -- the loot master took it: that is all a raider saw
+    seen.to, seen.cls, seen.how, seen.roll, seen.pick, seen.rolls, seen.passed = me, "DRUID", "ml", nil, nil, nil, nil
+    NS.Changed()
+    FlushTimers()
+    Arrive()
+    Check(ask.state == "ready" and ask.mode == "merge" and ask.match == run and ask.matchWhy == "lock", "merge: the same lockout number is the same raid")
+    Check(win.warn:GetText():find("adds 11 drops and 1 kill; 31 are the same in both; 1 is written down differently (hover for which).", 1, true) ~= nil
+        and win.keep:IsShown() and win.keep.text:GetText() == "mine", "merge: what would be added, what is in both and what differs (" .. win.warn:GetText() .. ")")
+    TIP = {}
+    win.warnTip:GetScript("OnEnter")(win.warnTip)
+    local differ = table.concat(TIP, " | ")
+    TIP = nil
+    Check(differ:find("who got it", 1, true) and differ:find("mine: " .. me, 1, true) and differ:find("theirs: Ann One", 1, true),
+        "merge: hovering lists the drops written down differently (" .. differ .. ")")
+    local before2 = #NS.AllRuns()
+    PRINTED = {}
+    local into = NS.ShareImport()
+    FlushTimers()
+    local sorted, added = true, 0
+    for i, e in ipairs(run.loot) do
+        if i > 1 and e.t < run.loot[i - 1].t then sorted = false end
+        if e.via == "Alice Dawn" and e.vk == key then added = added + 1 end
+    end
+    Check(into == run and #NS.AllRuns() == before2 and #run.loot == 43 and added == 11 and sorted and select(2, NS.HistoryState()) == run,
+        "merge: the missing drops are added to my session, in among mine by time; no session is added")
+    Check(#run.bosses == 2 and run.bosses[2].name == "Old Gloomlurker" and run.bosses[2].via == "Alice Dawn" and run.loot[2].boss == 2
+        and run.loot[2].src == "boss" and run.loot[2].tag == "de" and run.loot[2].via == "Alice Dawn", "merge: a kill I missed is added, with its drops under it")
+    Check(seen.to == me and seen.how == "ml" and seen.rolls == nil and seen.mine == nil and seen.via == nil, "merge: a drop both have stays as I had it")
+    Check(#run.merged == 1 and run.merged[1].who == "Alice Dawn" and run.merged[1].added == 11 and run.merged[1].changed == 0 and run.merged[1].kills == 1
+        and Printed("merged into your session: 11 drops and 1 kill added, 0 drops changed"), "merge: the session remembers what was merged in, and chat says it")
+    Check(run.lock == 777 and run.from == nil and run.closed == nil and run.char == me, "merge: it is still my own session")
+
+    -- seen in the list and on the drops
+    NS.ShowRun(run)
+    FlushTimers()
+    local _, _, _, runs3 = NS.HistoryState()
+    local myRow
+    for i, r in ipairs(runs3) do
+        if r == run then myRow = runList.rows[i] end
+    end
+    TIP = {}
+    myRow:GetScript("OnEnter")(myRow)
+    tip = table.concat(TIP, " | ")
+    TIP = nil
+    Check(tip:find("Merged in from Alice Dawn", 1, true) and tip:find("11 drops added, 0 changed", 1, true), "merge: the session's tooltip says what was merged in")
+
+    -- merging the same again adds nothing
+    Arrive()
+    Check(ask.mode == "merge" and win.warn:GetText():find("Merged in before", 1, true) and win.warn:GetText():find("adds 0 drops and 0 kills; 42 are the same", 1, true),
+        "merge: the same session again has nothing new (" .. win.warn:GetText() .. ")")
+    win:Hide()
+
+    -- taken out again
+    myRow:Click("RightButton")
+    FlushTimers()
+    local undo
+    for _, item in ipairs(FindMenu().data) do
+        if item.value == "unmerge:1" then undo = item.label end
+    end
+    ACCEPT_POPUPS = true
+    FindMenu().onPick("unmerge:1")
+    ACCEPT_POPUPS = false
+    FlushTimers()
+    Check(undo == "Undo the merge from Alice Dawn" and #run.loot == 32 and #run.bosses == 1 and run.merged == nil and seen.to == me,
+        "merge: Undo the merge takes out what it added")
+
+    -- theirs kept where they differ
+    Arrive()
+    win.keep:GetScript("OnClick")(win.keep)
+    FindMenu().onPick("theirs")
+    Check(ask.keep == "theirs" and win.keep.text:GetText() == "theirs", "merge: where they differ, theirs can be kept")
+    NS.ShareImport()
+    FlushTimers()
+    Check(seen.to == "Ann One" and seen.cls == "MAGE" and seen.how == "roll" and seen.roll == 88 and seen.pick == "Main spec" and #seen.rolls == 2
+        and seen.boss == 1 and seen.mine ~= nil and seen.mine.to == me and seen.mine.how == "ml" and seen.mine.rolls == false and seen.pid == 44,
+        "merge: with theirs kept, a drop both have becomes as they wrote it down, and what it was is kept")
+    Check(run.merged[1].changed == 1 and #run.loot == 43, "merge: and the rest is added as before")
+    NS.UnmergeRun(run, 1)
+    FlushTimers()
+    Check(seen.to == me and seen.cls == "DRUID" and seen.how == "ml" and seen.roll == nil and seen.rolls == nil and seen.mine == nil and #run.loot == 32
+        and #run.bosses == 1, "merge: undone, the drop is back to how I had it")
+
+    -- a kill that has a drop of mine under it by now stays
+    Arrive()
+    NS.ShareImport()
+    FlushTimers()
+    run.loot[1].boss = 2
+    NS.UnmergeRun(run, 1)
+    Check(#run.bosses == 2 and run.loot[1].boss == 2 and #run.loot == 32, "merge: undone, an added kill stays when a drop of mine was put under it since")
+    run.loot[1].boss = 1
+    table.remove(run.bosses, 2)
+
+    -- what is not the same raid
+    run.lock = 778
+    Arrive()
+    Check(ask.match == nil and ask.mode == "new" and not win.mode:IsShown() and win.warn:GetText() == "" and win.tag:IsShown() and win.import:GetText() == "Import",
+        "merge: another lockout number is another raid, whatever else is alike")
+    win:Hide()
+    run.lock = nil
+    Arrive()
+    Check(ask.match == run and ask.matchWhy == "kills" and win.warn:GetText():find("a boss died at the same moment in both", 1, true),
+        "merge: without a lockout number on one side, a shared player and a kill at the same moment say so")
+    win:Hide()
+    local kill = table.remove(run.bosses, 1)
+    Arrive()
+    Check(ask.match == run and ask.matchWhy == "drops", "merge: or the same drop to the same player at the same moment")
+    win:Hide()
+    local wasRoster = run.roster
+    run.roster = { ["Zed Nobody"] = "ROGUE" }
+    Arrive()
+    Check(ask.match == nil and ask.mode == "new", "merge: with no player in both it is not the same raid")
+    win:Hide()
+    run.roster, run.bosses[1], run.lock = wasRoster, kill, 777
+
+    -- my session is the one being recorded: not now
+    local wasCurrent = NS.CurrentRun
+    NS.CurrentRun = function() return run end
+    Arrive()
+    Check(ask.match == run and ask.mode == "new" and not win.mode:IsShown() and win.warn:GetText():find("being recorded now", 1, true),
+        "merge: nothing is merged into the session being recorded")
+    NS.CurrentRun = wasCurrent
+    win:Hide()
+
+    -- a dungeon is never merged
+    run.kind = "party"
+    Arrive()
+    Check(ask.match == nil and ask.mode == "new" and not win.mode:IsShown() and win.warn:GetText() == "", "merge: a dungeon is always a session of its own")
+    win:Hide()
+    run.kind = "raid"
+    again = run -- nothing left to delete under that name
 
     -- no answer
     NS.ShareLinkClicked("addon:LootLedger:share:Dana-Fox:zzz99")

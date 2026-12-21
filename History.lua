@@ -355,6 +355,10 @@ local function RunMenu(run)
     if run.group ~= NS.PICKUP then items[#items + 1] = { value = NS.PICKUP, label = "Remove the group tag" } end
     items[#items + 1] = { value = "note", label = run.note and "Edit the note" or "Add a note" }
     if run.note then items[#items + 1] = { value = "nonote", label = "Remove the note" } end
+    -- what was merged in from another player's session can be taken out again (Share.lua)
+    for i, m in ipairs(run.merged or {}) do
+        items[#items + 1] = { value = "unmerge:" .. i, label = "Undo the merge from " .. tostring(m.who) }
+    end
     items[#items + 1] = { value = "delete", label = "Delete this run" }
     -- says how, when there is another session of this instance to combine it with
     for _, r in ipairs(NS.AllRuns()) do
@@ -375,6 +379,15 @@ local function RunMenu(run)
         elseif v == "delete" then
             NS.Confirm(("Delete the %s run from %s and its %d drops? This can't be undone."):format(
                 NS.RunName(run), date("%d %b", run.start), #run.loot), function() NS.DeleteRun(run) end)
+        elseif type(v) == "string" and v:find("^unmerge:") then
+            local index = tonumber(v:match("%d+"))
+            local m = run.merged and run.merged[index]
+            if m then
+                NS.Confirm(("Take out what was merged in from %s? %d drops go, %d go back to how you had them."):format(
+                    tostring(m.who), m.added or 0, m.changed or 0), function()
+                    if run.merged and run.merged[index] == m then NS.UnmergeRun(run, index) end
+                end)
+            end
         elseif v ~= "hint" then
             TagRuns({ run }, v)
         end
@@ -661,7 +674,8 @@ local function RenderRun(row, run)
         SetRunRow(row, "|cff40ff40now|r", nil, "Current group", "|cff888888" .. n .. "|r", nil, true)
     else
         -- the session being recorded has its date in green
-        local hex = NS.CurrentRun() == run and "|cff40ff40" or "|cffbbbbbb"
+        -- and one imported from another player in the blue of its link
+        local hex = NS.CurrentRun() == run and "|cff40ff40" or run.from and "|cff66ccff" or "|cffbbbbbb"
         SetRunRow(row, hex .. date("%d %b", run.start) .. "|r", hex .. date("%H:%M", run.start) .. "|r", NS.RunName(run),
             "|cff888888" .. NS.ShownCount(run) .. "|r", NS.RunTagText(run))
     end
@@ -737,6 +751,10 @@ local function RenderRun(row, run)
             if r.char then GameTooltip:AddLine("Recorded on " .. r.char, 0.6, 0.6, 0.6) end
             if r.from then
                 GameTooltip:AddLine(("Imported from %s, %s"):format(tostring(r.from.who), date("%d %b %Y", r.from.t or r.start)), 0.4, 0.8, 1)
+            end
+            for _, m in ipairs(r.merged or {}) do
+                GameTooltip:AddLine(("Merged in from %s, %s: %d drops added, %d changed"):format(tostring(m.who), date("%d %b %Y", m.t or r.start),
+                    m.added or 0, m.changed or 0), 0.4, 0.8, 1)
             end
             GameTooltip:AddLine("Right-click for options", 0.6, 0.6, 0.6)
             GameTooltip:AddLine("Shift-click while typing in chat to link it", 0.6, 0.6, 0.6)
@@ -870,6 +888,8 @@ function NS.EntryTip(owner, run, e, stack)
     if e.from then Add("Picked up by " .. e.from .. ", then awarded through Gargul", nil, 0.6, 0.6, 0.6) end
     if e.note then Add(e.note, nil, 0.6, 0.6, 0.6) end
     if e.wait then Add("Won, but no pick-up seen yet", nil, 0.6, 0.6, 0.6) end
+    if e.via then Add("Merged in from " .. tostring(e.via) .. "'s session.", nil, 0.4, 0.8, 1) end
+    if e.mine then Add("Changed to " .. tostring(e.mine.who) .. "'s version in a merge.", nil, 0.4, 0.8, 1) end
     if e.moved then
         Add(("Moved by hand from |c%s%s|r."):format(ClassColor((run.roster or {})[e.moved] or nil), e.moved), nil, 0.6, 0.6, 0.6)
     end

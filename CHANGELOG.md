@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.89.0
+
+/reload is enough if you have restarted the game since 0.88.0. Sender and receiver both need 0.89.0: a session sent from 0.89.0 can't be read by 0.88.0, which says to update.
+
+- **A raid you already have can be merged.** When a raid session someone sends is one you have a session of yourself, the import window offers **Merge into my session** instead of adding a second one.
+- **How it knows it is the same raid:** the game's lockout number, which is now sent along with a session. The same number is the same raid; two different numbers are never merged, whatever else is alike. When one side has no number (a session sent from 0.88.0), a player in both and a boss that died at the same moment in both say so, or the same drop to the same player at the same moment.
+- **What merging does:** drops you don't have are added, in among yours by time. So are kills you missed, with their drops under them, and players who weren't in your roster. The window says the numbers before you press Merge: how many it adds, how many are in both, how many are written down differently.
+- **Drops both have but differently** (who got it, how it was won, its mark, main or off spec, its boss): hover the line in the window to see them. **Where they differ keep** is yours to set: mine (nothing of yours changes) or theirs (those drops become as the sender has them). This is the one to use when the sender was the loot master and you only saw them pick everything up.
+- **Undo:** right-click the session, **Undo the merge from** that player. What was added goes and what was changed is back as you had it. The session's tooltip lists what was merged in, and a merged-in drop says so in its own tooltip.
+- Merging the same session again only adds what is new since.
+- Not while it is being recorded: a session you are inside the raid for can be merged once you are out.
+- **Dungeons are never merged.** A dungeon run someone sends is always a session of its own, with no warning about your own run of it.
+- **Imported sessions stand out in the list:** their date and time are in the blue of the link.
+
 ## 0.88.0
 
 A new file: restart the game for this one, /reload is not enough. Both players need 0.88.0 or later.

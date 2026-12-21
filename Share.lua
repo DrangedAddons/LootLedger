@@ -18,9 +18,11 @@
 --   1 D key i n data   piece i of n
 --
 -- An imported session is a run like any other, with
---   from = { who, key, t, tag }   who sent it, their key for it, when it was
---                                 imported, the group it was tagged with there
--- and it is closed: nothing is recorded into it.
+--   from = { who, key, t, tag, lock }   who sent it, their key for it, when it
+--                                 was imported, the group it was tagged with
+--                                 there, the raid's lockout number
+-- and it is closed: nothing is recorded into it. A raid this player has a
+-- session of already can be merged into that session instead (NS.MergeRun).
 local ADDON, NS = ...
 local UI = NS.UI
 local Plain = NS.Plain
@@ -28,7 +30,8 @@ local issecret = issecretvalue or function() return false end
 
 local PREFIX = "LootLedgerShare"
 local PROTO = "1"
-local FORMAT = 1            -- how a session is written out; a reader refuses a later one
+local FORMAT = 2            -- how a session is written out; a reader refuses a later one
+                            -- (2: the lockout number, to tell the same raid by)
 local CHUNK = 220           -- bytes of a session in one message (a message holds 255)
 local SEND_EVERY = 0.35     -- seconds between messages
 local SEND_SLOW = 1.2       -- once the game has said "too fast"
@@ -69,7 +72,7 @@ end
 --   t  text from the table   L  a list of records     P  a list of players
 local RUN = {
     { "inst", "s", 80 }, { "map", "n" }, { "kind", "s", 12 }, { "start", "n" }, { "last", "n" },
-    { "char", "s", 60 }, { "note", "s", 60 }, { "tag", "s", 60 }, { "test", "b" },
+    { "char", "s", 60 }, { "note", "s", 60 }, { "tag", "s", 60 }, { "test", "b" }, { "lock", "n" },
 }
 local ALSO = { { "inst", "s", 80 }, { "map", "n" } }
 local NAME = { { "name", "s", 60 }, { "cls", "s", 20 }, { "r", "b" } }
@@ -251,6 +254,7 @@ function NS.PackRun(run)
     PutRecord(w, out, RUN, {
         inst = run.inst, map = run.map, kind = run.kind, start = start, last = run.last, char = run.char,
         note = run.note, tag = g and g.name or nil, test = run.test and true or nil,
+        lock = run.lock or (run.from and run.from.lock) or nil,
     })
     local body = {}
     PutList(w, body, BOSS, run.bosses or {}, LIMIT.bosses)
@@ -412,7 +416,7 @@ local function Read(text)
     return {
         inst = head.inst, map = head.map, kind = head.kind and head.kind:match("^%l+$") or "party", char = head.char,
         start = head.start, last = math.max(head.last or head.start, head.start), note = head.note,
-        test = head.test, tag = head.tag, also = #also > 0 and also or nil,
+        test = head.test, tag = head.tag, lock = head.lock, also = #also > 0 and also or nil,
         roster = roster, bosses = bosses, loot = loot, guids = {},
     }
 end
@@ -639,10 +643,261 @@ local function Answer(sender, key)
 end
 
 ---------------------------------------------------------
+--  SECTION: The same raid twice
+---------------------------------------------------------
+-- A raid that was sent can be one this player has a session of already: their
+-- own recording of it, or one imported from somebody else. Then it can be
+-- merged into that session. Dungeons are never merged: each is its own session.
+local KILL_NEAR = 15    -- seconds apart two recordings of one kill can be
+local DROP_NEAR = 60    -- and of one drop, inside a raid known to be the same
+
+-- The game's number for the raid's lockout: everyone saved to one copy of a
+-- raid has the same.
+local function LockOf(r) return r.lock or (r.from and r.from.lock) or nil end
+
+local function SameBoss(a, b)
+    if a.id and b.id then return a.id == b.id end
+    return a.name ~= nil and a.name == b.name
+end
+
+-- Whether two sessions are recordings of one raid, and what says so: "lock"
+-- (the same lockout number), "kills" (a player in both, and a boss that died
+-- at the same moment in both) or "drops" (a player in both, and the same item
+-- to the same player at the same moment). Two different lockout numbers are
+-- two raids, whatever else is alike.
+function NS.SameRaid(mine, theirs)
+    if mine.kind ~= "raid" or theirs.kind ~= "raid" or mine.also or theirs.also or mine.test or mine.draft then return false end
+    if mine.map and theirs.map then
+        if mine.map ~= theirs.map then return false end
+    elseif mine.inst ~= theirs.inst then
+        return false
+    end
+    local a, b = LockOf(mine), LockOf(theirs)
+    if a and b then return a == b and "lock" or false end
+    local shared = false
+    for name in pairs(mine.roster or {}) do
+        if (theirs.roster or {})[name] ~= nil then
+            shared = true
+            break
+        end
+    end
+    if not shared then return false end
+    for _, x in ipairs(theirs.bosses or {}) do
+        for _, y in ipairs(mine.bosses or {}) do
+            if SameBoss(x, y) and math.abs((x.t or 0) - (y.t or 0)) <= KILL_NEAR then return "kills" end
+        end
+    end
+    local at = {}
+    for _, e in ipairs(mine.loot or {}) do
+        if e.item and e.to then
+            local key = e.item .. "\t" .. e.to
+            at[key] = at[key] or {}
+            at[key][#at[key] + 1] = e.t or 0
+        end
+    end
+    for _, d in ipairs(theirs.loot or {}) do
+        for _, t in ipairs(at[(d.item or 0) .. "\t" .. (d.to or "")] or {}) do
+            if math.abs(t - (d.t or 0)) <= KILL_NEAR then return "drops" end
+        end
+    end
+    return false
+end
+
+-- What of a drop is taken from the other recording when theirs is kept.
+local TAKE = { "to", "cls", "how", "roll", "pick", "rolls", "passed", "tag", "spec", "moved", "os", "note", "wait",
+    "src", "boss", "hand", "guess", "db", "mob" }
+
+-- How one drop is written down differently in the two: who got it, how it was
+-- won, its mark, main or off spec, the boss it is under. nil: the same.
+local function Differs(e, d, bossAt)
+    if e.to ~= d.to then return "who" end
+    if (e.how or "loot") ~= (d.how or "loot") or e.pick ~= d.pick or e.roll ~= d.roll then return "how" end
+    if e.tag ~= d.tag then return "mark" end
+    if NS.IsOffSpec(e) ~= NS.IsOffSpec(d) then return "spec" end
+    if (e.src == "boss" and e.boss or 0) ~= (d.boss and bossAt[d.boss] or 0) then return "boss" end
+    return nil
+end
+
+-- What merging a sent session into one of mine would do, without doing it:
+--   add      its drops that mine doesn't have
+--   same     how many are in both, written down the same
+--   differ   { { mine = entry, theirs = entry, what } }: in both, not the same
+--   bosses   its kills that mine doesn't have
+--   bossAt   [its boss index] = the index that boss has, or will have, in mine
+--   names    the players mine doesn't have
+-- Drops are paired by item and time, the same player first.
+function NS.MergePlan(mine, theirs)
+    local plan = { add = {}, same = 0, differ = {}, bosses = {}, bossAt = {}, names = {} }
+    for i, b in ipairs(theirs.bosses or {}) do
+        local at
+        for j, y in ipairs(mine.bosses or {}) do
+            if SameBoss(b, y) then
+                at = j
+                break
+            end
+        end
+        if not at then
+            plan.bosses[#plan.bosses + 1] = b
+            at = #mine.bosses + #plan.bosses
+        end
+        plan.bossAt[i] = at
+    end
+    local byItem, used = {}, {}
+    for _, e in ipairs(mine.loot or {}) do
+        if e.item then
+            byItem[e.item] = byItem[e.item] or {}
+            byItem[e.item][#byItem[e.item] + 1] = e
+        end
+    end
+    local function Nearest(d, sameWho)
+        local best, gap
+        for _, e in ipairs(byItem[d.item] or {}) do
+            if not used[e] and (not sameWho or e.to == d.to) then
+                local g = math.abs((e.t or 0) - (d.t or 0))
+                if g <= DROP_NEAR and (not gap or g < gap) then best, gap = e, g end
+            end
+        end
+        return best
+    end
+    local function Pair(e, d)
+        used[e] = true
+        local what = Differs(e, d, plan.bossAt)
+        if what then
+            plan.differ[#plan.differ + 1] = { mine = e, theirs = d, what = what }
+        else
+            plan.same = plan.same + 1
+        end
+    end
+    local left = {}
+    for _, d in ipairs(theirs.loot or {}) do
+        local e = Nearest(d, true)
+        if e then Pair(e, d) else left[#left + 1] = d end
+    end
+    for _, d in ipairs(left) do
+        local e = Nearest(d, false)
+        if e then Pair(e, d) else plan.add[#plan.add + 1] = d end
+    end
+    for name in pairs(theirs.roster or {}) do
+        if (mine.roster or {})[name] == nil then plan.names[#plan.names + 1] = name end
+    end
+    table.sort(plan.names)
+    return plan
+end
+
+-- Merges a sent session into one of mine. What mine lacks is added: drops,
+-- kills, players. A drop both have but differently stays as mine has it, or
+-- with keep = "theirs" becomes as theirs has it. Everything added or changed
+-- is marked, so the merge can be taken out again:
+--   entry.via, entry.vk     added from this player's session with this key
+--   entry.mine              what a changed drop said before ({ who, vk, ... })
+--   boss.via, boss.vk       a kill that was added
+--   run.merged              { { who, key, t, added, changed, kills, names } }
+function NS.MergeRun(mine, theirs, who, key, keep)
+    local plan = NS.MergePlan(mine, theirs)
+    for _, b in ipairs(plan.bosses) do
+        b.via, b.vk = who, key
+        mine.bosses[#mine.bosses + 1] = b
+    end
+    local function Place(d)
+        d.boss = d.boss and plan.bossAt[d.boss] or nil
+        d.src = d.boss and "boss" or "trash"
+    end
+    table.sort(plan.add, function(a, b) return (a.t or 0) < (b.t or 0) end)
+    for _, d in ipairs(plan.add) do
+        Place(d)
+        d.via, d.vk = who, key
+        if NS.IsRecipe(d) then d.recipe = true end
+        -- in among mine by its time
+        local at = #mine.loot + 1
+        for i = #mine.loot, 1, -1 do
+            if (mine.loot[i].t or 0) <= (d.t or 0) then break end
+            at = i
+        end
+        table.insert(mine.loot, at, d)
+    end
+    local changed = 0
+    if keep == "theirs" then
+        for _, x in ipairs(plan.differ) do
+            local e, d = x.mine, x.theirs
+            Place(d)
+            if not e.mine then
+                local was = { who = who, vk = key }
+                for _, f in ipairs(TAKE) do
+                    if e[f] ~= nil then was[f] = e[f] else was[f] = false end
+                end
+                e.mine = was
+            end
+            for _, f in ipairs(TAKE) do e[f] = d[f] end
+            changed = changed + 1
+        end
+    end
+    mine.roster = mine.roster or {}
+    for _, name in ipairs(plan.names) do mine.roster[name] = theirs.roster[name] end
+    for name, cls in pairs(theirs.roster or {}) do
+        if cls and mine.roster[name] == false then mine.roster[name] = cls end
+    end
+    mine.merged = mine.merged or {}
+    local m = { who = who, key = key, t = NS.Now(), added = #plan.add, changed = changed, kills = #plan.bosses, names = plan.names }
+    mine.merged[#mine.merged + 1] = m
+    NS.Changed()
+    return m, plan
+end
+
+-- Takes a merge out again: what it added goes, what it changed is as it was.
+-- A kill it added stays when a drop has since been put under it by hand.
+function NS.UnmergeRun(run, index)
+    local m = run.merged and run.merged[index]
+    if not m then return false end
+    for i = #run.loot, 1, -1 do
+        local e = run.loot[i]
+        if e.via == m.who and e.vk == m.key then
+            table.remove(run.loot, i)
+        elseif e.mine and e.mine.who == m.who and e.mine.vk == m.key then
+            for _, f in ipairs(TAKE) do
+                local was = e.mine[f]
+                if was == false then e[f] = nil else e[f] = was end
+            end
+            e.mine = nil
+        end
+    end
+    local held = {}
+    for _, e in ipairs(run.loot) do
+        if e.boss then held[e.boss] = true end
+    end
+    local now, bosses = {}, {}
+    for i, b in ipairs(run.bosses) do
+        if b.via == m.who and b.vk == m.key and not held[i] then
+            now[i] = false
+        else
+            bosses[#bosses + 1] = b
+            now[i] = #bosses
+        end
+    end
+    run.bosses = bosses
+    for _, e in ipairs(run.loot) do
+        if e.boss then e.boss = now[e.boss] or nil end
+    end
+    for guid, i in pairs(run.guids or {}) do
+        run.guids[guid] = now[i] or nil
+    end
+    local has = {}
+    for _, e in ipairs(run.loot) do
+        if e.to then has[e.to] = true end
+    end
+    for _, name in ipairs(m.names or {}) do
+        if not has[name] then run.roster[name] = nil end
+    end
+    table.remove(run.merged, index)
+    if #run.merged == 0 then run.merged = nil end
+    NS.Changed()
+    return true
+end
+
+---------------------------------------------------------
 --  SECTION: Asking, and the window to look it over in
 ---------------------------------------------------------
 local win
-local asks = {}     -- key -> { from, name, key, parts, got, n, state, why, run }
+local asks = {}     -- key -> { from, name, key, parts, got, n, state, why, run, group, mode, keep }
 local shown         -- the one in the window
 
 local Render
@@ -684,25 +939,43 @@ local function Send(ask)
     Watch(ask)
 end
 
--- An earlier import of the same session, and a session of the player's own
--- that covers the same raid.
+-- An earlier import of the same session as a session of its own.
 local function Earlier(ask)
     for _, r in ipairs(NS.AllRuns()) do
         if r.from and r.from.key == ask.key and r.from.who == ask.name then return r end
     end
 end
 
-local function OwnCopy(run)
-    local last = run.last or run.start
+-- A session of mine that is the same raid: my own recording before one that
+-- was imported, the lockout number before anything else that says so.
+local RANK = { lock = 3, kills = 2, drops = 1 }
+local function Match(run)
+    local best, bestWhy, bestScore
     for _, r in ipairs(NS.AllRuns()) do
-        if not r.from and not r.test and r.inst == run.inst
-            and r.start <= last + 600 and (r.last or r.start) >= run.start - 600 then
-            for name in pairs(r.roster or {}) do
-                if run.roster[name] ~= nil then return r end
-            end
+        local why = NS.SameRaid(r, run)
+        if why then
+            local score = (r.from and 0 or 10) + RANK[why]
+            if not bestScore or score > bestScore then best, bestWhy, bestScore = r, why, score end
         end
     end
+    return best, bestWhy
 end
+
+-- How it can be imported, the first being what is offered.
+local function Modes(ask)
+    if ask.earlier then
+        return { { value = "replace", label = "Replace the copy imported " .. date("%d %b", ask.earlier.from.t or ask.earlier.start) } }
+    end
+    local items = {}
+    if ask.match and NS.CurrentRun() ~= ask.match then
+        items[1] = { value = "merge", label = ("Merge into %s, %s"):format(
+            ask.match.from and ("the one from " .. tostring(ask.match.from.who)) or "my session", date("%d %b %H:%M", ask.match.start)) }
+    end
+    items[#items + 1] = { value = "new", label = "A session of its own" }
+    return items
+end
+
+local KEEP = { { value = "mine", label = "mine" }, { value = "theirs", label = "theirs" } }
 
 local function TagItems()
     local items = { { value = NS.PICKUP, label = "No group tag" } }
@@ -720,19 +993,29 @@ local function People(run)
     return n
 end
 
+local WHY = { lock = "the same lockout", kills = "a boss died at the same moment in both", drops = "the same drops at the same moment in both" }
+local WHAT = { who = "who got it", how = "how it was won", mark = "its mark", spec = "main or off spec", boss = "the boss it is under" }
+
+local function Plural(n, one, many) return ("%d %s"):format(n, n == 1 and one or many) end
+
 function Render()
     local f, ask = win, shown
     if not (f and ask) then return end
     local run = ask.state == "ready" and ask.run or nil
     f.grid:SetShown(run ~= nil)
     f.status:SetShown(run == nil)
-    f.tag:SetShown(run ~= nil)
-    f.tagLabel:SetShown(run ~= nil)
     f.import:SetShown(run ~= nil)
     f.again:SetShown(ask.state == "fail")
     f.info:SetText("")
     f.warn:SetText("")
+    f.plan = nil
     if not run then
+        f.tag:Hide()
+        f.tagLabel:Hide()
+        f.mode:Hide()
+        f.modeLabel:Hide()
+        f.keep:Hide()
+        f.keepLabel:Hide()
         f.head:SetText(("From %s%s"):format(ask.name, ask.title and (": " .. ask.title) or ""))
         if ask.state == "fail" then
             f.status:SetText("|cffff8040" .. (ask.why or "It didn't arrive.") .. "|r")
@@ -752,16 +1035,70 @@ function Render()
     if run.tag then info = info .. (" Tagged |cffffd100%s|r there."):format(run.tag) end
     if run.char then info = info .. (" Recorded on %s."):format(run.char) end
     f.info:SetText(info)
-    local earlier, own = Earlier(ask), OwnCopy(run)
-    if earlier then
-        f.warn:SetText(("|cffffb040Imported before, on %s. Importing again replaces that copy.|r"):format(date("%d %b", earlier.from.t or earlier.start)))
-    elseif own then
-        f.warn:SetText(("|cffffb040You have your own session of this: %s, %s. Importing adds a second one, and its loot counts twice.|r"):format(
-            NS.RunName(own), date("%d %b %H:%M", own.start)))
+
+    -- what it can be imported as
+    ask.earlier = Earlier(ask)
+    ask.match, ask.matchWhy = nil, nil
+    if not ask.earlier then ask.match, ask.matchWhy = Match(run) end
+    local modes, mode = Modes(ask), nil
+    for _, item in ipairs(modes) do
+        if item.value == ask.mode then mode = ask.mode end
     end
-    f.import:SetText(earlier and "Import again" or "Import")
+    mode = mode or modes[1].value
+    ask.mode = mode
+    local match = ask.match
+    local whose = match and (match.from and ("the session from " .. tostring(match.from.who)) or "your session") or nil
+    local warn
+    if mode == "replace" then
+        warn = ("Imported before, on %s. Importing again replaces that copy."):format(date("%d %b", ask.earlier.from.t or ask.earlier.start))
+    elseif mode == "merge" then
+        local plan = NS.MergePlan(match, run)
+        f.plan = plan
+        local before
+        for _, m in ipairs(match.merged or {}) do
+            if m.who == ask.name and m.key == ask.key then before = m end
+        end
+        warn = ("%sThe same raid as %s of %s (%s). Merging adds %s and %s; %s the same in both; %s written down differently%s"):format(
+            before and ("Merged in before, on " .. date("%d %b", before.t) .. ". ") or "", whose, date("%d %b %H:%M", match.start), WHY[ask.matchWhy],
+            Plural(#plan.add, "drop", "drops"), Plural(#plan.bosses, "kill", "kills"), Plural(plan.same, "is", "are"),
+            Plural(#plan.differ, "is", "are"), #plan.differ > 0 and " (hover for which)." or ".")
+    elseif match and NS.CurrentRun() == match then
+        warn = "Your session of this raid is being recorded now. It can be merged once you are out of the raid. As a session of its own its loot counts twice."
+    elseif match then
+        warn = ("The same raid as %s of %s (%s). As a session of its own its loot counts twice."):format(whose, date("%d %b %H:%M", match.start), WHY[ask.matchWhy])
+    end
+    f.warn:SetText(warn and ("|cffffb040" .. warn .. "|r") or "")
+    f.import:SetText(mode == "replace" and "Import again" or mode == "merge" and "Merge" or "Import")
+    local several = #modes > 1
+    f.mode:SetShown(several)
+    f.modeLabel:SetShown(several)
+    local differs = mode == "merge" and #f.plan.differ > 0
+    f.keep:SetShown(differs)
+    f.keepLabel:SetShown(differs)
+    f.tag:SetShown(mode ~= "merge")
+    f.tagLabel:SetShown(mode ~= "merge")
+    f.mode:Refresh()
+    f.keep:Refresh()
     f.tag:Refresh()
     f.grid:SetRun(run)
+end
+
+-- The drops the two sessions have differently, in the warning's tooltip.
+local function PlanTip(self)
+    local plan = win and win.plan
+    if not (plan and #plan.differ > 0) then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:AddLine("Written down differently")
+    for i, x in ipairs(plan.differ) do
+        if i > 20 then
+            GameTooltip:AddLine(("and %d more"):format(#plan.differ - 20), 0.6, 0.6, 0.6)
+            break
+        end
+        GameTooltip:AddLine(("%s: %s"):format(NS.ItemLink(x.mine), WHAT[x.what]), 1, 1, 1)
+        GameTooltip:AddDoubleLine(("  mine: %s, %s"):format(tostring(x.mine.to or "?"), NS.HowText(x.mine)),
+            ("theirs: %s, %s"):format(tostring(x.theirs.to or "?"), NS.HowText(x.theirs)), 0.7, 0.7, 0.7, 0.7, 0.7, 0.7)
+    end
+    GameTooltip:Show()
 end
 
 local function Window()
@@ -775,13 +1112,22 @@ local function Window()
     f.info:SetPoint("TOPLEFT", 0, -18)
     f.info:SetWidth(GRID_W)
     f.info:SetWordWrap(false)
+    -- two lines: what importing it does when it is a raid this player has already
     f.warn = UI.Text(f.body, "", "GameFontHighlightSmall")
     f.warn:SetPoint("TOPLEFT", 0, -34)
     f.warn:SetWidth(GRID_W)
-    f.warn:SetWordWrap(false)
+    f.warn:SetHeight(26)
+    f.warn:SetJustifyV("TOP")
+    f.warn:SetWordWrap(true)
+    f.warnTip = CreateFrame("Frame", nil, f.body)
+    f.warnTip:SetPoint("TOPLEFT", 0, -34)
+    f.warnTip:SetSize(GRID_W, 26)
+    f.warnTip:EnableMouse(true)
+    f.warnTip:SetScript("OnEnter", PlanTip)
+    f.warnTip:SetScript("OnLeave", function() GameTooltip:Hide() end)
     -- the session as the loot history draws it; nothing in it can be changed here
     f.grid = NS.Grid(f.body, GRID_W, GRID_ROWS)
-    f.grid:SetPoint("TOPLEFT", 0, -72)
+    f.grid:SetPoint("TOPLEFT", 0, -86)
     f.status = UI.Text(f.body, "", "GameFontHighlight")
     f.status:SetPoint("CENTER", f.grid, "CENTER")
     f.status:SetWidth(GRID_W - 80)
@@ -806,7 +1152,28 @@ local function Window()
     f.tag:SetPoint("RIGHT", f.import, "LEFT", -16, 0)
     f.tagLabel = UI.Text(f.body, "Tag it as", "GameFontNormalSmall")
     f.tagLabel:SetPoint("RIGHT", f.tag, "LEFT", -8, 0)
-    f:SetHeight(44 + 72 + f.grid:GetHeight() + 14 + 24 + 16)
+    -- a raid this player has already: merged into it, or a session of its own
+    f.modeLabel = UI.Text(f.body, "Import as", "GameFontNormalSmall")
+    f.modeLabel:SetPoint("BOTTOMLEFT", 0, 6)
+    f.mode = UI.Dropdown(f.body, 250, function()
+        return shown and Modes(shown) or {}
+    end, function()
+        return shown and shown.mode or "new"
+    end, function(v)
+        if shown then shown.mode = v end
+        Render()
+    end)
+    f.mode:SetPoint("LEFT", f.modeLabel, "RIGHT", 8, 0)
+    f.keepLabel = UI.Text(f.body, "Where they differ keep", "GameFontNormalSmall")
+    f.keepLabel:SetPoint("LEFT", f.mode, "RIGHT", 16, 0)
+    f.keep = UI.Dropdown(f.body, 90, function() return KEEP end, function()
+        return shown and shown.keep or "mine"
+    end, function(v)
+        if shown then shown.keep = v end
+        Render()
+    end)
+    f.keep:SetPoint("LEFT", f.keepLabel, "RIGHT", 8, 0)
+    f:SetHeight(44 + 86 + f.grid:GetHeight() + 14 + 24 + 16)
     if NS.NoteThemeFonts then NS.NoteThemeFonts() end
     win = f
     return f
@@ -874,6 +1241,7 @@ local function Part(sender, key, i, n, data)
     run.draft = true -- until it is imported: nothing on it can be changed
     local g = run.tag and NS.GroupNamed(run.tag) or nil
     ask.state, ask.run, ask.group = "ready", run, g and g.id or NS.PICKUP
+    ask.mode, ask.keep = nil, "mine"
     if shown == ask then Render() end
 end
 
@@ -898,9 +1266,10 @@ end
 ---------------------------------------------------------
 --  SECTION: Importing
 ---------------------------------------------------------
--- Puts a session that was sent into the loot history, tagged with a group of
--- the player's own (the pick-up runs: with none). One imported before from the
--- same player is replaced. Returns the session, and whether it replaced one.
+-- Puts a session that was sent into the loot history as a session of its own,
+-- tagged with a group of the player's (the pick-up runs: with none). One
+-- imported before from the same player is replaced. Returns the session, and
+-- whether it replaced one.
 function NS.ImportRun(run, who, key, groupId)
     local db = NS.db
     if not NS.Group(groupId) then groupId = NS.PICKUP end
@@ -916,8 +1285,10 @@ function NS.ImportRun(run, who, key, groupId)
     run.id = old and old.id or db.nextRun
     if not old then db.nextRun = db.nextRun + 1 end
     run.group, run.closed, run.guids = groupId, true, {}
-    run.from = { who = who, key = key, t = NS.Now(), tag = run.tag }
-    run.tag = nil
+    -- the lockout number is kept to tell the same raid by, away from where a
+    -- session of this player's own has it
+    run.from = { who = who, key = key, t = NS.Now(), tag = run.tag, lock = run.lock }
+    run.tag, run.lock = nil, nil
     for _, e in ipairs(run.loot) do
         if NS.IsRecipe(e) then e.recipe = true end
     end
@@ -935,18 +1306,29 @@ function NS.ImportRun(run, who, key, groupId)
     return run, old ~= nil
 end
 
--- The Import button.
+-- The Import button: a session of its own, or merged into the same raid.
 function NS.ShareImport()
     local ask = shown
     if not (ask and ask.state == "ready" and ask.run) then return end
-    local run, again = NS.ImportRun(ask.run, ask.name, ask.key, ask.group)
+    local sent, title = ask.run, RunTitle(ask.run)
+    local run
+    if ask.mode == "merge" and ask.match and NS.CurrentRun() ~= ask.match then
+        run = ask.match
+        local m = NS.MergeRun(run, sent, ask.name, ask.key, ask.keep)
+        NS.Print(("%s from %s merged into %s: %s and %s added, %s changed to theirs."):format(title, ask.name,
+            run.from and ("the session from " .. tostring(run.from.who)) or "your session",
+            Plural(m.added, "drop", "drops"), Plural(m.kills, "kill", "kills"), Plural(m.changed, "drop", "drops")))
+    else
+        local again
+        run, again = NS.ImportRun(sent, ask.name, ask.key, ask.group)
+        local g = NS.Group(run.group)
+        NS.Print(("%s from %s %s: %d drops, %s."):format(title, ask.name, again and "imported again" or "imported", #run.loot,
+            (g and not g.pickup) and ("tagged as " .. g.name) or "no group tag"))
+    end
     ask.state, ask.run = "done", nil
     asks[ask.key] = nil
     shown = nil
     if win then win:Hide() end
-    local g = NS.Group(run.group)
-    NS.Print(("%s from %s %s: %d drops, %s."):format(RunTitle(run), ask.name, again and "imported again" or "imported", #run.loot,
-        (g and not g.pickup) and ("tagged as " .. g.name) or "no group tag"))
     if NS.ShowRun then NS.ShowRun(run) end
     return run
 end
