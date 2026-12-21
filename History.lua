@@ -536,10 +536,22 @@ function NS.EntryMenu(run, e)
     if #players > 1 then
         items[#items + 1] = { value = "who", label = "Move to player" }
     end
+    -- to be decided again: back on the loot master's list, or that and its roll started
+    if not run.draft and NS.RollFromLog then
+        items[#items + 1] = { value = "pool", label = "Put back on the Loot master list" }
+        items[#items + 1] = { value = "roll", label = "Re-roll this item" }
+    end
     items[#items + 1] = { value = "ignore", label = "Ignore this item from now on" }
     items[#items + 1] = { value = "delete", label = "Delete this drop" }
     UI.OpenMenu(AtCursor(), items, nil, function(v)
-        if v == "move" then
+        if v == "roll" then
+            NS.RollFromLog(run, e)
+            return
+        elseif v == "pool" then
+            local _, was = NS.ListFromLog(run, e)
+            NS.Print(NS.ItemLink(e) .. (was and " is on the Loot master list already." or " is back on the Loot master list."))
+            return
+        elseif v == "move" then
             local targets = NS.MoveTargets(run)
             UI.OpenMenu(AtCursor(), targets, NS.MoveValue(run, e), function(to)
                 for _, t in ipairs(targets) do

@@ -268,7 +268,7 @@ local function Render(row, item)
     if (e.n or 1) > 1 then label = label .. " x" .. e.n end
     UI.RenderRow(row, label, NS.ItemIcon(e.item) or QUESTION)
     row.text:SetWidth(COL_ITEM - indent)
-    if p and not p.winner then
+    if p and not p.winner and not p.was then
         -- with the loot master, nobody named yet
         row.who:SetText("|cff888888to hand out|r")
         row.how:SetText("")
@@ -276,7 +276,7 @@ local function Render(row, item)
         row.who:SetText("|c" .. NS.ClassColor(e.cls) .. (e.to or "?") .. "|r")
         local how = NS.HowText(e)
         if e.tag then how = how .. "  |cffffd100" .. (NS.TAG[e.tag] or e.tag) .. "|r" end
-        if p then how = how .. "  |cff888888(not traded yet)|r" end
+        if p then how = how .. (p.winner and "  |cff888888(not traded yet)|r" or "  |cff888888(being rolled for again)|r") end
         if e.wait then how = how .. "  |cff888888(not looted yet)|r" end
         row.how:SetText(how)
     end

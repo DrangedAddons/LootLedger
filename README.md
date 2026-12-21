@@ -23,6 +23,7 @@ Keeps a record of who got which drop in dungeons and raids on WoW Forever, and t
 - Gives each raid group a **summary**: every member with a running total of what they have been given this phase. Click a player to see each drop. Start a new phase when the totals should begin again. **Combine** adds what the same players got in your other raid groups.
 - Has a **raid calendar**: plan a dungeon, raid, PvP or anything else for your raid groups, once or repeating every week or two. A placeholder keeps a slot for something not decided yet. The group's summary shows the raid that is on now or the next one.
 - Shows the history in a window: pick All, the pick-up runs or one group, pick a session, see every boss and who got what. A by-boss list is there too, under View.
+- **Deciding a drop again:** right-click any drop in the loot history and choose **Put back on the Loot master list** or **Re-roll this item**, for loot that group loot handed out before you could roll it your way. The item stays with whoever got it; when you name the winner the group is told who trades it, and the log follows your decision.
 - Works with **Gargul** if you use it: items you award through Gargul are logged to the winner with the winning roll, and the two addons share the disenchanter. Only you need Gargul; nobody else in the raid needs anything.
 
 ## Using it

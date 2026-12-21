@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.85.0
+
+/reload is enough.
+
+- **Send a drop back to the Loot master list from the loot history.** For loot that group loot handed out before you could deal with it your way. Right-click a drop:
+  - **Put back on the Loot master list** puts it on the list and opens the pinned list. Roll it, give it or send it to the disenchanter from there, as with any item on the list.
+  - **Re-roll this item** does the same and starts its roll at once.
+- The menu is the same one everywhere a drop is listed: the Loot history tab, the grid, the summary and the Loot history window.
+- **The item is still with whoever got it.** The list says "<name> has it", and when you name a winner the group is told "<winner> gets it. <name> has it: please trade it." There is no Trade button for an item you don't hold.
+- The log follows the roll: the winner you name is who the drop is listed under. Take the decision back and it is listed as it was before.
+- If the player who has it wins, it stays with them and leaves the list.
+- Otherwise it stays on the list until you remove it (right-click, Remove from this list): the addon can't see two other players trade.
+- The time shown is 2 hours from when the item was looted, as a guide to how long it can still be traded.
+
 ## 0.84.0
 
 /reload is enough.

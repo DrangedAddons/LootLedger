@@ -968,11 +968,13 @@ local moves = 0
 for _, item in ipairs(menu.data) do
     if tostring(item.label):find("Move to", 1, true) or item.value == "trash" or type(item.value) == "number" then moves = moves + 1 end
 end
-Check(menu and menu:IsShown() and #menu.data == 7 and menu.data[1].value == "de" and menu.data[2].value == "bank"
+Check(menu and menu:IsShown() and #menu.data == 9 and menu.data[1].value == "de" and menu.data[2].value == "bank"
     and menu.data[3].value == "spec" and menu.data[3].label == "Mark as off spec" and menu.data[4].value == "move"
     and menu.data[4].label == "Move to boss" and menu.data[5].value == "who" and menu.data[5].label == "Move to player"
-    and menu.data[6].value == "ignore" and menu.data[7].value == "delete" and moves == 2,
-    "right-click opens the drop's menu: marks, off spec, Move to boss, Move to player, ignore, delete")
+    and menu.data[6].value == "pool" and menu.data[6].label == "Put back on the Loot master list"
+    and menu.data[7].value == "roll" and menu.data[7].label == "Re-roll this item"
+    and menu.data[8].value == "ignore" and menu.data[9].value == "delete" and moves == 2,
+    "right-click opens the drop's menu: marks, off spec, Move to boss, Move to player, back on the list, Re-roll, ignore, delete")
 local moved = rows[2].e
 menu.onPick("ignore")
 FlushTimers()
@@ -4641,6 +4643,159 @@ do
     Check(NS.RollSession().myRoll and NS.RollSession().myRoll.n == 61 and not pop:IsShown(), "player: a /roll typed in chat closes the window as well")
     Addon("Bob-Stonefist", "E", "77.7")
     FlushTimers()
+
+    -- a drop of the log rolled for again: one that group loot gave to somebody
+    ;(function()
+        local ring = L(4, 18821, "Quick Strike Ring")
+        local e = { t = NOW - 600, item = 18821, link = ring, q = 4, n = 1, to = "Bob Stonefist", cls = "WARRIOR", how = "need", roll = 44, src = "trash" }
+        run.loot[#run.loot + 1] = e
+        local before, wasPinned = #NS.Pending(), LootLedgerDB.masterPinShown
+        NS.ShowMasterPin(false)
+        SENT, SAID, PRINTED = {}, {}, {}
+        local function OnList(p)
+            for _, x in ipairs(NS.Pending()) do
+                if x == p then return true end
+            end
+            return false
+        end
+        local function PinRow(p)
+            local _, pl = NS.MasterPin()
+            for i, x in ipairs(pl.data) do
+                if x == p then return pl.rows[i] end
+            end
+        end
+        NS.EntryMenu(run, e)
+        local at
+        for i, item in ipairs(FindMenu().data) do
+            if item.value == "roll" then at = i end
+        end
+        Check(at and FindMenu().data[at].label == "Re-roll this item" and FindMenu().data[at - 1].value == "pool"
+            and FindMenu().data[at - 1].label == "Put back on the Loot master list" and FindMenu().data[at + 1].value == "ignore",
+            "re-roll: a drop's menu has Put back on the Loot master list and Re-roll this item")
+        FindMenu().onPick("roll")
+        local s = NS.RollSession()
+        local p = NS.Pending()[#NS.Pending()]
+        local pinWin = NS.MasterPin()
+        Check(#NS.Pending() == before + 1 and p.item == 18821 and p.link == ring and p.t == e.t and p.from == "Trash" and e.pid == p.id
+            and p.holder == "Bob Stonefist" and p.was.how == "need", "re-roll: the drop goes on the loot master's list, with who has it")
+        Check(s and s.open and s.mine and s.pid == p.id and s.item == 18821 and table.concat(SAID, " | "):find("Quick Strike Ring", 1, true)
+            and SENT[#SENT]:find("\tS\t", 1, true), "re-roll: and its roll starts, announced like any other (" .. table.concat(SAID, " | ") .. ")")
+        Check(pinWin and pinWin:IsShown() and LootLedgerDB.masterPinShown == true and PinRow(p) ~= nil, "re-roll: the pinned list opens with the item on it")
+        Check(e.to == "Bob Stonefist" and e.how == "need" and e.roll == 44, "re-roll: the log keeps who has it while the roll runs")
+        Check(NS.RollFromLog(run, e) == false and #NS.Pending() == before + 1 and table.concat(PRINTED, " | "):find("a roll is already open", 1, true),
+            "re-roll: not while a roll is open")
+        Sys("Alice rolls 80 (1-100)")
+        Sys("Bob rolls 12 (1-100)")
+        NS.EndRoll()
+        FlushTimers()
+        Check(#p.rolls == 2 and p.rolls[1].name == "Alice Dawn" and NS.RollStateText(p):find("Top:", 1, true)
+            and NS.TradeTimeText(p):find("~1 h 50 m", 1, true), "re-roll: the rolls are on the item, with the time left to trade it (" .. NS.TradeTimeText(p) .. ")")
+        SAID, PRINTED = {}, {}
+        NS.RollAward(p, "Alice Dawn", { pick = "Main spec", roll = 80 })
+        FlushTimers()
+        Check(e.to == "Alice Dawn" and e.how == "roll" and e.roll == 80 and e.pick == "Main spec" and #e.rolls == 2 and p.winner == "Alice Dawn" and OnList(p),
+            "re-roll: the winner named is who the log says has it now")
+        Check(SAID[1] and SAID[1]:find("goes to Alice Dawn (Main spec, rolled 80). Bob Stonefist has it: please trade it.", 1, true)
+            and table.concat(PRINTED, " | "):find("Bob Stonefist has it and trades it.", 1, true), "re-roll: the group is told who trades it (" .. tostring(SAID[1]) .. ")")
+        local prow = PinRow(p)
+        TIP = {}
+        prow:GetScript("OnEnter")(prow)
+        Check(not prow.parts.buttons.trade.on and prow.parts.buttons.roll.label == "Re-roll"
+            and table.concat(TIP, " | "):find("Bob Stonefist has it, and trades it to the winner.", 1, true), "re-roll: no Trade button for an item somebody else has; the tooltip says who")
+        TIP = nil
+        -- taken back: as the log had it
+        NS.RollUnaward(p)
+        FlushTimers()
+        Check(e.to == "Bob Stonefist" and e.cls == "WARRIOR" and e.how == "need" and e.roll == 44 and e.pick == nil and e.rolls == nil and p.winner == nil,
+            "re-roll: the decision taken back, the log has it as before")
+        p.rolls, p.passed = nil, nil
+        Check(NS.RollStateText(p):find("Bob Stonefist", 1, true) and NS.RollStateText(p):find("has it", 1, true), "re-roll: an item not rolled yet says who has it")
+        -- from the log again while it is on the list: the same item, not a second one
+        NS.RollFromLog(run, e)
+        Check(#NS.Pending() == before + 1 and NS.RollSession() and NS.RollSession().pid == p.id, "re-roll: again from the log, it is the same item of the list")
+        Sys("Bob rolls 91 (1-100)")
+        NS.EndRoll()
+        FlushTimers()
+        -- the one who has it wins: it stays, and is off the list
+        SAID = {}
+        NS.RollAward(p, "Bob Stonefist", { pick = "Main spec", roll = 91 })
+        FlushTimers()
+        Check(not OnList(p) and #NS.Pending() == before and e.to == "Bob Stonefist" and e.how == "roll" and e.roll == 91
+            and SAID[1] and not SAID[1]:find("please trade", 1, true), "re-roll: won by the one who has it, it stays there and leaves the list")
+        -- once it left the list: a new item
+        NS.RollFromLog(run, e)
+        local p2 = NS.Pending()[#NS.Pending()]
+        Check(p2 ~= p and e.pid == p2.id and p2.was.how == "roll" and p2.was.roll == 91 and NS.RollSession().pid == p2.id, "re-roll: and can be rolled for once more")
+        NS.EndRoll()
+        FlushTimers()
+        -- one of my own: no holder, traded like any item of the list
+        local mine = { t = NOW - 60, item = 18822, link = L(4, 18822, "Obsidian Edged Blade"), q = 4, n = 1, to = me, how = "greed", roll = 70, src = "trash" }
+        run.loot[#run.loot + 1] = mine
+        NS.RollFromLog(run, mine)
+        local p3 = NS.Pending()[#NS.Pending()]
+        Check(p3.item == 18822 and p3.holder == nil and p3.was.how == "greed" and NS.TradeTimeText(p3):find("not in bags", 1, true), "re-roll: my own drop has no other holder")
+        NS.EndRoll()
+        FlushTimers()
+        NS.RollAward(p3, "Alice Dawn")
+        NS.RollUnaward(p3)
+        Check(mine.to == me and mine.how == "greed" and mine.roll == 70, "re-roll: and goes back to how it was won")
+        -- back on the list without a roll, to hand out some other way
+        local back = { t = NOW - 60, item = 18824, link = L(4, 18824, "Magma Tempered Boots"), q = 4, n = 1, to = "Tessa Quill", cls = "PRIEST", how = "greed", roll = 3, src = "trash" }
+        run.loot[#run.loot + 1] = back
+        NS.ShowMasterPin(false)
+        SAID, SENT, PRINTED = {}, {}, {}
+        NS.EntryMenu(run, back)
+        FindMenu().onPick("pool")
+        FlushTimers()
+        local p4 = NS.Pending()[#NS.Pending()]
+        Check(p4.item == 18824 and back.pid == p4.id and p4.holder == "Tessa Quill" and NS.RollSession() == nil and #SAID == 0 and #SENT == 0
+            and (NS.MasterPin()):IsShown() and PinRow(p4) ~= nil and table.concat(PRINTED, " | "):find("is back on the Loot master list.", 1, true)
+            and back.to == "Tessa Quill" and back.how == "greed", "pool: Put back puts the drop on the list and opens the pinned list, with no roll and nothing said")
+        local n4 = #NS.Pending()
+        PRINTED = {}
+        NS.EntryMenu(run, back)
+        FindMenu().onPick("pool")
+        FlushTimers()
+        Check(#NS.Pending() == n4 and table.concat(PRINTED, " | "):find("is on the Loot master list already.", 1, true), "pool: once only")
+        NS.RollAward(p4, "Alice Dawn")
+        FlushTimers()
+        Check(back.to == "Alice Dawn" and back.how == "ml" and p4.winner == "Alice Dawn" and table.concat(SAID, " | "):find("Tessa Quill has it: please trade it.", 1, true),
+            "pool: given by hand from the list, the log follows and the group is told who trades it")
+        local dg = NS.Group(run.group) or NS.ActiveGroup()
+        local wasDE = dg.de
+        dg.de = "Bob Stonefist"
+        NS.RollSendToDE(p4)
+        FlushTimers()
+        Check(p4.de == true and p4.winner == "Bob Stonefist" and back.tag == "de" and back.to == "Bob Stonefist", "pool: or sent to the disenchanter (" .. tostring(p4.winner) .. ")")
+        dg.de = wasDE
+        NS.RollUnaward(p4)
+        Check(back.to == "Tessa Quill" and back.how == "greed" and back.roll == 3 and back.tag == nil, "pool: taken back, the log has it as it was")
+        for i, y in ipairs(NS.Pending()) do
+            if y == p4 then table.remove(NS.Pending(), i) break end
+        end
+        table.remove(run.loot)
+        -- alone: no roll, and nothing added
+        local n = #NS.Pending()
+        local wasRaid, wasGrouped = RAID, GROUPED
+        RAID, GROUPED = false, false
+        PRINTED = {}
+        local lone = { t = NOW - 60, item = 18823, link = L(4, 18823, "Aged Core Leather Gloves"), q = 4, n = 1, to = "Bob Stonefist", how = "need", src = "trash" }
+        run.loot[#run.loot + 1] = lone
+        Check(NS.RollFromLog(run, lone) == false and #NS.Pending() == n and lone.pid == nil and table.concat(PRINTED, " | "):find("you aren't in a group", 1, true),
+            "re-roll: not without a group")
+        RAID, GROUPED = wasRaid, wasGrouped
+        -- as it was
+        for _, x in ipairs({ p2, p3 }) do
+            for i, y in ipairs(NS.Pending()) do
+                if y == x then table.remove(NS.Pending(), i) break end
+            end
+        end
+        for _ = 1, 3 do table.remove(run.loot) end
+        NS.ShowMasterPin(wasPinned and true or false)
+        NS.Changed()
+        FlushTimers()
+        SENT, SAID, PRINTED = {}, {}, {}
+    end)()
 
     -- what the group has on: one inspect a day of each player, in a raid group's session
     ;(function()
