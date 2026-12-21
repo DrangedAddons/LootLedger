@@ -4825,6 +4825,72 @@ do
         SENT, SAID, PRINTED = {}, {}, {}
     end)()
 
+    -- a trade with the disenchanter: everything sent there goes in, not one item a trade
+    ;(function()
+        local dg = NS.Group(run.group) or NS.ActiveGroup()
+        local wasDE, wasBag, wasTips, n0, loot0 = dg.de, {}, {}, #NS.Pending(), #run.loot
+        for i = 1, 6 do wasBag[i], wasTips[i], BAG[i], TIPS[i] = BAG[i], TIPS[i], nil, nil end
+        local links, ps, es = {}, {}, {}
+        for i, def in ipairs({ { 18901, "Dull Band" }, { 18902, "Plain Cloak" }, { 18903, "Old Mace" }, { 18904, "Fine Helm" }, { 18905, "Bent Shield" } }) do
+            links[i] = L(3, def[1], def[2])
+            es[i] = { t = NOW - 60, item = def[1], link = links[i], q = 3, n = 1, to = me, how = "ml", src = "trash" }
+            run.loot[#run.loot + 1] = es[i]
+            ps[i] = NS.ListFromLog(run, es[i])
+            BAG[i] = def[1]
+        end
+        dg.de = "Tessa Quill"
+        NS.RollSendToDE(ps[3]) -- sent there while somebody else was the disenchanter
+        dg.de = "Bob Stonefist"
+        NS.RollSendToDE(ps[1])
+        NS.RollSendToDE(ps[2])
+        NS.RollAward(ps[4], "Alice Dawn")   -- somebody else's
+        NS.RollAward(ps[5], "Bob Stonefist") -- the disenchanter's own, given by hand
+        FlushTimers()
+        Check(ps[1].de and ps[1].winner == "Bob Stonefist" and ps[3].de and ps[3].winner == "Tessa Quill" and not ps[5].de, "de trade: items sent to the disenchanter, one under an earlier name")
+        TRADES, USED, PRINTED = {}, {}, {}
+        UNITS.NPC = UNITS.raid2
+        FireEvent("TRADE_SHOW")
+        Check(#USED == 1 and USED[1] == "0:1", "de trade: the first item goes in when the window opens")
+        FlushTimers()
+        Check(table.concat(USED, " ") == "0:1 0:2 0:3 0:5", "de trade: then every other one that is to be disenchanted, and what else is the disenchanter's (" .. table.concat(USED, " ") .. ")")
+        TRADE_SLOTS[1], TRADE_SLOTS[2], TRADE_SLOTS[3], TRADE_SLOTS[4] = links[1], links[2], links[3], links[5]
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+        FireEvent("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+        FireEvent("TRADE_CLOSED")
+        FlushTimers()
+        Check(#NS.Pending() == n0 + 1 and NS.Pending()[#NS.Pending()] == ps[4] and es[3].to == "Bob Stonefist" and es[3].tag == "de"
+            and es[1].to == "Bob Stonefist" and es[4].to == "Alice Dawn", "de trade: all of them leave the list, and the log has the disenchanter who got them")
+        -- a trade closed at once: nothing more goes in, and not into the next trade
+        for i = 1, 6 do TRADE_SLOTS[i] = nil end
+        local e6 = { t = NOW - 60, item = 18906, link = L(3, 18906, "Torn Sash"), q = 3, n = 1, to = me, how = "ml", src = "trash" }
+        local e7 = { t = NOW - 60, item = 18907, link = L(3, 18907, "Thin Robe"), q = 3, n = 1, to = me, how = "ml", src = "trash" }
+        run.loot[#run.loot + 1], run.loot[#run.loot + 2] = e6, e7
+        local p6, p7 = NS.ListFromLog(run, e6), NS.ListFromLog(run, e7)
+        BAG[1], BAG[2] = 18906, 18907
+        NS.RollSendToDE(p6)
+        NS.RollSendToDE(p7)
+        USED = {}
+        FireEvent("TRADE_SHOW")
+        FireEvent("TRADE_CLOSED")
+        UNITS.NPC = UNITS.raid3
+        FireEvent("TRADE_SHOW")
+        FlushTimers()
+        Check(table.concat(USED, " ") == "0:1 0:4", "de trade: a trade closed at once gets the first item only; the next trade gets that player's item and none of the disenchanter's (" .. table.concat(USED, " ") .. ")")
+        FireEvent("TRADE_CLOSED")
+        -- as it was
+        for _, x in ipairs({ ps[4], p6, p7 }) do
+            for i, y in ipairs(NS.Pending()) do
+                if y == x then table.remove(NS.Pending(), i) break end
+            end
+        end
+        while #run.loot > loot0 do table.remove(run.loot) end
+        for i = 1, 6 do BAG[i], TIPS[i] = wasBag[i], wasTips[i] end
+        dg.de = wasDE
+        NS.Changed()
+        FlushTimers()
+        SENT, SAID, PRINTED, USED, TRADES = {}, {}, {}, {}, {}
+    end)()
+
     -- what the group has on: one inspect a day of each player, in a raid group's session
     ;(function()
         local hood, sabatons, slippers = L(3, 4001, "Grey Hood"), L(3, 4002, "Iron Sabatons"), L(2, 4003, "Worn Slippers")

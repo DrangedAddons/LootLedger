@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.86.0
+
+/reload is enough.
+
+- **Trading with the disenchanter puts every disenchant item in.** Open a trade with the disenchanter and everything on the Loot master list that is marked to disenchant goes into the window, up to the six places a trade has. Before, only one went in.
+- The items go in one after another, a fifth of a second apart. They used to be put in all at the same instant, and the game took the first only.
+- An item sent to disenchant before you changed the group's disenchanter goes along too, and the log gets the name of who received it.
+- The same for any player: everything on the list that is theirs goes into one trade.
+- With more than six, chat says how many are left: trade again for the rest.
+
 ## 0.85.1
 
 /reload is enough.

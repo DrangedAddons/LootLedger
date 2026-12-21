@@ -804,10 +804,15 @@ function NS.RollMoved(e, name)
     end
 end
 
-function NS.RollSendToDE(p)
-    local e, run = EntryOf(p)
+-- Who an item's group sends things to for disenchanting.
+local function DisenchanterFor(p)
+    local _, run = EntryOf(p)
     local g = (run and NS.Group(run.group)) or NS.ActiveGroup()
-    local name = g and g.de
+    return g and g.de or nil
+end
+
+function NS.RollSendToDE(p)
+    local name = DisenchanterFor(p)
     if not name and p.test then name = "Tessa Quillfeather" end
     if not name then
         NS.Print("this group has no disenchanter. Set one in a player's menu on the Groups tab.")
@@ -1632,22 +1637,50 @@ function NS.RollTrade(p)
     pcall(InitiateTrade, unit)
 end
 
+-- Whether an item of the list goes into a trade with this player: theirs by
+-- the list, or sent to be disenchanted and they are the disenchanter (one
+-- that was sent there under another name, before the disenchanter changed,
+-- goes along too).
+local function GoesTo(p, partner)
+    if p.test or Holder(p) then return false end
+    if p.winner == partner then return true end
+    return p.de == true and DisenchanterFor(p) == partner
+end
+
+local TRADE_SLOTS, PUT_EVERY = 6, 0.2
+
+-- The trade window opened: everything of the list that goes to this player is
+-- put in, up to the window's six places. One after another, a moment apart:
+-- several put in at the same instant and the game takes the first only.
 local function OnTradeShow()
     trade.partner, trade.items, trade.links = NS.UnitFull("NPC"), {}, {}
     trade.open, trade.looked = true, nil
-    if not trade.partner then return end
+    trade.seq = (trade.seq or 0) + 1
+    local partner, seq = trade.partner, trade.seq
+    if not partner then return end
     local use = (C_Container and C_Container.UseContainerItem) or UseContainerItem
     if type(use) ~= "function" then return end
-    local used, n = {}, 0
+    local used, queue, more = {}, {}, 0
     for _, p in ipairs(Items()) do
-        if p.winner == trade.partner and not p.test and not Holder(p) and n < 6 then
+        if GoesTo(p, partner) then
             local bag, slot = FindInBags(p.item, used)
-            if bag then
+            if bag and #queue < TRADE_SLOTS then
                 used[bag .. ":" .. slot] = true
-                n = n + 1
-                pcall(use, bag, slot)
+                queue[#queue + 1] = { bag, slot }
+            elseif bag then
+                more = more + 1
             end
         end
+    end
+    for i, at in ipairs(queue) do
+        local function Put()
+            -- not into a trade that was closed, or the next one
+            if trade.open and trade.seq == seq then pcall(use, at[1], at[2]) end
+        end
+        if i == 1 then Put() else After((i - 1) * PUT_EVERY, Put) end
+    end
+    if more > 0 then
+        NS.Print(("%d more for %s than a trade holds: trade again for the rest."):format(more, partner))
     end
 end
 
@@ -1670,6 +1703,17 @@ local function OnTradeDone()
         local hit
         for _, p in ipairs(Items()) do
             if p.item == id and not p.test and not p.holder and p.winner == partner then hit = p break end
+        end
+        if not hit then
+            -- sent to be disenchanted under another name: the disenchanter has it now
+            for _, p in ipairs(Items()) do
+                if p.item == id and p.de and p.winner and GoesTo(p, partner) then hit = p break end
+            end
+            if hit then
+                hit.winner = partner
+                local e = EntryOf(hit)
+                if e then e.to, e.cls = partner, NS.ClassOf(partner) end
+            end
         end
         if not hit then
             -- traded to someone the list didn't name: that is who got it
