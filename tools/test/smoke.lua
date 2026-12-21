@@ -4727,6 +4727,8 @@ do
         Check(#TRADES == 1 and #USED == 1 and USED[1] == "0:6" and not table.concat(PRINTED, " | "):find("still has it", 1, true),
             "re-roll: Trade then puts it in the trade window")
         FireEvent("TRADE_CLOSED")
+        FlushTimers()
+        Check(OnList(p), "re-roll: a trade closed with nothing traded leaves it on the list")
         -- taken back for the checks that follow, as the log had it
         BAG[6], TIPS[6] = wasSlot, wasTip
         p.holder = "Bob Stonefist"
@@ -4886,6 +4888,152 @@ do
         while #run.loot > loot0 do table.remove(run.loot) end
         for i = 1, 6 do BAG[i], TIPS[i] = wasBag[i], wasTips[i] end
         dg.de = wasDE
+        NS.Changed()
+        FlushTimers()
+        SENT, SAID, PRINTED, USED, TRADES = {}, {}, {}, {}, {}
+    end)()
+
+    -- a finished trade is noticed however the game tells it
+    ;(function()
+        local wasBag, wasTips, loot0, wasNPC = {}, {}, #run.loot, UNITS.NPC
+        for i = 1, 6 do wasBag[i], wasTips[i], BAG[i], TIPS[i], TRADE_SLOTS[i] = BAG[i], TIPS[i], nil, nil, nil end
+        local made = {}
+        local function Item(id, name, slot)
+            local link = L(4, id, name)
+            local e = { t = NOW - 60, item = id, link = link, q = 4, n = 1, to = me, how = "ml", src = "trash" }
+            run.loot[#run.loot + 1] = e
+            local p = NS.ListFromLog(run, e)
+            made[#made + 1] = p
+            BAG[slot] = id
+            return p, e, link
+        end
+        local function OnList(p)
+            for _, x in ipairs(NS.Pending()) do
+                if x == p then return true end
+            end
+            return false
+        end
+        NS.ShowMasterPin(false)
+        -- the window empties before "Trade complete." comes
+        local p1, e1, l1 = Item(18911, "Wiped Blade", 1)
+        NS.RollAward(p1, "Alice Dawn")
+        UNITS.NPC = UNITS.raid3
+        USED = {}
+        FireEvent("TRADE_SHOW")
+        TRADE_SLOTS[1] = l1
+        FireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+        TRADE_SLOTS[1] = nil
+        FireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+        FireEvent("TRADE_CLOSED")
+        Check(OnList(p1), "trade: closing alone doesn't take an item off the list")
+        PRINTED = {}
+        FireEvent("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+        Check(USED[1] == "0:1" and not OnList(p1) and e1.to == "Alice Dawn" and table.concat(PRINTED, " | "):find("traded to Alice Dawn", 1, true),
+            "trade: what was accepted counts, also when the window is empty by the time the trade is complete")
+        BAG[1] = nil
+        FlushTimers()
+        -- no "Trade complete." at all: the item is gone from the bags
+        local p2, e2 = Item(18912, "Silent Helm", 2)
+        NS.RollAward(p2, "Alice Dawn")
+        FireEvent("TRADE_SHOW")
+        FireEvent("TRADE_CLOSED")
+        Check(OnList(p2), "trade: still on the list while it is in the bags")
+        BAG[2] = nil
+        PRINTED = {}
+        FlushTimers()
+        Check(not OnList(p2) and e2.to == "Alice Dawn" and table.concat(PRINTED, " | "):find("traded to Alice Dawn", 1, true),
+            "trade: an item that left the bags in the trade is off the list, with nothing else to go by")
+        -- cancelled: it stays, and leaving the bags later is no trade
+        local p3, e3, l3 = Item(18913, "Kept Ring", 3)
+        NS.RollAward(p3, "Alice Dawn")
+        FireEvent("TRADE_SHOW")
+        TRADE_SLOTS[1] = l3
+        FireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+        TRADE_SLOTS[1] = nil
+        FireEvent("TRADE_CLOSED")
+        FlushTimers()
+        Check(OnList(p3), "trade: a trade that was cancelled leaves the item on the list")
+        BAG[3] = nil
+        UNITS.NPC = UNITS.raid2
+        FireEvent("TRADE_SHOW")
+        FireEvent("TRADE_CLOSED")
+        FlushTimers()
+        Check(OnList(p3) and e3.to == "Alice Dawn", "trade: one that leaves the bags some time after a trade wasn't traded in it")
+        BAG[3] = 18913
+        -- somebody else opened the trade and the game has no name yet
+        UNITS.NPC = nil
+        USED = {}
+        FireEvent("TRADE_SHOW")
+        Check(#USED == 0, "trade: nothing is put in while the partner isn't known")
+        UNITS.NPC = UNITS.raid3
+        FlushTimers()
+        Check(#USED == 1 and USED[1] == "0:3", "trade: once the name is there, the items go in (" .. table.concat(USED, " ") .. ")")
+        TRADE_SLOTS[1] = l3
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+        FireEvent("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+        FireEvent("TRADE_CLOSED")
+        Check(not OnList(p3), "trade: and the trade counts")
+        BAG[3], TRADE_SLOTS[1] = nil, nil
+        FlushTimers()
+        -- no unit to ask at all: the name the trade window shows
+        local p4, e4, l4 = Item(18914, "Named Cloak", 4)
+        NS.RollAward(p4, "Alice Dawn")
+        UNITS.NPC = nil
+        TradeFrameRecipientNameText = { GetText = function() return "Alice" end }
+        USED = {}
+        FireEvent("TRADE_SHOW")
+        TRADE_SLOTS[1] = l4
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+        FireEvent("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+        FireEvent("TRADE_CLOSED")
+        Check(USED[1] == "0:4" and not OnList(p4) and e4.to == "Alice Dawn", "trade: the partner is read from the trade window when the game gives no unit")
+        TradeFrameRecipientNameText = nil
+        BAG[4], TRADE_SLOTS[1] = nil, nil
+        FlushTimers()
+        -- traded to somebody else than was named
+        local p5, e5, l5 = Item(18915, "Swapped Axe", 5)
+        NS.RollAward(p5, "Alice Dawn", { pick = "Main spec", roll = 77 })
+        UNITS.NPC = UNITS.raid2
+        USED, PRINTED = {}, {}
+        FireEvent("TRADE_SHOW")
+        TRADE_SLOTS[1] = l5
+        FireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+        FireEvent("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+        FireEvent("TRADE_CLOSED")
+        Check(#USED == 0 and not OnList(p5) and e5.to == "Bob Stonefist" and e5.how == "ml" and e5.roll == nil
+            and table.concat(PRINTED, " | "):find("traded to Bob Stonefist, not Alice Dawn as named", 1, true),
+            "trade: an item traded to somebody else than was named is theirs, and off the list (" .. table.concat(PRINTED, " | ") .. ")")
+        BAG[5], TRADE_SLOTS[1] = nil, nil
+        FlushTimers()
+        -- put in, taken out again, and something else traded: still to hand out
+        local p6, e6, l6 = Item(18916, "Second Thought Staff", 6)
+        NS.RollAward(p6, "Alice Dawn")
+        UNITS.NPC = UNITS.raid3
+        FireEvent("TRADE_SHOW")
+        TRADE_SLOTS[1] = l6
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 0)
+        TRADE_SLOTS[1] = nil
+        FireEvent("TRADE_PLAYER_ITEM_CHANGED", 1)
+        FireEvent("TRADE_ACCEPT_UPDATE", 0, 0)
+        FireEvent("TRADE_ACCEPT_UPDATE", 1, 1)
+        FireEvent("UI_INFO_MESSAGE", 1, ERR_TRADE_COMPLETE)
+        FireEvent("TRADE_CLOSED")
+        FlushTimers()
+        Check(OnList(p6) and e6.to == "Alice Dawn" and NS.rollError == nil, "trade: an item taken out of the window again before the trade stays on the list (" .. tostring(NS.rollError) .. ")")
+        -- as it was
+        for _, x in ipairs(made) do
+            for i, y in ipairs(NS.Pending()) do
+                if y == x then table.remove(NS.Pending(), i) break end
+            end
+        end
+        while #run.loot > loot0 do table.remove(run.loot) end
+        for i = 1, 6 do BAG[i], TIPS[i], TRADE_SLOTS[i] = wasBag[i], wasTips[i], nil end
+        UNITS.NPC = wasNPC
+        FireEvent("TRADE_SHOW")
+        FireEvent("TRADE_CLOSED")
         NS.Changed()
         FlushTimers()
         SENT, SAID, PRINTED, USED, TRADES = {}, {}, {}, {}, {}

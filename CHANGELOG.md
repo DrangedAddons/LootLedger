@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.87.1
+
+/reload is enough.
+
+- **Traded items leave the Loot master list reliably.** An item could stay on the list after you had traded it, mostly when the other player opened the trade. Three faults were behind it:
+  - The addon read what was in the trade window each time it changed, also while the window emptied as the trade went through, and then had nothing to go by. It now keeps what was in the window when you accepted.
+  - When someone else opens the trade the game doesn't always have their name at once. Without it nothing was put in and nothing was counted. The name is asked for again, and read from the trade window if need be.
+  - An item traded to someone other than the player you had named was ignored. It now leaves the list, and the log names who you traded it to.
+- **A second check on your bags.** For a few seconds after a trade closes the addon looks at your bags: an item of the list that is no longer there was traded, whatever the game reported.
+- A cancelled trade leaves the item on the list, and so does taking the item out of the window before trading.
+
 ## 0.87.0
 
 /reload is enough.

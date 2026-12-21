@@ -1611,9 +1611,18 @@ end
 ---------------------------------------------------------
 --  SECTION: Trading it out
 ---------------------------------------------------------
--- partner; items, links: what is in this side of the window; open: the window
--- is up; looked: the partner that was inspected for this trade
-local trade = { items = {}, links = {} }
+-- One table a trade, made when its window opens.
+--   partner          who it is with (Partner: asked again while not known)
+--   items, links     what is in this side of the window, as last read
+--   accepted         the same, as it stood when this side accepted
+--   open             the window is up; put: the list's items were put in
+--   looked           the partner that was inspected for this trade
+--   snap             item ID -> how many of it the bags held when it opened
+--   gone             item ID -> how many of it were taken off the list for it
+-- A finished trade is told two ways, and either is enough: the game's "Trade
+-- complete." with what was in the window, and the bags, which hold less of an
+-- item once the trade is over (looked at a few times after it closes).
+local trade = { items = {}, links = {}, gone = {} }
 
 -- Opens a trade with the item's winner; the item is put in when the window opens.
 function NS.RollTrade(p)
@@ -1647,19 +1656,51 @@ local function GoesTo(p, partner)
     return p.de == true and DisenchanterFor(p) == partner
 end
 
+-- The four the events call. What they are made of is in a block of its own:
+-- this file's main chunk is at Lua's limit of 200 locals.
+local OnTradeShow, ReadTrade, OnTradeDone, OnTradeClosed
+do
 local TRADE_SLOTS, PUT_EVERY = 6, 0.2
 
--- The trade window opened: everything of the list that goes to this player is
--- put in, up to the window's six places. One after another, a moment apart:
--- several put in at the same instant and the game takes the first only.
-local function OnTradeShow()
-    trade.partner, trade.items, trade.links = NS.UnitFull("NPC"), {}, {}
-    trade.open, trade.looked = true, nil
-    trade.seq = (trade.seq or 0) + 1
-    local partner, seq = trade.partner, trade.seq
+-- Who the trade is with. The game doesn't always have the name the moment the
+-- window opens (a trade somebody else started): asked again until it does,
+-- then from the name the trade window shows.
+local function Partner()
+    if trade.partner then return trade.partner end
+    local name = NS.UnitFull("NPC")
+    if not name then
+        local fs = rawget(_G, "TradeFrameRecipientNameText")
+        local ok, text = pcall(function() return fs and fs:GetText() end)
+        text = ok and Plain(text) or nil
+        if type(text) == "string" and text ~= "" then name = Resolve(text) end
+    end
+    trade.partner = name
+    return name
+end
+
+local function BagCounts()
+    local out = {}
+    for bag = 0, 4 do
+        local slots = BagCall("GetContainerNumSlots", bag)
+        for slot = 1, type(slots) == "number" and slots or 0 do
+            local id = BagCall("GetContainerItemID", bag, slot)
+            if id then out[id] = (out[id] or 0) + 1 end
+        end
+    end
+    return out
+end
+
+-- Everything of the list that goes to the partner is put in, up to the
+-- window's six places. One after another, a moment apart: several put in at
+-- the same instant and the game takes the first only. Once a trade.
+local function PutIn()
+    local t = trade
+    if t.put or not t.open then return end
+    local partner = Partner()
     if not partner then return end
     local use = (C_Container and C_Container.UseContainerItem) or UseContainerItem
     if type(use) ~= "function" then return end
+    t.put = true
     local used, queue, more = {}, {}, 0
     for _, p in ipairs(Items()) do
         if GoesTo(p, partner) then
@@ -1675,7 +1716,7 @@ local function OnTradeShow()
     for i, at in ipairs(queue) do
         local function Put()
             -- not into a trade that was closed, or the next one
-            if trade.open and trade.seq == seq then pcall(use, at[1], at[2]) end
+            if trade == t and t.open then pcall(use, at[1], at[2]) end
         end
         if i == 1 then Put() else After((i - 1) * PUT_EVERY, Put) end
     end
@@ -1684,7 +1725,118 @@ local function OnTradeShow()
     end
 end
 
-local function ReadTrade()
+-- The list's item decided some other way than it was traded: the list and the
+-- log follow the trade. A roll it was won on isn't the new holder's.
+local function Reassign(p, name)
+    p.winner = name
+    if not p.de then p.pick, p.roll = nil, nil end
+    local e = EntryOf(p)
+    if e then
+        e.to, e.cls, e.moved = name, NS.ClassOf(name), nil
+        if not p.de then e.how, e.roll, e.pick = "ml", nil, nil end
+    end
+end
+
+-- One of this item left in trade t: the list's item it was, off the list.
+-- The one named for the partner first; then one sent to be disenchanted under
+-- another name, one nobody was named for, and last one named for somebody
+-- else: whoever was traded the item has it.
+local function Settle(t, id)
+    local partner = t.partner
+    local function Find(test)
+        -- the loot master's own before one that somebody else was holding
+        for pass = 1, 2 do
+            for _, p in ipairs(Items()) do
+                if p.item == id and not p.test and ((pass == 1) == (p.holder == nil)) and test(p) then return p end
+            end
+        end
+    end
+    local hit, how
+    if partner then
+        hit = Find(function(p) return p.winner == partner end)
+        if not hit then
+            hit = Find(function(p) return p.de and p.winner ~= nil and DisenchanterFor(p) == partner end)
+            if hit then Reassign(hit, partner) end
+        end
+        if not hit then
+            hit = Find(function(p) return not p.winner end)
+            if hit then
+                hit.holder = nil
+                NS.RollAward(hit, partner)
+            end
+        end
+        if not hit then
+            hit = Find(function(p) return p.winner ~= nil end)
+            if hit then
+                how = ("traded to %s, not %s as named"):format(partner, hit.winner)
+                Reassign(hit, partner)
+            end
+        end
+        how = how or ("traded to " .. partner)
+    else
+        -- nobody to name: it went to who it was named for
+        hit = Find(function(p) return p.winner ~= nil end)
+        how = hit and ("traded to " .. hit.winner)
+    end
+    if not hit then return false end
+    hit.holder = nil
+    Done(hit, how)
+    t.gone[id] = (t.gone[id] or 0) + 1
+    return true
+end
+
+-- What the bags hold less of than when the trade opened left in it.
+local function CheckBags(t)
+    if not t.snap then return end
+    local now
+    for _, p in ipairs(Items()) do
+        local id = p.item
+        if not p.test and t.snap[id] then
+            now = now or BagCounts()
+            local left = t.snap[id] - (now[id] or 0) - (t.gone[id] or 0)
+            if left > 0 then Settle(t, id) end
+        end
+    end
+end
+
+-- The bags are looked at again for a while after a trade: what was traded
+-- leaves them a moment later than the window closes. After the last look the
+-- trade is over and done with: an item that leaves the bags later (sold,
+-- disenchanted, mailed) didn't leave in it.
+local BAG_CHECKS = { 0.3, 1, 3, 6 }
+local function WatchBags(t)
+    if t.watched then return end
+    t.watched = true
+    for i, wait in ipairs(BAG_CHECKS) do
+        After(wait, function()
+            if trade == t then CheckBags(t) end
+            if i == #BAG_CHECKS then t.snap = nil end
+        end)
+    end
+end
+
+function OnTradeShow()
+    -- the trade before this one: what left the bags in it is settled first
+    CheckBags(trade)
+    trade = { items = {}, links = {}, gone = {}, open = true, snap = BagCounts() }
+    local t = trade
+    Partner()
+    PutIn()
+    -- no name yet: once more when there is one
+    for _, wait in ipairs({ 0.3, 1 }) do
+        After(wait, function()
+            if trade == t then PutIn() end
+        end)
+    end
+end
+
+-- mine: 1 when this side has accepted, 0 when it hasn't; nil for a change of
+-- what is in the window.
+function ReadTrade(mine)
+    local t = trade
+    if not t.open then return end
+    Partner()
+    PutIn()
     if not GetTradePlayerItemLink then return end
     local items, links = {}, {}
     for i = 1, 6 do
@@ -1693,38 +1845,35 @@ local function ReadTrade()
         local id = NS.ItemID(link)
         if id then items[#items + 1], links[#links + 1] = id, link end
     end
-    trade.items, trade.links = items, links
+    -- What was accepted is what is traded: kept as it stood then, whatever the
+    -- window says while it empties. Taking the accept back lets go of it.
+    if mine == 1 then
+        t.accepted = t.accepted or items
+    elseif mine == 0 then
+        t.accepted = nil
+    end
+    t.items, t.links = items, links
 end
 
-local function OnTradeDone()
-    local partner = trade.partner
-    if not partner then return end
-    for _, id in ipairs(trade.items) do
-        local hit
-        for _, p in ipairs(Items()) do
-            if p.item == id and not p.test and not p.holder and p.winner == partner then hit = p break end
-        end
-        if not hit then
-            -- sent to be disenchanted under another name: the disenchanter has it now
-            for _, p in ipairs(Items()) do
-                if p.item == id and p.de and p.winner and GoesTo(p, partner) then hit = p break end
-            end
-            if hit then
-                hit.winner = partner
-                local e = EntryOf(hit)
-                if e then e.to, e.cls = partner, NS.ClassOf(partner) end
-            end
-        end
-        if not hit then
-            -- traded to someone the list didn't name: that is who got it
-            for _, p in ipairs(Items()) do
-                if p.item == id and not p.test and not p.holder and not p.winner then hit = p break end
-            end
-            if hit then NS.RollAward(hit, partner) end
-        end
-        if hit then Done(hit, "traded to " .. partner) end
-    end
-    trade.items = {}
+-- The game said "Trade complete.".
+function OnTradeDone()
+    local t = trade
+    if t.complete then return end
+    t.complete = true
+    Partner()
+    for _, id in ipairs(t.accepted or t.items) do Settle(t, id) end
+    CheckBags(t)
+    WatchBags(t)
+end
+
+function OnTradeClosed()
+    local t = trade
+    if not t.open then return end
+    t.open = nil
+    Partner()
+    CheckBags(t)
+    WatchBags(t)
+end
 end
 
 ---------------------------------------------------------
@@ -3009,9 +3158,12 @@ local handlers = {
         ReadTrade()
         NS.TradeGearRefresh()
     end,
-    TRADE_ACCEPT_UPDATE = function() ReadTrade() end,
+    TRADE_ACCEPT_UPDATE = function(mine)
+        mine = Plain(mine)
+        ReadTrade((mine == 1 or mine == true) and 1 or 0)
+    end,
     TRADE_CLOSED = function()
-        trade.open = nil
+        OnTradeClosed()
         NS.TradeGearRefresh()
     end,
     UI_INFO_MESSAGE = function(_, msg)
