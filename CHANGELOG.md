@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.87.0
+
+/reload is enough.
+
+- **Loot to hand out: each roller's loot this phase.** A roll's line in the pinned list now names the raid groups that player has loot from in the current phase, with the loot count under each name. It sits between the roll and what they have on.
+- **Hover a group** for that loot: the items, newest first, with the date and "off spec" where it was one.
+- The count is the summary's Loot number: off spec is in it only while Count off spec is ticked. What was disenchanted or is held by the trash holder is not the player's loot and is left out.
+- A player with nothing says "no loot this phase".
+- Two groups fit. With more, the second cell is "N other groups" with their loot added up, and its tooltip lists each.
+- The window is 200 wider to make room.
+- Pick-up runs are no raid group's and are not shown.
+
 ## 0.86.0
 
 /reload is enough.

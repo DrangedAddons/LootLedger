@@ -1923,8 +1923,10 @@ function NS.RollPopup() return popup end
 --  SECTION: The Loot master tab
 ---------------------------------------------------------
 local LIST_W, ROW_H, ROWS, BTN = 984, 34, 13, 26
-local PIN_W, PIN_ROW_H, PIN_ROWS, PIN_BTN = 760, 28, 14, 24
+local PIN_W, PIN_ROW_H, PIN_ROWS, PIN_BTN = 960, 28, 14, 24
 local GEAR_W = 300 -- the right end of a roll's line: what that player has on
+-- left of it: the raid groups the player has loot from this phase, a cell each
+local HIST_W, HIST_CELL, HIST_CELLS = 200, 100, 2
 local TIME_W, GAP = 70, 4
 -- An item's actions are buttons with one of the game's own icons, all of them
 -- in this build's files: the dice and the red circle of the game's roll
@@ -2068,6 +2070,82 @@ local function GearButton(row)
     return b
 end
 
+-- On a roll's line, what the player has had this phase: a raid group's name
+-- with the loot from it under it, and that loot in the tooltip. sets: what
+-- the cell stands for, one group or, in the last cell, all that didn't fit.
+local function HistTip(self)
+    if not self.sets then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("|c" .. NS.ClassColor(NS.ClassOf(self.who)) .. (self.who or "?") .. "|r")
+    local room = 24
+    for _, x in ipairs(self.sets) do
+        GameTooltip:AddDoubleLine(x.g.name, x.phase, 1, 0.82, 0, 0.6, 0.6, 0.6)
+        -- the newest first
+        for i = #x.loot, 1, -1 do
+            if room == 0 then
+                GameTooltip:AddLine(("and %d more"):format(i), 0.6, 0.6, 0.6)
+                break
+            end
+            room = room - 1
+            local e, run = x.loot[i].e, x.loot[i].run
+            GameTooltip:AddDoubleLine(NS.ItemLink(e) .. ((e.n or 1) > 1 and (" x" .. e.n) or ""),
+                date("%d %b", e.t or run.start) .. (NS.IsOffSpec(e) and "  off spec" or ""), 1, 1, 1, 0.6, 0.6, 0.6)
+        end
+        if x.n ~= #x.loot then GameTooltip:AddLine(("%d of them counted: off spec isn't."):format(x.n), 0.6, 0.6, 0.6) end
+    end
+    GameTooltip:Show()
+end
+
+local function HistCell(row)
+    local b = CreateFrame("Button", nil, row)
+    b:SetSize(HIST_CELL - 6, 24)
+    b.name = UI.Text(b, "", "GameFontNormalSmall")
+    b.name:SetPoint("TOPLEFT", 0, 0)
+    b.name:SetPoint("TOPRIGHT", 0, 0)
+    b.name:SetJustifyH("LEFT")
+    b.name:SetWordWrap(false)
+    b.count = UI.Text(b, "", "GameFontHighlightSmall")
+    b.count:SetPoint("BOTTOMLEFT", 0, 0)
+    b:SetScript("OnEnter", HistTip)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    -- a click is the line's: it names the winner
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:SetScript("OnClick", function(_, button)
+        local click = row:GetScript("OnClick")
+        if click then click(row, button) end
+    end)
+    b:Hide()
+    return b
+end
+
+-- name: nil clears the cells (a line that is no roll).
+local function SetHist(parts, name)
+    if not parts.hist then return end
+    local sets = name and NS.PhaseLoot(name) or nil
+    for i, b in ipairs(parts.hist) do
+        local x = sets and sets[i]
+        local shown
+        if x and i == HIST_CELLS and #sets > HIST_CELLS then
+            -- more groups than cells: the rest together
+            shown = {}
+            local n = 0
+            for k = i, #sets do
+                shown[#shown + 1] = sets[k]
+                n = n + sets[k].n
+            end
+            b.name:SetText(("%d other groups"):format(#shown))
+            b.count:SetText(("%d loot"):format(n))
+        elseif x then
+            shown = { x }
+            b.name:SetText(x.g.name)
+            b.count:SetText(("%d loot"):format(x.n))
+        end
+        b.sets, b.who = shown, name
+        b:SetShown(shown ~= nil)
+    end
+    parts.histNote:SetText((sets and #sets == 0) and "|cff666666no loot this phase|r" or "")
+end
+
 -- link: nil hides it. seen: when it was read, for the tooltip.
 local function SetGear(b, link, who, seen)
     b.link, b.who, b.seen = link, who, seen
@@ -2205,6 +2283,13 @@ local function RowParts(row)
         parts.gear = { GearButton(row), GearButton(row) }
         parts.gearNote = UI.Text(row, "", "GameFontDisableSmall")
         parts.gearNote:SetPoint("LEFT", row, "RIGHT", -GEAR_W, 0)
+        parts.hist = {}
+        for i = 1, HIST_CELLS do
+            parts.hist[i] = HistCell(row)
+            parts.hist[i]:SetPoint("LEFT", row, "RIGHT", -GEAR_W - HIST_W + (i - 1) * HIST_CELL, 0)
+        end
+        parts.histNote = UI.Text(row, "", "GameFontDisableSmall")
+        parts.histNote:SetPoint("LEFT", row, "RIGHT", -GEAR_W - HIST_W, 0)
     end
     row.text:ClearAllPoints()
     row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
@@ -2287,12 +2372,14 @@ local NO_TYPE = { r = 0.69, g = 0.69, b = 0.69 } -- a roll type that is no longe
 -- there is none. x = { of = the item, r = the roll, i = its place, best = of
 -- the first priority, color = its roll type's } or { of, note }. The roll type
 -- is in its colour; a roll of the first priority has that colour faintly
--- behind the whole line. At the right end, what the player has on.
+-- behind the whole line. At the right end, what the player has on; left of
+-- that, the raid groups they have loot from this phase.
 local function RenderRoll(row, parts, x)
     for _, b in pairs(parts.buttons) do b:Hide() end
     parts.time:SetText("")
-    parts.state:SetPoint("RIGHT", row, "RIGHT", -GEAR_W - 8, 0)
+    parts.state:SetPoint("RIGHT", row, "RIGHT", -GEAR_W - (parts.hist and HIST_W or 0) - 8, 0)
     local r = x.r
+    SetHist(parts, r and r.name or nil)
     local links, word, seen
     if r then
         local c = x.color or NO_TYPE
@@ -2362,6 +2449,7 @@ local function RenderItem(row, p)
         for _, b in ipairs(parts.gear) do b:Hide() end
         parts.gearNote:SetText("")
     end
+    SetHist(parts, nil)
     -- in the pinned list: whether its rolls are shown under it
     local fold = ""
     if row:GetParent().inline and (p.rolls or (session ~= nil and session.mine and session.pid == p.id)) then

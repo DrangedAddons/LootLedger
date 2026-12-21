@@ -3965,7 +3965,7 @@ do
         "pin: with nothing to hand out it is a short bar with its buttons (" .. tostring(pin:GetWidth()) .. " x " .. tostring(pin:GetHeight()) .. ")")
     NS.RollTest()
     FlushTimers()
-    Check(not pin.compact and pin:GetWidth() == 760 + 36 and pin:GetHeight() == 44 + 16 + #pinList.data * 28 + 4 and pinList:IsShown()
+    Check(not pin.compact and pin:GetWidth() == 960 + 36 and pin:GetHeight() == 44 + 16 + #pinList.data * 28 + 4 and pinList:IsShown()
         and pin.de:IsShown() and pin.deLabel:IsShown() and pin.nsTitle:IsShown() and not pin.empty:IsShown(),
         "pin: full size again when there is loot")
     NS.RollTestClear()
@@ -6979,6 +6979,117 @@ end)()
     NS.SetViewAll(wasAll)
     FlushTimers()
     if not wasShown then LootLedgerFrame:Hide() end
+end)()
+
+-- the pinned list's roll lines: what each player has had this phase, by raid group
+;(function()
+    local wasPinned, wasCount = LootLedgerDB.masterPinShown, LootLedgerDB.countOffSpec
+    local ga, gb, gc = NS.NewGroup("Hist A"), NS.NewGroup("Hist B"), NS.NewGroup("Hist C")
+    ga.phases = { { name = "Phase 1", t = 0 }, { name = "Phase 2", t = NOW - 5 * 86400 } }
+    local seq = 0
+    local function Drop(name, who, more)
+        seq = seq + 1
+        local e = { item = 72000 + seq, name = name, q = 4, n = 1, to = who, cls = "MAGE", how = "roll", src = "trash" }
+        for k, v in pairs(more or {}) do e[k] = v end
+        return e
+    end
+    local function Run(g, ago, drops)
+        local r = NS.NewRun({ group = g.id, inst = "Hist Hall", kind = "raid" })
+        r.start = NOW - ago
+        r.last = r.start
+        for i, e in ipairs(drops) do
+            e.t = r.start + i
+            r.loot[i] = e
+        end
+        return r
+    end
+    local runs = {
+        Run(ga, 10 * 86400, { Drop("Old Phase Staff", "Hista One") }),
+        Run(ga, 3 * 86400, { Drop("Ember Robe", "Hista One"), Drop("Ash Wand", "Hista One", { spec = "os" }), Drop("Dusted Ring", "Hista One", { tag = "de" }),
+            Drop("Sack of Trash", "Hista One", { tag = "bank" }), Drop("Other Hat", "Hista Two") }),
+        Run(ga, 2 * 86400, { Drop("Cinder Belt", "Hista One") }),
+        Run(gb, 4 * 86400, { Drop("Tide Cloak", "Hista One") }),
+    }
+    FlushTimers()
+    local sets = NS.PhaseLoot("Hista One")
+    Check(#sets == 2 and sets[1].g == ga and sets[1].phase == "Phase 2" and sets[1].n == 3 and #sets[1].loot == 3 and sets[1].loot[1].e.name == "Ember Robe"
+        and sets[1].loot[3].e.name == "Cinder Belt" and sets[2].g == gb and sets[2].n == 1 and sets[2].phase == "Phase 1",
+        "phase loot: a player's loot of each raid group's phase that is on, most first; not an earlier phase's, nor what was disenchanted or is the trash holder's")
+    Check(#NS.PhaseLoot("Hista Two") == 1 and #NS.PhaseLoot("Hista Nobody") == 0, "phase loot: each player their own; none is none")
+    NS.SetCountsOffSpec(false)
+    FlushTimers()
+    sets = NS.PhaseLoot("Hista One")
+    Check(sets[1].n == 2 and #sets[1].loot == 3, "phase loot: off spec is listed, and counted only while it counts")
+    -- on a roll's line of the pinned list
+    local held = Drop("Roll Me Blade", NS.Me())
+    held.t = NOW - 30
+    runs[3].loot[#runs[3].loot + 1] = held
+    local p = NS.ListFromLog(runs[3], held)
+    p.rolls = { { name = "Hista One", pick = "Main spec", n = 91, hi = 100 }, { name = "Hista Nobody", pick = "Main spec", n = 40, hi = 100 } }
+    p.open = true
+    NS.ShowMasterPin(true)
+    NS.RefreshMasterPin()
+    local pinWin, pl = NS.MasterPin()
+    local function Line(name)
+        for i, x in ipairs(pl.data) do
+            if x.of == p and x.r and x.r.name == name then return pl.rows[i] end
+        end
+    end
+    local one, nobody = Line("Hista One"), Line("Hista Nobody")
+    local cells = one.parts.hist
+    Check(pinWin:GetWidth() == 960 + 36 and #cells == 2 and cells[1]:IsShown() and cells[1].name:GetText() == "Hist A" and cells[1].count:GetText() == "2 loot"
+        and cells[2]:IsShown() and cells[2].name:GetText() == "Hist B" and cells[2].count:GetText() == "1 loot" and one.parts.histNote:GetText() == "",
+        "pin: a roll's line names the raid groups the player has loot from, with the count under each")
+    Check(not nobody.parts.hist[1]:IsShown() and not nobody.parts.hist[2]:IsShown() and nobody.parts.histNote:GetText():find("no loot this phase", 1, true),
+        "pin: a player with none says so")
+    local itemRow
+    for i, x in ipairs(pl.data) do
+        if x == p then itemRow = pl.rows[i] end
+    end
+    Check(itemRow and not itemRow.parts.hist[1]:IsShown() and itemRow.parts.histNote:GetText() == "", "pin: the item's own line has no such cells")
+    TIP = {}
+    cells[1]:GetScript("OnEnter")(cells[1])
+    local tip = table.concat(TIP, " | ")
+    Check(TIP[1]:find("Hista One", 1, true) and TIP[2] == "Hist A = Phase 2" and TIP[3]:find("item 72007", 1, true) and TIP[4]:find("item 72003", 1, true)
+        and TIP[4]:find("off spec", 1, true) and TIP[5]:find("item 72002", 1, true) and not TIP[5]:find("off spec", 1, true)
+        and tip:find("2 of them counted: off spec isn't.", 1, true)
+        and not tip:find("72001", 1, true) and not tip:find("72004", 1, true) and not tip:find("72005", 1, true) and not tip:find("72008", 1, true),
+        "pin: hovering a group shows that loot, the newest first (" .. tip .. ")")
+    TIP = nil
+    NS.SetCountsOffSpec(true)
+    FlushTimers()
+    Check(Line("Hista One").parts.hist[1].count:GetText() == "3 loot", "pin: the count follows Count off spec")
+    -- more groups than cells: the rest share the last one
+    runs[#runs + 1] = Run(gc, 86400, { Drop("Gale Boots", "Hista One") })
+    FlushTimers()
+    NS.RefreshMasterPin()
+    cells = Line("Hista One").parts.hist
+    TIP = {}
+    cells[2]:GetScript("OnEnter")(cells[2])
+    tip = table.concat(TIP, " | ")
+    Check(cells[1].name:GetText() == "Hist A" and cells[2].name:GetText() == "2 other groups" and cells[2].count:GetText() == "2 loot"
+        and tip:find("Hist B = Phase 1", 1, true) and tip:find("item 72008", 1, true) and tip:find("Hist C = Phase 1", 1, true) and tip:find("item 72010", 1, true)
+        and not tip:find("Hist A", 1, true),
+        "pin: with more groups than fit, the last cell is the others together (" .. tip .. ")")
+    TIP = nil
+    -- a click on a cell is a click on the line
+    cells[1]:Click("LeftButton")
+    FlushTimers()
+    Check(p.winner == "Hista One" and held.to == "Hista One", "pin: a click on a group's cell names the winner, as anywhere on the line")
+    -- as it was
+    for i, y in ipairs(NS.Pending()) do
+        if y == p then table.remove(NS.Pending(), i) break end
+    end
+    for _, r in ipairs(runs) do NS.DeleteRun(r) end
+    NS.DeleteGroup(ga.id)
+    NS.DeleteGroup(gb.id)
+    NS.DeleteGroup(gc.id)
+    LootLedgerDB.countOffSpec = wasCount
+    NS.ShowMasterPin(wasPinned and true or false)
+    NS.Changed()
+    FlushTimers()
+    Check(#NS.PhaseLoot("Hista One") == 0, "phase loot: gone with its sessions")
+    SENT, SAID, PRINTED = {}, {}, {}
 end)()
 
 if LOOK == "none" and OUT_DIR then

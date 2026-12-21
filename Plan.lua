@@ -945,6 +945,62 @@ function NS.PhaseSummary(g, index)
     return out, #runs, others, sent
 end
 
+---------------------------------------------------------
+--  SECTION: What a player has from the phases that are on
+---------------------------------------------------------
+-- For the loot master's roll lines (Rolls.lua): the raid groups a player has
+-- loot from in the phase each group is in now. One entry a group:
+-- { g, phase = its name, n = the loot that counts, as the summary's Loot
+-- column has it (off spec only while it is counted), loot = { { e, run } }
+-- oldest first: everything that is theirs, off spec too }.
+-- What was disenchanted, or is held as the trash holder, is nobody's loot and
+-- left out, as is what the quality shown hides. Pick-up runs are no group's.
+-- The active group is first, then the group with the most. Worked out once
+-- for everybody and kept until something changes.
+local phaseLoot
+local function BuildPhaseLoot()
+    local by = {}
+    for _, g in ipairs(NS.Groups()) do
+        local phases = NS.Phases(g)
+        for _, run in ipairs(NS.PhaseRuns(g, #phases)) do
+            for _, e in ipairs(run.loot) do
+                if e.to and e.tag ~= "de" and e.tag ~= "bank" and NS.Shown(e) then
+                    local mine = by[e.to]
+                    if not mine then
+                        mine = { at = {} }
+                        by[e.to] = mine
+                    end
+                    local x = mine.at[g.id]
+                    if not x then
+                        x = { g = g, phase = phases[#phases].name, n = 0, loot = {} }
+                        mine.at[g.id] = x
+                        mine[#mine + 1] = x
+                    end
+                    x.loot[#x.loot + 1] = { e = e, run = run }
+                    if NS.Counts(e) then x.n = x.n + 1 end
+                end
+            end
+        end
+    end
+    return by
+end
+
+local NO_LOOT = {}
+function NS.PhaseLoot(name)
+    if not db then return NO_LOOT end
+    phaseLoot = phaseLoot or BuildPhaseLoot()
+    local mine = phaseLoot[name]
+    if not mine then return NO_LOOT end
+    local active = NS.ActiveGroup()
+    table.sort(mine, function(x, y)
+        if (x.g == active) ~= (y.g == active) then return x.g == active end
+        if x.n ~= y.n then return x.n > y.n end
+        return x.g.name:lower() < y.g.name:lower()
+    end)
+    return mine
+end
+NS.OnChange(function() phaseLoot = nil end)
+
 table.insert(NS.onLoad, function()
     db = NS.db
     db.plans = type(db.plans) == "table" and db.plans or {}
