@@ -7915,6 +7915,57 @@ end)()
     PRINTED = {}
 end)()
 
+---------------------------------------------------------
+--  Groups tab: the status column says online or offline
+---------------------------------------------------------
+;(function()
+    local wasRaid, wasGrouped, wasParty1, wasConnected = RAID, GROUPED, UNITS.party1, UnitIsConnected
+    RAID, GROUPED, UNITS.party1 = false, true, PEOPLE[2]
+    UnitIsConnected = nil
+    local g = NS.NewGroup("Online Team")
+    NS.AddMember(g, NS.Me(), "HUNTER")
+    NS.AddMember(g, "Bob Stonefist", "WARRIOR")
+    NS.AddMember(g, "Mira Ashgrove", "MAGE")
+    NS.AddMember(g, "Ivo Brandt", "ROGUE")
+    NS.AddMember(g, "Dunmar Vale")
+    NS.AddMember(g, "Zed Nobody", "PRIEST")
+    NS.AddMember(g, "Typo Name", nil, true)
+    NS.ShowMembers(g)
+    FlushTimers()
+    local function State(name)
+        local _, _, data, _, _, more = NS.MembersState()
+        for i, r in ipairs(data) do
+            if r.name == name then return more.list.rows[i].state:GetText() end
+        end
+    end
+    Check(State(NS.Me()) == "|cff40ff40online|r" and State("Bob Stonefist") == "|cff40ff40online|r", "online: in my group is green (" .. tostring(State("Bob Stonefist")) .. ")")
+    Check(State("Mira Ashgrove") == "|cffff4040online|r", "online: online and not in the group is red (" .. tostring(State("Mira Ashgrove")) .. ")")
+    Check(State("Ivo Brandt") == "|cff888888offline|r" and State("Dunmar Vale") == "|cff888888offline|r", "online: offline in the guild or on the friends list is grey")
+    Check(State("Zed Nobody") == "|cff888888unknown|r", "online: somebody the game says nothing about is unknown, in grey")
+    Check(State("Typo Name") == "|cffff8040not found|r", "online: a name typed by hand and not found yet still says so")
+
+    -- somebody in the group drops out of the game
+    UnitIsConnected = function(unit) return unit ~= "party1" end
+    FireEvent("UNIT_CONNECTION", "party1", false)
+    FlushTimers()
+    Check(State("Bob Stonefist") == "|cff40ff40offline|r" and State(NS.Me()) == "|cff40ff40online|r", "online: a group member who disconnects reads offline, still green")
+    UnitIsConnected = nil
+
+    -- the guild list answers with somebody back online
+    GUILD[3][2] = true
+    FireEvent("GUILD_ROSTER_UPDATE")
+    FlushTimers()
+    Check(State("Ivo Brandt") == "|cffff4040online|r" and State("Bob Stonefist") == "|cff40ff40online|r", "online: a fresh guild list repaints it")
+    GUILD[3][2] = false
+
+    RAID, GROUPED, UNITS.party1, UnitIsConnected = wasRaid, wasGrouped, wasParty1, wasConnected
+    NS.DeleteGroup(g.id)
+    LootLedgerFrame:Hide()
+    NS.Changed()
+    FlushTimers()
+    PRINTED = {}
+end)()
+
 if LOOK == "none" and OUT_DIR then
     local out = {}
     local function Ser(v, depth)

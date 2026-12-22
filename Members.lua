@@ -430,6 +430,45 @@ local function Candidates()
     return out
 end
 
+-- Whether each player in the party or raid is connected.
+local function GroupOnline()
+    local out = {}
+    local function Add(unit)
+        local okE, exists = pcall(UnitExists, unit)
+        if not (okE and Plain(exists)) then return end
+        local name = NS.UnitFull(unit)
+        if not name then return end
+        local ok, on = pcall(UnitIsConnected or function() end, unit)
+        out[name] = not (ok and Plain(on) == false)
+    end
+    if IsInRaid and IsInRaid() then
+        for i = 1, 40 do Add("raid" .. i) end
+    elseif IsInGroup and IsInGroup() then
+        for i = 1, 4 do Add("party" .. i) end
+    end
+    return out
+end
+
+-- Sets .online on the member rows: true, false, or nil when the game says
+-- nothing about the player. It does for the party or raid, the guild, the
+-- friends list and whoever the last /who found; for nobody else.
+local function SetOnline(rows)
+    Candidates() -- reads those lists into "known"
+    local group = GroupOnline()
+    for _, r in ipairs(rows) do
+        local c = known[r.name]
+        if r.me then
+            r.online = true
+        elseif group[r.name] ~= nil then
+            r.online = group[r.name]
+        elseif c then
+            r.online = c.online
+        else
+            r.online = nil
+        end
+    end
+end
+
 local function ClassWord(token)
     if not token then return nil end
     return (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[token])
@@ -876,13 +915,19 @@ local function RenderMember(row, item)
     local ar, ag, ab = NS.AccentColor()
     row.divider:SetColorTexture(ar, ag, ab, 0.7)
     row.divider:SetShown(item.first and true or false)
-    local state = "|cff888888not here|r"
-    if item.me then
-        state = "|cff888888you|r"
-    elseif item.here then
-        state = "|cff40ff40here|r"
+    -- online or offline as the text; the colour says whether they are in the
+    -- group: green in it, red online and not in it, grey offline or not known
+    local state
+    if item.here or item.me then
+        state = "|cff40ff40" .. (item.online == false and "offline" or "online") .. "|r"
     elseif item.unsure then
         state = "|cffff8040not found|r"
+    elseif item.online then
+        state = "|cffff4040online|r"
+    elseif item.online == false then
+        state = "|cff888888offline|r"
+    else
+        state = "|cff888888unknown|r"
     end
     row.state:SetText(state)
 end
@@ -1893,8 +1938,17 @@ local function Build(parent)
     hint:SetWordWrap(true)
 
     local ev = CreateFrame("Frame", nil, frame)
-    for _, event in ipairs({ "GUILD_ROSTER_UPDATE", "FRIENDLIST_UPDATE" }) do pcall(ev.RegisterEvent, ev, event) end
-    ev:SetScript("OnEvent", function() RefreshSuggestions() end)
+    for _, event in ipairs({ "GUILD_ROSTER_UPDATE", "FRIENDLIST_UPDATE", "UNIT_CONNECTION" }) do pcall(ev.RegisterEvent, ev, event) end
+    ev:SetScript("OnEvent", function() NS.RefreshOnline() end)
+    -- while the page is open the guild and friends lists are asked for again now and then
+    local since = 0
+    ev:SetScript("OnUpdate", function(_, elapsed)
+        since = since + (elapsed or 0)
+        if since >= 15 then
+            since = 0
+            NS.AskOnline()
+        end
+    end)
 
     frame:SetScript("OnShow", function() NS.RefreshMembers() end)
     -- the page went away with a player in hand
@@ -1976,13 +2030,14 @@ function NS.RefreshMembers()
         end)
     end
     for i, r in ipairs(rows) do r.n = i end
+    SetOnline(rows)
     RefreshLayout(rows)
     list:SetData(rows)
     local bench = 0
     for _, r in ipairs(rows) do
         if not r.slot then bench = bench + 1 end
     end
-    countText:SetText(("%d members, %d here%s"):format(#rows, n, bench < #rows and (", " .. bench .. " on the bench") or ""))
+    countText:SetText(("%d members, %d in group%s"):format(#rows, n, bench < #rows and (", " .. bench .. " on the bench") or ""))
     runButton:SetText(NS.GroupRun() == shown and "End group run" or "Start group run")
     for _, dd in pairs(roleDDs) do dd:Refresh() end
     -- a dungeon group is one party: only the roles are left to set
@@ -1995,15 +2050,36 @@ function NS.MembersPage(parent)
     return frame or Build(parent)
 end
 
+-- Asks the server for fresh friends and guild lists; the answers repaint who
+-- is online (NS.RefreshOnline).
+function NS.AskOnline()
+    if C_FriendList and C_FriendList.ShowFriends then pcall(C_FriendList.ShowFriends) end
+    local roster = (C_GuildInfo and C_GuildInfo.GuildRoster) or GuildRoster
+    if type(roster) == "function" and (not IsInGuild or IsInGuild()) then pcall(roster) end
+end
+
+-- The guild or friends list answered, or somebody in the group went offline or
+-- came back: the status column and the suggestions are painted again. Once
+-- for a burst of answers.
+local onlineQueued
+function NS.RefreshOnline()
+    if onlineQueued then return end
+    onlineQueued = true
+    After(0.3, function()
+        onlineQueued = nil
+        if not (frame and frame:IsVisible() and shown and list and list.data) then return end
+        SetOnline(list.data)
+        list:Update()
+        RefreshSuggestions()
+    end)
+end
+
 -- Opens the main window on the Groups tab. g: the group to show there (left
 -- out: the one shown before, else the one the loot history shows).
 function NS.ShowMembers(g)
     if not NS.db or (g and g.pickup) then return end
     if g then shown = g end
-    -- ask the server for fresh friends and guild lists; the answers repaint the suggestions
-    if C_FriendList and C_FriendList.ShowFriends then pcall(C_FriendList.ShowFriends) end
-    local roster = (C_GuildInfo and C_GuildInfo.GuildRoster) or GuildRoster
-    if type(roster) == "function" and (not IsInGuild or IsInGuild()) then pcall(roster) end
+    NS.AskOnline()
     NS.ShowHistory("groups")
     UI.RefreshAll()
     NS.RefreshMembers()

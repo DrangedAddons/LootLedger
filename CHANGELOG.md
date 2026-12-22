@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.91.0
+
+/reload is enough.
+
+- **Groups tab: the status column shows online or offline.** It used to say "here" or "not here", which the colour already told you. The colour still says whether they are in your group: **green** in your party or raid, **red** online but not in it, **grey** offline.
+- The game only says who is online for your party or raid, your guild, your friends list and the last /who. Anyone else reads **unknown**, in grey.
+- A group member who disconnects reads "offline" in green.
+- The guild and friends lists are asked for again every 15 seconds while the Groups tab is open, so the column keeps up.
+- The line above the list now says "in group" where it said "here".
+
 ## 0.90.0
 
 /reload is enough if you have restarted the game since 0.88.0. Sender and receiver both need 0.90.0 for a phase link.
