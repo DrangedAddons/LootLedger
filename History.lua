@@ -1112,8 +1112,7 @@ local function Build()
         return items
     end, function() return NS.db.minQuality end, function(v)
         NS.db.minQuality = v
-        NS.RefreshHistory()
-        if NS.RefreshRecentLoot then NS.RefreshRecentLoot() end
+        NS.Changed() -- more than this page goes by it (NS.PhaseLoot, Recent.lua)
     end)
     qualityDD:SetPoint("TOPLEFT", 84, -30)
     qualityDD:SetScript("OnEnter", function(self)
@@ -1138,7 +1137,7 @@ local function Build()
         return items
     end, function() return NS.db.recipeQuality or 0 end, function(v)
         NS.db.recipeQuality = v
-        NS.RefreshHistory()
+        NS.Changed()
     end)
     recipeDD:SetPoint("LEFT", recipeLabel, "RIGHT", 10, 0)
     local function RecipeRow()
@@ -1149,7 +1148,7 @@ local function Build()
     local recipeCheck = UI.Check(body, "Recipes follow the quality setting", function() return NS.db.recipeFollow ~= false end, function(v)
         NS.db.recipeFollow = v and true or false
         RecipeRow()
-        NS.RefreshHistory()
+        NS.Changed()
     end)
     recipeCheck:SetPoint("TOPLEFT", 244, -29)
     RecipeRow()
@@ -1177,7 +1176,9 @@ local function Build()
         -- a day, month or year line: opened or closed; what is shown on the right stays
         if run.fold then
             list.selected = selected
-            NS.SetFold(run.fold, run.open)
+            -- quiet: nothing but this list depends on it
+            NS.SetFold(run.fold, run.open, true)
+            NS.RefreshHistory()
             return
         end
         -- right-click on one of several selected: the menu for all of them
@@ -1316,6 +1317,10 @@ function NS.RefreshHistory()
     end
     if anchor and not listed[anchor] then anchor = nil end
     if not (picked[selected] and PickedCount() > 1) then PickOnly(selected) end
+    -- Another tab is showing: which session is picked is settled, for the group
+    -- the other tabs start from. The page itself is drawn when its tab is back:
+    -- everything that shows a tab calls this after it (ShowTab's callers).
+    if tab ~= "loot" then return end
     local many = PickedCount()
     runsLabel:SetText(many > 1 and ("Sessions  |cffffd100%d selected|r |cff888888(right-click)|r"):format(many) or "Sessions")
     runList.selected = selected
@@ -1372,8 +1377,8 @@ function NS.ShowHistory(which)
             Reveal(live)
         end
     end
-    frame:Show()
-    NS.RefreshHistory()
+    -- showing it draws it (its OnShow)
+    if frame:IsShown() then NS.RefreshHistory() else frame:Show() end
 end
 
 -- From the calendar: the page of one planned raid. One that has started and has

@@ -132,7 +132,7 @@ function NS.SummaryPane(parent, width, height)
         if s.sent and not s.open[Key(SENT_KEY)] then any = true end
         for _, row in ipairs(s.people or {}) do s.open[Key(row.name)] = any or nil end
         if s.sent then s.open[Key(SENT_KEY)] = any or nil end
-        s:Refresh()
+        s:Layout()
     end)
     expand:SetPoint("LEFT", newPhase, "RIGHT", 6, 0)
     s.expand = expand
@@ -183,7 +183,7 @@ function NS.SummaryPane(parent, width, height)
         return items
     end, SortMode, function(v)
         SetSort(v)
-        s:Refresh()
+        s:Layout()
     end)
     s.sort:SetPoint("BOTTOMRIGHT", s, "TOPRIGHT", 0, 3)
     local sortLabel = UI.Text(s, "Order players by", "GameFontNormalSmall")
@@ -220,7 +220,7 @@ function NS.SummaryPane(parent, width, height)
         -- Kept: most first, and least first on a second click
         b:SetScript("OnClick", function(self)
             SetSort(self.key == "kept" and (SortMode() == "most" and "least" or "most") or self.key)
-            s:Refresh()
+            s:Layout()
         end)
         b:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -430,11 +430,11 @@ function NS.SummaryPane(parent, width, height)
         elseif item.p then
             local key = Key(item.p.name)
             s.open[key] = (not s.open[key]) or nil
-            s:Refresh()
+            s:Layout()
         elseif item.sent then
             local key = Key(SENT_KEY)
             s.open[key] = (not s.open[key]) or nil
-            s:Refresh()
+            s:Layout()
         elseif item.e then
             if mouse == "RightButton" then
                 NS.EntryMenu(item.run, item.e)
@@ -461,12 +461,23 @@ function NS.SummaryPane(parent, width, height)
         return (PhaseIndex())
     end
 
+    -- Adds the phase up again, every drop of it, and draws it. For whatever
+    -- changes what is counted: the group, the phase, off spec, any new data.
     function s:Refresh()
         local g = self.g
         if not g then return end
-        local index = PhaseIndex()
-        local people, sessions, others, sent = NS.PhaseSummary(g, index)
+        local people, sessions, others, sent = NS.PhaseSummary(g, (PhaseIndex()))
+        self.sums = { people = people, sessions = sessions, sent = sent }
         self.others = others
+        self:Layout()
+    end
+
+    -- Draws the sums there are: enough when only the order changed, or which
+    -- lines are open.
+    function s:Layout()
+        local g, sums = self.g, self.sums
+        if not (g and sums) then return end
+        local people, sessions, others, sent = sums.people, sums.sessions, self.others, sums.sent
         self.countOS:Refresh()
         combine:SetText(#others == 0 and "Combine" or ("Combined: +" .. #others))
         -- the order: that, then the name. A column's numbers: most first.

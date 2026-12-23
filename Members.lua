@@ -1001,12 +1001,13 @@ function RefreshSuggestions()
     -- the box emptied: the /who answer is forgotten. Another name: Enter looks that one up.
     if text == "" then whoSeen = {} end
     if whoLast and whoLast.text ~= text:lower() then whoLast = nil end
-    local sug = Suggest(g, text)
-    sugList:SetData(sug)
+    -- nothing to drop down: the guild isn't gone through for it
     if text == "" or not sugOpen then
         if sugPop:IsShown() then CloseSuggestions() end
         return
     end
+    local sug = Suggest(g, text)
+    sugList:SetData(sug)
     -- as many lines as there are matches, up to SUG_ROWS; the rest is scrolled to
     local n = math.min(#sug, SUG_ROWS)
     sugList:SetShown(n > 0)
@@ -1219,6 +1220,14 @@ end
 -- group has no use for, because another it has gives the same, is grey and
 -- not counted. Utility and cooldowns have the number of players who bring them.
 local function RefreshBuffs(players)
+    -- the same players with the same specs as last time: it is drawn already
+    local key = {}
+    for i, p in ipairs(players) do
+        key[i] = table.concat({ p.name, tostring(p.cls), tostring(p.role), tostring(p.spec) }, "\1")
+    end
+    key = table.concat(key, "\2")
+    if buffBoxes.key == key then return end
+    buffBoxes.key = key
     local sections = #players > 0 and NS.BuffSummary(players) or nil
     for _, box in ipairs(buffBoxes) do box:SetShown(sections ~= nil) end
     for _, section in ipairs(sections or {}) do
@@ -2068,8 +2077,12 @@ function NS.RefreshOnline()
     After(0.3, function()
         onlineQueued = nil
         if not (frame and frame:IsVisible() and shown and list and list.data) then return end
-        SetOnline(list.data)
-        list:Update()
+        -- behind the compare view the list is out of sight; it is read afresh
+        -- when it comes back (NS.RefreshMembers)
+        if editor:IsVisible() then
+            SetOnline(list.data)
+            list:Update()
+        end
         RefreshSuggestions()
     end)
 end

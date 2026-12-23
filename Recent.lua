@@ -448,7 +448,7 @@ function NS.RefreshRecentLoot()
     win:SetWidth(width)
     list:SetWidth(width - 36)
     list:SetData(rows)
-    list:SetVisibleRows(n)
+    if list.visible ~= n then list:SetVisibleRows(n) end -- it draws the rows again
     local height = STRIP + n * ROW_H + 4
     local g = run and GridFor(run) or nil
     for _, other in pairs(grids) do other:SetShown(other == g) end
@@ -464,6 +464,18 @@ function NS.RefreshRecentLoot()
     for _, row in ipairs(list.rows) do
         if row:IsShown() and row.item and (row.item.head or row.item.date) and GameTooltip:IsOwned(row) then RowTip(row) end
     end
+end
+
+-- For a drop that is recorded and not shown (NS.AddEntry): this window alone is
+-- redrawn, once for all the drops of a moment.
+local later
+function NS.RecentLootLater()
+    if later or not (win and win:IsShown()) then return end
+    later = true
+    C_Timer.After(0, function()
+        later = nil
+        NS.RefreshRecentLoot()
+    end)
 end
 
 -- anchor: the window it pops out of (the pinned list). It goes under it, or

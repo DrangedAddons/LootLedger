@@ -730,21 +730,21 @@ end
 
 local function Answer(sender, key)
     local run = RunWithKey(key)
+    local g, index
+    if not run then g, index = PhaseWithKey(key) end
+    if not (run or g) then
+        Queue(sender, table.concat({ PROTO, "N", key }, "\t"))
+        return
+    end
+    -- asked again while it is on its way, or too many at once: not packed for nothing
+    local job = sender .. "\t" .. key
+    if jobs[job] or jobCount >= MAX_JOBS then return end
     local text, title
     if run then
         text, title = NS.PackRun(run), RunTitle(run)
     else
-        local g, index = PhaseWithKey(key)
-        if g then
-            text, title = NS.PackPhase(g, index), ("the session list of %s, %s"):format(g.name, PhaseName(g, index))
-        end
+        text, title = NS.PackPhase(g, index), ("the session list of %s, %s"):format(g.name, PhaseName(g, index))
     end
-    if not text then
-        Queue(sender, table.concat({ PROTO, "N", key }, "\t"))
-        return
-    end
-    local job = sender .. "\t" .. key
-    if jobs[job] or jobCount >= MAX_JOBS then return end
     local parts = Pieces(text)
     if #parts > MAX_PARTS then
         Queue(sender, table.concat({ PROTO, "N", key }, "\t"))
@@ -955,6 +955,7 @@ function NS.MergeRun(mine, theirs, who, key, keep)
     mine.merged = mine.merged or {}
     local m = { who = who, key = key, t = NS.Now(), added = #plan.add, changed = changed, kills = #plan.bosses, names = plan.names }
     mine.merged[#mine.merged + 1] = m
+    NS.LootEdited()
     NS.Changed()
     return m, plan
 end
@@ -1005,6 +1006,7 @@ function NS.UnmergeRun(run, index)
     end
     table.remove(run.merged, index)
     if #run.merged == 0 then run.merged = nil end
+    NS.LootEdited()
     NS.Changed()
     return true
 end
@@ -1535,7 +1537,8 @@ local function Part(sender, key, i, n, data)
         Watch(ask)
         if ask.auto and ask.entry then
             ask.entry.done = ("receiving: %d of %d"):format(ask.got, n)
-            if shown == ask.parent then Render() end
+            -- only that line's text: what each session would be imported as is the same
+            if shown == ask.parent and win then win.list:Update() end
         end
         if shown == ask then Render() end
         return

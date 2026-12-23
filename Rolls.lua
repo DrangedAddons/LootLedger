@@ -123,7 +123,13 @@ end
 
 -- The list as it is kept, first priority first, with whatever can't be used
 -- taken out.
+-- It is asked for with every drop that was rolled for, so a list that has been
+-- gone through once is taken as it is (NS.rollTypesOK): what changes one below
+-- checks what it writes. Another table, or another number of lines, is gone
+-- through again.
 local function Stored()
+    local kept = db.rollTypes
+    if kept and kept == NS.rollTypesOK and #kept == NS.rollTypesN then return kept end
     local out, seen = {}, {}
     for _, t in ipairs(type(db.rollTypes) == "table" and db.rollTypes or {}) do
         local max = type(t) == "table" and tonumber(t.max) or nil
@@ -137,6 +143,7 @@ local function Stored()
     end
     if #out == 0 then out = DefaultTypes() end
     db.rollTypes = out
+    NS.rollTypesOK, NS.rollTypesN = out, #out
     return out
 end
 
@@ -273,14 +280,21 @@ end
 -- every message carries both.
 local function Resolve(raw)
     local name = NS.Name(raw)
-    if not name then return nil end
-    local roster = NS.ReadRoster()
-    if roster[name] ~= nil then return name end
-    local hit, n = nil, 0
-    for full in pairs(roster) do
-        if full:match("^(%S+)") == name then hit, n = full, n + 1 end
+    -- with both names there is nothing to find out
+    if not name or name:find(" ", 1, true) then return name end
+    -- who in this list it is; nil when nobody is
+    local function In(roster)
+        if roster[name] ~= nil then return name end
+        local hit, n = nil, 0
+        for full in pairs(roster) do
+            if full:match("^(%S+)") == name then hit, n = full, n + 1 end
+        end
+        if n == 0 then return nil end
+        return n == 1 and hit or name
     end
-    return n == 1 and hit or name
+    -- the group as last read (GROUP_ROSTER_UPDATE keeps it up to date), and
+    -- read again only for a name that isn't in it
+    return In(NS.Roster()) or In(NS.ReadRoster()) or name
 end
 
 local function UnitOf(name)
@@ -1531,6 +1545,10 @@ local function OnAddon(prefix, text, _, sender)
     local f = {}
     for part in (text .. "\t"):gmatch("(.-)\t") do f[#f + 1] = part end
     if f[1] ~= PROTO then return end
+    -- what only the loot master has a use for: the players' gear for an item of
+    -- the list, and the passes of a roll started here
+    if f[2] == "G" and #Items() == 0 then return end
+    if f[2] == "P" and not (session and session.mine and session.sid == f[3]) then return end
     local from = Resolve(sender)
     if not from or from == NS.Me() then return end
     local kind, sid = f[2], f[3]
@@ -2946,7 +2964,8 @@ function NS.RefreshMasterPin()
     local n = math.max(1, math.min(PIN_ROWS, #rows))
     local none = #rows == 0
     pinList:SetData(rows)
-    pinList:SetVisibleRows(n)
+    -- it draws the rows again: only for another number of them
+    if pinList.visible ~= n then pinList:SetVisibleRows(n) end
     pin.de:Refresh()
     -- Nothing to hand out: the title bar alone, as wide as its buttons, the line
     -- that says so and the X. The title, the disenchanter and the list come

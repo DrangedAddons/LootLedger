@@ -225,7 +225,9 @@ function NS.BuffSummary(players)
                 end
             end
             item.state = #item.sure >= item.need and "yes" or (#item.sure + #item.maybe >= item.need and "maybe" or "no")
-            item.from = Sources(def)
+            -- the same whoever is in the group: worked out once
+            def.from = def.from or Sources(def)
+            item.from = def.from
             items[#items + 1] = item
         end
         -- the first one had of each kind covers the others of that kind that aren't

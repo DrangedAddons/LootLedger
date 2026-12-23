@@ -17,6 +17,7 @@ local ADDON, NS = ...
 local UI = NS.UI
 
 local buttons = {}
+local marks = {} -- every square by a name there is, on screen or not
 local win
 
 ---------------------------------------------------------
@@ -44,11 +45,13 @@ function NS.ScanMark(parent)
     local t = parent:CreateTexture(nil, "OVERLAY")
     t:SetSize(8, 8)
     t:Hide()
+    marks[#marks + 1] = t
     return t
 end
 
 -- name: nil for a line that isn't a player's.
 function NS.SetScanMark(t, name)
+    t.who = name
     local at, today
     if name and name ~= NS.Me() then at, today = NS.GearSeen(name) end
     t.state = at and (today and "today" or "before") or nil
@@ -285,5 +288,5 @@ function NS.GearUIRefresh()
     for _, b in ipairs(buttons) do b:Refresh() end
     if win and win:IsShown() and win.who then Render() end
     -- the squares by the names, wherever they are on screen
-    NS.Changed()
+    for _, t in ipairs(marks) do NS.SetScanMark(t, t.who) end
 end

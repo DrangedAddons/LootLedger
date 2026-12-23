@@ -127,6 +127,7 @@ function NS.ItemLink(e)
     if type(e.link) == "string" and e.link:find("|H", 1, true) then return e.link end
     local _, link = ItemInfo(e.item)
     if link then
+        if e.q == nil then NS.LootEdited() end
         e.link, e.q = link, e.q or NS.Quality(link)
         return link
     end
@@ -1198,8 +1199,19 @@ end
 
 -- The night an entry belongs to: a raid that runs past midnight stays on the
 -- evening's date (the day turns over at 6 in the morning).
+-- Asked for every drop and every session on each redraw, so the answers are
+-- kept, by quarter of an hour: every time zone is a whole number of those off
+-- UTC, so a date never changes inside one.
+local nights = {}
 function NS.Night(t)
-    return date("%Y-%m-%d", (t or NS.Now()) - 6 * 3600)
+    t = (t or NS.Now()) - 6 * 3600
+    local at = math.floor(t / 900)
+    local night = nights[at]
+    if not night then
+        night = date("%Y-%m-%d", t)
+        nights[at] = night
+    end
+    return night
 end
 
 -- What a drop was marked as when it was recorded: trash drops that went to the
@@ -1275,13 +1287,24 @@ function NS.SourceText(run, e)
     return e.mob and ("Trash: " .. e.mob) or "Trash"
 end
 
+-- An item's class number, or nil when the game can't place the item. An item
+-- keeps its class, so the game is asked once for each.
+local itemClass = {}
+local function ItemClass(id)
+    if not id then return nil end
+    if itemClass[id] then return itemClass[id] end
+    local get = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if type(get) ~= "function" then return nil end
+    local ok, _, _, _, _, _, class = pcall(get, id)
+    if not ok or type(class) ~= "number" then return nil end
+    itemClass[id] = class
+    return class
+end
+
 -- Recipes, patterns, plans and the like (item class 9).
 function NS.IsRecipe(e)
     if e.recipe ~= nil then return e.recipe end
-    local get = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
-    if type(get) ~= "function" or not e.item then return false end
-    local ok, _, _, _, _, _, class = pcall(get, e.item)
-    return ok and class == 9
+    return ItemClass(e.item) == 9
 end
 
 -- Weapons and armour (item classes 2 and 4): what can be disenchanted. Anything
@@ -1290,10 +1313,8 @@ end
 -- item the game can't place counts as gear.
 function NS.IsGear(e)
     if e.gear ~= nil then return e.gear end
-    local get = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
-    if type(get) ~= "function" or not e.item then return true end
-    local ok, _, _, _, _, _, class = pcall(get, e.item)
-    if ok and type(class) == "number" and class ~= 2 and class ~= 4 then
+    local class = ItemClass(e.item)
+    if class and class ~= 2 and class ~= 4 then
         e.gear = false
         return false
     end
@@ -1307,6 +1328,7 @@ function NS.Ignored() return db.ignore end
 function NS.SetIgnored(itemID, on, name)
     if not itemID then return end
     db.ignore[itemID] = on and (name or db.ignore[itemID] or ("item " .. itemID)) or nil
+    NS.LootEdited()
     NS.Changed()
 end
 
@@ -1322,11 +1344,32 @@ function NS.Shown(e)
     return (e.q or 1) >= floor
 end
 
+-- How many of a session's drops are shown. Asked for every session listed on
+-- each redraw, so the count is kept until something it goes by is different: the
+-- number of drops, the last one, the quality settings, or lootEdits. That one
+-- goes up (NS.LootEdited) with whatever the others don't show: an item ignored,
+-- a drop's quality learned, drops put in or taken out before the last one.
+local counts = setmetatable({}, { __mode = "k" })
+local lootEdits = 0
+function NS.LootEdited() lootEdits = lootEdits + 1 end
+
 function NS.ShownCount(run)
+    local loot, c = run.loot, counts[run]
+    local size = #loot
+    if c and c.size == size and c.last == loot[size] and c.edits == lootEdits and c.quality == db.minQuality
+        and c.follow == db.recipeFollow and c.recipes == db.recipeQuality then
+        return c.n
+    end
     local n = 0
-    for _, e in ipairs(run.loot) do
+    for _, e in ipairs(loot) do
         if NS.Shown(e) then n = n + 1 end
     end
+    if not c then
+        c = {}
+        counts[run] = c
+    end
+    c.n, c.size, c.last, c.edits = n, size, loot[size], lootEdits
+    c.quality, c.follow, c.recipes = db.minQuality, db.recipeFollow, db.recipeQuality
     return n
 end
 
@@ -1337,13 +1380,24 @@ function NS.AddEntry(run, e)
     e.n = e.n or 1
     e.cls = e.cls or NS.ClassOf(e.to)
     if e.tag == nil then e.tag = NS.TagFor(run, e) end
+    -- A drop that is hidden (its quality, or ignored) changes nothing on screen,
+    -- and most drops are. Everything is redrawn for one that is shown, for the
+    -- first of a session or of a night, and when it is what makes the session
+    -- certain. The small loot history has the time of the latest drop, hidden
+    -- or not, on its lines (Recent.lua).
+    local before = run.loot[#run.loot]
+    local redraw = NS.Shown(e) or not before or run.prov or NS.Night(before.t) ~= NS.Night(e.t)
     run.loot[#run.loot + 1] = e
     run.last, run.prov = NS.Now(), nil
     if db.chat and not run.test and NS.Shown(e) then
         NS.Print(("%s: %s to %s (%s%s)"):format(NS.SourceText(run, e), NS.ItemLink(e), e.to or "?",
             NS.HowText(e), e.tag and (", " .. NS.TAG[e.tag]:lower()) or ""))
     end
-    NS.Changed()
+    if redraw then
+        NS.Changed()
+    elseif NS.RecentLootLater then
+        NS.RecentLootLater()
+    end
     return e
 end
 
@@ -1351,6 +1405,7 @@ function NS.DeleteEntry(run, e)
     for i, x in ipairs(run.loot) do
         if x == e then table.remove(run.loot, i) break end
     end
+    NS.LootEdited()
     NS.Changed()
 end
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.91.1
+
+/reload is enough. A pass over how much work the addon does; nothing looks or behaves differently, except the fix at the end.
+
+- **A drop the quality setting hides no longer redraws the windows.** Every grey and white used to repaint everything open. With "Show" on Epic that is nearly every drop in a raid.
+- **The Loot history tab is only drawn while it is the tab showing.** It used to be rebuilt behind the Groups, Loot master and calendar tabs on every change.
+- **Session drop counts are remembered** between redraws. They were counted again from every drop of every listed session each time; that was most of the cost of the sessions list folded into days.
+- **A gear inspect recolours its square** by the name and nothing else. A full raid scan used to repaint everything about forty times.
+- **Opening a corpse as loot master** no longer reads the whole raid again for every candidate of every item.
+- **The Groups tab** doesn't go through the guild for the suggestion list while the Add box is empty, and doesn't work out buff coverage again when the players and specs are the same.
+- **Phase summary:** opening a player's line or changing the order no longer adds the whole phase up again.
+- Three game events the addon listened to and did nothing with (target, mouseover, nameplates) are no longer listened to.
+- Smaller ones: the raid lockout being told again, the calendar's instance list, roll types, the login tidy-up of recent sessions, a phase import's progress line, answering a link clicked twice, opening the window (drawn once, not twice).
+- On the saved data of a real character (39 sessions, 6,360 drops), a change with the Loot history open went from about 1.8 ms of Lua to 0.8, and with ten times the sessions from about 10 ms to 2.3. A hidden drop went from 2.5 ms to nothing.
+- **Fixed:** changing the quality setting on the Loot history tab left the loot counts on the roll lines at the old quality until something else changed.
+
 ## 0.91.0
 
 /reload is enough.

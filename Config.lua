@@ -270,6 +270,8 @@ local function Build(parent)
         row.label:SetPoint("LEFT", X_LABEL, 0)
         row.swatch = UI.Swatch(row, function()
             local t = NS.RollTypeRows()[i]
+            -- the colour picker gives an opacity too: a roll type's colour has none
+            if t then t.color.a = nil end
             return t and t.color or NO_COLOR
         end, function() NS.Changed() end)
         row.swatch:SetPoint("LEFT", X_COLOR, 0)

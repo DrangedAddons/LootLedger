@@ -359,6 +359,12 @@ local function Build(parent)
         return items
     end, function() return form.inst or false end, function(v) form.inst = v or false end)
     instDD:SetPoint("TOPLEFT", FIELD_X, -226)
+    -- Every line of it says its own name, so what is picked can be shown without
+    -- the list. The list asks the group finder for all there is, and the window
+    -- refreshes its dropdowns with every change: it is made on opening only.
+    function instDD:Refresh()
+        self.text:SetText(form.inst or "|cffffd100Placeholder|r")
+    end
     instDD:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Placeholder")

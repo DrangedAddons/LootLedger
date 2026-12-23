@@ -16,7 +16,7 @@
 --                            within 3 minutes of a boss kill counts as that boss's,
 --                            and is marked as a guess.
 --   which copy of the
---   instance this is ....... the zone ID inside any creature's GUID there
+--   instance this is ....... nothing the game gives says: see "a new copy" below
 -- The combat log is closed to addons on Forever, so kills come from
 -- ENCOUNTER_START / ENCOUNTER_END / BOSS_KILL. UNIT_DIED is listened to as well,
 -- but on Forever it has only ever reported players: the 17 sessions saved up to
@@ -147,11 +147,6 @@ local function OpenSession()
     end
     NS.Changed()
 end
-
--- Kept for its callers: a creature's GUID used to say which copy this is (see
--- the top of this section for why it can't).
-local function NoteGUID() end
-local function NoteUnit() end
 
 local function CloseRun(r)
     r.closed = true
@@ -325,9 +320,11 @@ local function ReadLock()
         if ok and Plain(name) == where.inst and Plain(locked) and type(Plain(reset)) == "number" and reset > 0 then
             where.lock, where.reset = Plain(id), NS.Now() + reset
             if run and (not run.lock or run.lock == where.lock) then
+                -- the game tells this often: a redraw only for what it didn't say before
+                local news = run.lock ~= where.lock or run.prov
                 run.lock, run.reset, run.prov = where.lock, where.reset, nil
+                if news then NS.Changed() end
             end
-            NS.Changed()
             return
         end
     end
@@ -365,7 +362,6 @@ local function CheckInstance()
     if kind == "raid" and RequestRaidInfo then pcall(RequestRaidInfo) end
     ReadLock()
     OpenSession()
-    NoteUnit("target")
 end
 NS.CheckInstance = CheckInstance
 
@@ -461,7 +457,6 @@ local function OnEncounterStart(id, name)
         local ok, guid = pcall(UnitGUID, "boss" .. i)
         guid = ok and Plain(guid)
         if type(guid) == "string" then
-            NoteGUID(guid)
             enc.guids[guid] = true
             -- a rare spawn: the grid puts the silver dragon around its portrait
             local okC, class = pcall(UnitClassification, "boss" .. i)
@@ -533,7 +528,6 @@ end
 local function OnDied(guid)
     guid = Plain(guid)
     if not where or not IsCreature(guid) then return end
-    NoteGUID(guid)
     if enc then
         enc.guids[guid] = true
     elseif lastEnd and run and Clock() - lastEnd.clock < 3 then
@@ -668,10 +662,7 @@ local function OnLootWindow()
                     if res[1] then
                         for i = 2, #res, 2 do
                             local guid = Plain(res[i])
-                            if type(guid) == "string" then
-                                guids[#guids + 1] = guid
-                                NoteGUID(guid)
-                            end
+                            if type(guid) == "string" then guids[#guids + 1] = guid end
                         end
                     end
                 end
@@ -755,12 +746,26 @@ end
 -- of several that could have dropped it. A drop moved by hand is left alone.
 local function Refile(r)
     local n = 0
+    -- Both go by the session's kills and the loot lists, and nothing here changes
+    -- those: each item and each name is looked up once. false: looked up, no boss.
+    local byItem, byMob = {}, {}
+    local function OfItem(id)
+        if byItem[id] == nil then
+            local kind, i, source, several = NS.LookUp(r, id)
+            byItem[id] = kind == "boss" and not several and { i, source } or false
+        end
+        return byItem[id]
+    end
+    local function OfMob(name)
+        if byMob[name] == nil then byMob[name] = NS.BossNamed(r, name) or false end
+        return byMob[name] or nil
+    end
     for _, e in ipairs(r.loot) do
         if e.src == "trash" and not e.db and not e.inst and not e.hand and e.item then
-            local index, from = e.mob and NS.BossNamed(r, e.mob) or nil, nil
+            local index, from = e.mob and OfMob(e.mob) or nil, nil
             if not index then
-                local kind, i, source, several = NS.LookUp(r, e.item)
-                if kind == "boss" and not several then index, from = i, source end
+                local hit = OfItem(e.item)
+                if hit then index, from = hit[1], hit[2] end
             end
             local b = index and r.bosses[index]
             if b and not b.inst and (b.t or 0) <= (e.t or 0) then
@@ -1066,6 +1071,7 @@ function NS.GargulUnaward(checksum)
                     e.from, e.was, e.wasRoll, e.wasTag, e.gl, e.note, e.os = nil, nil, nil, nil, nil, nil, nil
                 else
                     table.remove(r.loot, i)
+                    NS.LootEdited()
                 end
                 NS.Changed()
                 return
@@ -1131,9 +1137,6 @@ local handlers = {
     end,
     BOSS_KILL = function(id, name) OnBossDown(id, name) end,
     UNIT_DIED = function(guid) OnDied(guid) end,
-    PLAYER_TARGET_CHANGED = function() NoteUnit("target") end,
-    UPDATE_MOUSEOVER_UNIT = function() NoteUnit("mouseover") end,
-    NAME_PLATE_UNIT_ADDED = function(unit) NoteUnit(unit) end,
     PARTY_KILL = function(_, target) OnDied(target) end,
     LOOT_READY = function() OnLootWindow() end,
     LOOT_OPENED = function() OnLootWindow() end,

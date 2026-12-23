@@ -409,7 +409,13 @@ local function Press()
     FlushTimers()
     mframe, mgroup, mrows, sug = NS.MembersState()
 end
-Check(mframe:IsShown() and mgroup == g2 and #mrows == 0 and Names(sug) == "Tester Mock,Kargan Holt,Mira Ashgrove,Dunmar Vale,Ivo Brandt",
+-- four more to find under the letter my own name starts with: the matches are only looked for once something is typed
+do
+local inGuild = #GUILD
+FRIENDS[#FRIENDS + 1] = { name = "Tamsin Reed", className = "Priest", connected = false }
+for _, x in ipairs({ { "Tegan Low", false, "ROGUE" }, { "Tilda Vane", true, "MAGE" }, { "Terra Fay", true, "WARRIOR" } }) do GUILD[#GUILD + 1] = x end
+Type("t")
+Check(mframe:IsShown() and mgroup == g2 and #mrows == 0 and Names(sug) == "Tester Mock,Terra Fay,Tilda Vane,Tamsin Reed,Tegan Low",
     "the editor lists me, then friends and guild, online first (" .. Names(sug) .. ")")
 Check(sug[1].source == "you" and sug[1].cls == "HUNTER" and g2.members["Tester Mock"] == nil, "I am offered, not put on the list unasked")
 Check((function()
@@ -423,6 +429,10 @@ Check((function()
     end
     return offline > 0
 end)(), "a suggestion is in its class's colour whether online or not; offline is said next to it")
+FRIENDS[#FRIENDS] = nil
+while #GUILD > inGuild do GUILD[#GUILD] = nil end
+Type("")
+end
 Check(not select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.MembersState()).list.maxRows == 21
     and select(6, NS.MembersState()).sugList:GetParent() == select(6, NS.MembersState()).sugPop,
     "the page has no box of suggestions: 21 lines of members, and nothing drops down until a name is typed")
@@ -445,8 +455,11 @@ Check(table.concat(TIP, " | "):find("Level 58 Mage", 1, true) and table.concat(T
 sugFrame.rows[1]:Click("LeftButton")
 FlushTimers()
 mframe, mgroup, mrows, sug = NS.MembersState()
-Check(g2.members["Mira Ashgrove"] == "MAGE" and box:GetText() == "" and #mrows == 1 and #sug == 4, "a click on a suggestion adds it")
+Check(g2.members["Mira Ashgrove"] == "MAGE" and box:GetText() == "" and #mrows == 1, "a click on a suggestion adds it")
 Check(not select(6, NS.MembersState()).sugPop:IsShown() and not select(6, NS.MembersState()).sugCatcher:IsShown(), "and the matches go away")
+Type("mi")
+Check(#sug == 0, "who is on the list already isn't offered again")
+Type("")
 Type("holt")
 Check(Names(sug) == "Kargan Holt", "a surname finds them too")
 Press()
@@ -7961,6 +7974,297 @@ end)()
     RAID, GROUPED, UNITS.party1, UnitIsConnected = wasRaid, wasGrouped, wasParty1, wasConnected
     NS.DeleteGroup(g.id)
     LootLedgerFrame:Hide()
+    NS.Changed()
+    FlushTimers()
+    PRINTED = {}
+end)()
+
+---------------------------------------------------------
+--  What is kept between redraws, and what is redrawn: nothing on screen is stale
+---------------------------------------------------------
+;(function()
+    local wasNow, wasClock, wasRaid, wasGrouped, wasParty, wasQuality = NOW, CLOCK, RAID, GROUPED, { UNITS.party1, UNITS.party2, UNITS.party3 }, db.minQuality
+    local wasAll, wasView, wasDays, wasSaved, wasFollow = NS.ViewAll(), NS.ViewGroup().id, db.groupDays, SAVED, db.recipeFollow
+    NOW, CLOCK = NOW + 30 * 86400, CLOCK + 30 * 86400
+    RAID, GROUPED, UNITS.party1, UNITS.party2, UNITS.party3 = false, true, PEOPLE[2], PEOPLE[3], PEOPLE[4]
+    db.minQuality, db.groupDays, db.recipeFollow = 2, false, true
+    FireEvent("GROUP_ROSTER_UPDATE")
+    FlushTimers()
+    -- how often fn asks for everything to be redrawn, or calls another function of NS
+    local function Calls(fn, name)
+        name = name or "Changed"
+        local real, n = NS[name], 0
+        NS[name] = function(...)
+            n = n + 1
+            return real(...)
+        end
+        fn()
+        NS[name] = real
+        FlushTimers()
+        return n
+    end
+    local function Tab(key)
+        for _, b in ipairs(NS.TabButtons()) do
+            if b.key == key then b:Click("LeftButton") end
+        end
+        FlushTimers()
+    end
+    local function RowOf(r)
+        for i, x in ipairs(runList.data) do
+            if x == r then return runList.rows[i] end
+        end
+    end
+    local function Loot(r) return RowOf(r).cells.count:GetText() end
+    local function Grey(n) return "Bob receives loot: " .. L(1, 2589 + n, "Cloth " .. n) .. "." end
+
+    -- drops under the quality shown
+    Enter({ name = "Quiet Keep", kind = "party", map = 9901 })
+    local r = NS.CurrentRun()
+    NS.SetViewAll(false)
+    NS.SetViewGroup(NS.PICKUP)
+    NS.ShowRun(r)
+    FlushTimers()
+    Check(r.prov and Calls(function() Chat(Grey(1)) end) > 0 and not r.prov, "redraw: a session's first drop redraws, hidden or not: the session is certain now")
+    Check(Calls(function() Chat(Grey(2)) end) == 0 and #r.loot == 2 and Loot(r) == "|cff8888880|r", "redraw: another hidden drop is recorded and redraws nothing")
+    Check(Calls(function() Chat("Bob receives loot: " .. L(4, 16800, "Arcanist Boots") .. ".") end) > 0 and Loot(r) == "|cff8888881|r",
+        "redraw: a drop that is shown does (" .. Loot(r) .. ")")
+    NS.SetIgnored(16801, true, "Ignored Boots")
+    FlushTimers()
+    Check(Calls(function() Chat("Bob receives loot: " .. L(4, 16801, "Ignored Boots") .. ".") end) == 0 and Loot(r) == "|cff8888881|r", "redraw: an ignored one doesn't")
+    NS.SetIgnored(16801, false)
+    FlushTimers()
+    Check(Loot(r) == "|cff8888882|r", "redraw: and counts once it isn't ignored any more")
+    NS.ToggleRecentLoot()
+    local rw, rl = NS.RecentLoot()
+    local function When()
+        for i, x in ipairs(rl.data) do
+            if x.head and x.head.run == r then return rl.rows[i].when:GetText() end
+        end
+    end
+    local at = When()
+    Wait(600)
+    Check(Calls(function() Chat(Grey(3)) end) == 0 and at ~= nil and When() == date("%H:%M", NOW) and When() ~= at,
+        "redraw: the small loot history has the time of the latest drop, a hidden one too (" .. tostring(at) .. ", " .. tostring(When()) .. ")")
+    rw:Hide()
+    Wait(12 * 3600)
+    Check(Calls(function() Chat(Grey(4)) end) > 0 and Calls(function() Chat(Grey(5)) end) == 0, "redraw: the first drop of another night redraws once")
+
+    -- another tab in front: the page is drawn when it is back
+    Tab("master")
+    Chat("Bob receives loot: " .. L(4, 16802, "Arcanist Belt") .. ".")
+    Tab("loot")
+    Check(Loot(r) == "|cff8888883|r", "redraw: what dropped while another tab was up is there on the way back (" .. Loot(r) .. ")")
+    Tab("settings")
+    Chat("Bob receives loot: " .. L(4, 16803, "Arcanist Gloves") .. ".")
+    LootLedgerFrame:Hide()
+    Chat("Bob receives loot: " .. L(4, 16804, "Arcanist Robe") .. ".")
+    NS.ShowHistory("loot")
+    Check(Loot(r) == "|cff8888885|r", "redraw: and when the window is opened on it again (" .. Loot(r) .. ")")
+    Tab("groups")
+    Chat("Bob receives loot: " .. L(4, 16805, "Felheart Gloves") .. ".")
+    NS.ShowRun(r)
+    Check(Loot(r) == "|cff8888886|r" and select(2, NS.HistoryState()) == r, "redraw: and when a session is opened from elsewhere")
+    LootLedgerFrame:Hide()
+    Check(Calls(function() NS.ShowHistory("loot") end, "StatusText") == 1, "redraw: opening the window draws the page once")
+
+    -- the quality shown, picked on the Loot tab, for what the pinned list says of a player
+    local raid = NS.NewGroup("Quiet Raid")
+    local rr = NS.NewRun({ group = raid.id, inst = "Quiet Hall", map = 9902, kind = "raid" })
+    rr.loot[1] = { t = NOW, item = 16900, link = L(3, 16900, "Blue Ring"), q = 3, n = 1, to = "Quiet One", how = "loot", src = "trash" }
+    rr.loot[2] = { t = NOW + 1, item = 16901, link = L(4, 16901, "Purple Ring"), q = 4, n = 1, to = "Quiet One", how = "loot", src = "trash" }
+    NS.Changed()
+    FlushTimers()
+    local before = NS.PhaseLoot("Quiet One")[1].n
+    qualityDD:Click()
+    FindMenu().onPick(4)
+    FlushTimers()
+    Check(before == 2 and NS.PhaseLoot("Quiet One")[1].n == 1, "redraw: a quality picked on the Loot tab counts for the players' phase loot as well")
+    db.minQuality = 2
+
+    -- a day line opened or closed
+    db.groupDays = true
+    NS.ShowRun(rr)
+    FlushTimers()
+    local day
+    for i, x in ipairs(runList.data) do
+        if x.fold then day = runList.rows[i] end
+    end
+    local open = day.item.open
+    Check(Calls(function() day:Click("LeftButton") end) == 0 and day.item.open == not open and RowOf(rr) == nil, "redraw: a click on a day line redraws the list alone")
+    day:Click("LeftButton")
+    db.groupDays = false
+
+    -- the summary: opening a player's line adds nothing up again, a new drop does
+    NS.ShowHistory("loot")
+    NS.SetViewGroup(raid.id)
+    FlushTimers()
+    runList.rows[1]:Click("LeftButton")
+    FlushTimers()
+    local pane = select(7, NS.HistoryState())
+    Check(select(2, NS.HistoryState()).summary and #pane.list.data == 1 and pane.list.rows[1].kept:GetText():find("2", 1, true) ~= nil, "summary: (a player with two drops)")
+    Check(Calls(function() pane.list.rows[1]:Click("LeftButton") end, "PhaseSummary") == 0 and #pane.list.data == 3, "summary: a player's line opens without adding the phase up again")
+    Check(Calls(function() pane.heads.runs:Click("LeftButton") end, "PhaseSummary") == 0 and pane.heads.runs.text:GetText():find(" v", 1, true) ~= nil,
+        "summary: and so does another order")
+    pane.heads.role:Click("LeftButton")
+    NS.AddEntry(rr, { item = 16902, link = L(4, 16902, "Second Ring"), q = 4, to = "Quiet One", how = "loot", src = "trash" })
+    FlushTimers()
+    Check(#pane.list.data == 4 and pane.list.rows[1].kept:GetText():find("3", 1, true) ~= nil, "summary: a new drop is added up")
+    pane.list.rows[1]:Click("LeftButton")
+    LootLedgerFrame:Hide()
+
+    -- how many drops of a session are shown
+    local function Truth(x)
+        local n = 0
+        for _, e in ipairs(x.loot) do
+            if NS.Shown(e) then n = n + 1 end
+        end
+        return n
+    end
+    local function Counts(n) return NS.ShownCount(rr) == n and Truth(rr) == n end
+    Check(Counts(3) and Counts(3), "count: the drops shown")
+    db.minQuality = 4
+    Check(Counts(2), "count: follows the quality shown")
+    db.minQuality = 2
+    NS.SetIgnored(16901, true, "Purple Ring")
+    Check(Counts(2), "count: follows an item being ignored")
+    NS.SetIgnored(16901, false)
+    Check(Counts(3), "count: and not any more")
+    -- out of the middle and in before the end between two looks: as many drops as before, and the same last one
+    NS.DeleteEntry(rr, rr.loot[2])
+    local last = rr.loot[2]
+    -- (its time is before both of those left)
+    NS.MergeRun(rr, { kind = "raid", inst = "Quiet Hall", map = 9902, start = NOW, bosses = {}, roster = {}, loot = {
+        { t = NOW - 10, item = 2589, link = L(1, 2589, "Linen Cloth"), q = 1, n = 1, to = "Quiet Two", how = "loot" } } }, "Alice Dawn", "quietkey", "mine")
+    Check(#rr.loot == 3 and rr.loot[3] == last and Counts(2), "count: follows a delete from the middle and a merge into it (" .. NS.ShownCount(rr) .. ")")
+    NS.UnmergeRun(rr, 1)
+    table.insert(rr.loot, 2, { t = NOW, item = 16903, q = 4, n = 1, to = "Quiet One", how = "loot", src = "trash" })
+    Check(#rr.loot == 3 and rr.loot[3] == last and Counts(3), "count: and the merge taken out again")
+    local realInfo = GetItemInfo
+    local bare = { t = NOW + 5, item = 16904, n = 1, to = "Quiet One", how = "gargul", src = "trash" }
+    NS.AddEntry(rr, bare)
+    local unknown = Counts(3)
+    GetItemInfo = function(id) return "Late Ring", L(4, 16904, "Late Ring"), 4 end
+    NS.ItemLink(bare)
+    GetItemInfo = realInfo
+    Check(unknown and bare.q == 4 and Counts(4), "count: follows a quality the game only knew later")
+    NS.GargulAward({ gl = "quiet-1", item = 16905, link = L(4, 16905, "Awarded Ring"), to = "Bob Stonefist", by = NS.Me() })
+    local gr
+    for _, x in ipairs(NS.AllRuns()) do
+        for _, e in ipairs(x.loot) do
+            if e.gl == "quiet-1" then gr = x end
+        end
+    end
+    local n = gr and NS.ShownCount(gr)
+    NS.GargulUnaward("quiet-1")
+    Check(gr and NS.ShownCount(gr) == n - 1 and Truth(gr) == n - 1, "count: follows a Gargul award taken back")
+
+    -- the squares by the names, without a redraw of everything
+    NS.ShowRun(r)
+    FlushTimers()
+    local grid = select(5, NS.HistoryState())
+    db.view = "grid"
+    NS.RefreshHistory()
+    local mark
+    for _, row in ipairs(grid.rows) do
+        if row:IsShown() and row.who.name == "Bob Stonefist" then mark = row.scan end
+    end
+    local wasGear = db.gear["Bob Stonefist"]
+    db.gear["Bob Stonefist"] = nil
+    Check(mark and Calls(NS.GearUIRefresh) == 0 and mark.state == nil, "scan: (Bob isn't inspected yet)")
+    db.gear["Bob Stonefist"] = { t = NOW }
+    Check(Calls(NS.GearUIRefresh) == 0 and mark.state == "today" and mark:IsShown(), "scan: his square turns green when the inspect is in, and nothing else is redrawn")
+    db.gear["Bob Stonefist"] = wasGear
+    LootLedgerFrame:Hide()
+
+    -- the lockout, which the game tells again and again
+    SAVED = { { "Quiet Hall", 4711, 5000 } }
+    Enter({ name = "Quiet Hall", kind = "raid", map = 9902 })
+    local lr = NS.CurrentRun()
+    lr.lock, lr.prov = nil, true
+    Check(Calls(function() FireEvent("UPDATE_INSTANCE_INFO") end) == 1 and lr.lock == 4711 and not lr.prov, "redraw: a lockout that is new redraws")
+    lr.reset = nil
+    Check(Calls(function() FireEvent("UPDATE_INSTANCE_INFO") end) == 0 and lr.reset == NOW + 5000, "redraw: told again it doesn't; the reset time is kept up to date")
+    NS.DeleteRun(lr)
+    SAVED = wasSaved
+    Enter(nil)
+
+    -- a name from a roll line, as the group has the player
+    local function Who(name) return (NS.RollParse(name .. " rolls 5 (1-100)")) end
+    Check(Calls(function() Check(Who("Bob") == "Bob Stonefist" and Who("Zed Nobody") == "Zed Nobody", "name: a first name is the group member's; a whole name stays as it is") end, "ReadRoster") == 0,
+        "name: neither reads the group again")
+    UNITS.party3 = { "Newt", "Fresh", "MAGE" } -- the game hasn't said yet that the group changed
+    Check(Who("Newt") == "Newt Fresh", "name: somebody who isn't in the group as last read is looked for again")
+    UNITS.party3 = { "Bob", "Other", "MAGE" }
+    FireEvent("GROUP_ROSTER_UPDATE")
+    FlushTimers()
+    Check(Who("Bob") == "Bob" and Who("Nobody") == "Nobody", "name: two of that name, or none: left as it came")
+
+    -- the calendar's list of instances is made when it is opened
+    NS.ShowCalendar(raid.id)
+    FlushTimers()
+    local _, _, _, _, parts = NS.CalendarState()
+    -- (plans from before there were types ask for the list themselves, to tell theirs)
+    local wasPlans = db.plans
+    db.plans = {}
+    local asks = Calls(function() NS.Changed() FlushTimers() end, "InstancesOf")
+    db.plans = wasPlans
+    Check(parts.inst:IsVisible() and asks == 0, "calendar: a redraw doesn't ask for every instance there is (" .. asks .. ")")
+    parts.inst:Click("LeftButton")
+    FindMenu().onPick(false)
+    FlushTimers()
+    Check(parts.inst.text:GetText() == "|cffffd100Placeholder|r", "calendar: nothing picked is a placeholder")
+    parts.inst:Click("LeftButton")
+    local pick = FindMenu().data[2]
+    if pick then
+        FindMenu().onPick(pick.value)
+        FlushTimers()
+    end
+    Check(pick and parts.inst.text:GetText() == pick.label, "calendar: the one picked is named (" .. tostring(parts.inst.text:GetText()) .. ")")
+    LootLedgerFrame:Hide()
+
+    -- the buffs a group brings: drawn again for another spec or player, and for nothing else
+    NS.AddMember(raid, "Quiet One", "WARRIOR")
+    NS.SetSpec(raid, "Quiet One", "arms")
+    NS.ShowMembers(raid)
+    FlushTimers()
+    Check(Calls(function() NS.Changed() FlushTimers() end, "BuffSummary") == 0, "buffs: the same players with the same specs aren't added up again")
+    Check(Calls(function() NS.SetSpec(raid, "Quiet One", "fury") FlushTimers() end, "BuffSummary") == 1, "buffs: another spec is, with the same role too")
+    Check(Calls(function() NS.AddMember(raid, "Quiet Two", "MAGE") FlushTimers() end, "BuffSummary") == 1, "buffs: and another player")
+    LootLedgerFrame:Hide()
+
+    -- a roll type's colour from the picker, which gives an opacity with it
+    NS.ShowHistory("settings")
+    FlushTimers()
+    local swatch
+    for _, f in ipairs(ALL_FRAMES()) do
+        if not swatch and rawget(f, "swatch") and rawget(f, "num") then swatch = f.swatch end
+    end
+    local realPick, col = NS.UI.PickColor, NS.RollTypeRows()[1].color
+    local cr, cg, cb = col.r, col.g, col.b
+    NS.UI.PickColor = function(_, done) done({ r = 0.25, g = 0.5, b = 0.75, a = 0.5 }) end
+    swatch:Click("LeftButton")
+    NS.UI.PickColor = realPick
+    FlushTimers()
+    col = NS.RollTypeRows()[1].color
+    Check(col.r == 0.25 and col.b == 0.75 and col.a == nil and db.rollTypes[1].color.a == nil, "kinds: a colour picked is kept without the picker's opacity")
+    col.r, col.g, col.b = cr, cg, cb
+    LootLedgerFrame:Hide()
+
+    -- asked twice for a session that is on its way
+    local asked = NS.CurrentRun() or r
+    asked.share = "quietaa1"
+    local function Ask(key) FireEvent("CHAT_MSG_ADDON", "LootLedgerShare", "1\tQ\t" .. key, "WHISPER", "Quiet-Asker") end
+    Check(Calls(function() Ask("quietaa1") Ask("quietaa1") end, "PackRun") == 1, "share: asked again while it is being sent, a session isn't packed again")
+    Check(Calls(function() Ask("quietzz9") end, "PackRun") == 0, "share: nor is anything for a key that is nobody's")
+
+    NS.DeleteRun(rr)
+    NS.DeleteRun(r)
+    NS.DeleteGroup(raid.id)
+    RAID, GROUPED, UNITS.party1, UNITS.party2, UNITS.party3 = wasRaid, wasGrouped, wasParty[1], wasParty[2], wasParty[3]
+    NOW, CLOCK, db.minQuality, db.groupDays, db.recipeFollow = wasNow, wasClock, wasQuality, wasDays, wasFollow
+    FireEvent("GROUP_ROSTER_UPDATE")
+    NS.SetViewGroup(wasView)
+    NS.SetViewAll(wasAll)
     NS.Changed()
     FlushTimers()
     PRINTED = {}
