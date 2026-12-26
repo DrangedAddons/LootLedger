@@ -556,16 +556,21 @@ Check(not select(6, NS.MembersState()).sugPop:IsShown(), "matches: an empty box 
 
 -- inviting them
 Check(NS.GroupRun() == nil, "no raid group's run yet")
+PRINTED = {}
+Check(select(2, NS.MissingMembers(g2)) == 2, "the two placeholders are counted apart from who is missing")
 local sent = NS.InviteGroup(g2)
-Check(sent == 5 and #INVITED == 5 and INVITED[1] == "Alice Dawn" and CONVERTED == 0, "everyone on the list is invited")
+Check(sent == 3 and #INVITED == 3 and INVITED[1] == "Alice Dawn" and CONVERTED == 0, "everyone on the list with a character is invited (" .. sent .. ")")
+Check(table.concat(PRINTED, " | "):find("3 invited. 2 placeholders not invited.", 1, true),
+    "and chat says how many placeholders were left out (" .. table.concat(PRINTED, " | ") .. ")")
 Check(NS.GroupRun() == g2 and NS.ViewGroup() == g2, "inviting a raid group starts its run")
 GROUPED = true
 FireEvent("GROUP_ROSTER_UPDATE")
 FlushTimers()
-Check(CONVERTED == 1 and RAID, "more than five: it becomes a raid when the first one joins")
+Check(CONVERTED == 0 and not RAID, "three invited: the party stays a party")
 Check(g2.members["Bob Stonefist"] == "WARRIOR" and g2.members["Bob"] == nil and g2.members["Tessa Quill"] == "PRIEST"
     and Count(g2.unsure) == 0, "typed names are matched to the players who joined")
-Check(#NS.MissingMembers(g2) == 2 and NS.InviteGroup(g2) == 2 and #INVITED == 7, "inviting again only asks who is missing")
+Check(#NS.MissingMembers(g2) == 2 and NS.InviteGroup(g2) == 2 and #INVITED == 5, "inviting again only asks who is missing")
+Check(CONVERTED == 1 and RAID, "more than five with them: the party becomes a raid")
 NS.RenameGroup(g2.id, "Raid Team")
 FireEvent("GROUP_ROSTER_UPDATE")
 NS.SetRole("de", "Tessa Quill")
@@ -3228,6 +3233,9 @@ do
     PRINTED = {}
     NS.InviteGroup(lg)
     Check(table.concat(PRINTED, " | "):find("forming a raid", 1, true), "invite: a raid group's is")
+    GROUPED = true
+    NS.InviteStep()
+    Check(CONVERTED == wasConverted + 1 and RAID, "invite: sent alone, the party becomes a raid when the first one joins")
     NS.EndGroupRun()
     lg.slots = KEEP_SLOTS
     RAID, GROUPED, CONVERTED = wasRaid, wasGrouped, wasConverted
@@ -8111,6 +8119,34 @@ end)()
     Check(box.hint:GetText() == "" and NS.IsPlaceholder(g, "Phantom"), "placeholder: Escape stops asking")
     NS.AddMember(g, "Ivo Brandt", "ROGUE")
     Check(g.members["Ivo Brandt"] == "ROGUE" and NS.IsPlaceholder(g, "Phantom"), "placeholder: and the next player added is just added")
+
+    -- Invite all leaves it out
+    ;(function()
+        local run, keep, n = NS.GroupRun(), g.slots, #INVITED
+        g.slots = {}
+        local missing, held = NS.MissingMembers(g)
+        PRINTED = {}
+        local sent = NS.InviteGroup(g)
+        local asked = {}
+        for i = n + 1, #INVITED do asked[INVITED[i]] = true end
+        Check(held == 1 and sent == #missing and sent == #NS.MemberNames(g) - 1 and #INVITED == n + sent
+            and asked["Mira Ashgrove"] and asked["Ivo Brandt"] and not asked["Phantom"],
+            "placeholder: Invite all leaves it out (" .. sent .. " of " .. #NS.MemberNames(g) .. ")")
+        Check(table.concat(PRINTED, " | "):find(sent .. " invited. 1 placeholder not invited.", 1, true),
+            "placeholder: and chat says so (" .. table.concat(PRINTED, " | ") .. ")")
+        NS.PlaceMember(g, "Phantom", 1)
+        PRINTED = {}
+        Check(NS.InviteGroup(g) == 0 and #INVITED == n + sent
+            and table.concat(PRINTED, " | "):find("Holding Team: nobody to invite. 1 placeholder not invited.", 1, true),
+            "placeholder: with only placeholders in the layout nobody is invited (" .. table.concat(PRINTED, " | ") .. ")")
+        local button = select(6, NS.MembersState()).invite
+        TIP = {}
+        button:GetScript("OnEnter")(button)
+        Check(table.concat(TIP, " | "):find("Placeholders are not invited.", 1, true), "placeholder: the Invite all button says so too")
+        TIP = nil
+        g.slots = keep
+        if run then NS.StartGroupRun(run.id) else NS.EndGroupRun() end
+    end)()
 
     -- the compare view marks it too
     local other = NS.NewGroup("Other Team")

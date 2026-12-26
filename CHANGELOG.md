@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.92.1
+
+/reload is enough.
+
+- **Invite all leaves placeholders out.** It invites the players in the layout who have a character behind their name. The chat line says how many placeholders were not invited, and the button's tooltip says they aren't. A placeholder can still be invited by hand from its right-click menu, for a name you believe is a real player.
+- A raid group's party becomes a raid when the players invited make it more than five. Placeholders no longer count towards that.
+
 ## 0.92.0
 
 /reload is enough.

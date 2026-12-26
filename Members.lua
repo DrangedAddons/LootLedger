@@ -17,7 +17,8 @@
 -- "Invite all" invites everyone placed in the layout who isn't in the party
 -- or raid (the bench is left out; with nobody placed, it is the whole list),
 -- turns a raid group's party into a raid when that is more than five, and
--- starts that group's run.
+-- starts that group's run. Placeholders are left out: there is no character
+-- to invite. One can still be invited by hand from its right-click menu.
 -- "Arrange raid" moves everyone who is in the raid to the party the layout
 -- has them in, and sets each player's role in the game from their main one.
 local ADDON, NS = ...
@@ -72,13 +73,16 @@ function NS.InviteList(g)
     return out, true
 end
 
--- Those of them who aren't in the party or raid right now.
+-- Those of them who aren't in the party or raid right now, placeholders left
+-- out. Second value: how many placeholders that was.
 function NS.MissingMembers(g)
-    local here, me, out = NS.ReadRoster(), NS.Me(), {}
+    local here, me, out, held = NS.ReadRoster(), NS.Me(), {}, 0
     for _, name in ipairs((NS.InviteList(g))) do
-        if here[name] == nil and name ~= me then out[#out + 1] = name end
+        if here[name] == nil and name ~= me then
+            if NS.IsPlaceholder(g, name) then held = held + 1 else out[#out + 1] = name end
+        end
     end
-    return out
+    return out, held
 end
 
 local toRaid -- when set: the party becomes a raid as soon as it has a second member
@@ -91,10 +95,15 @@ function NS.InviteGroup(g)
         return 0
     end
     NS.StartGroupRun(g.id)
-    local missing = NS.MissingMembers(g)
+    local missing, held = NS.MissingMembers(g)
     local _, laid = NS.InviteList(g)
+    local heldNote = held > 0 and (" %d placeholder%s not invited."):format(held, held == 1 and "" or "s") or ""
     if #missing == 0 then
-        NS.Print("everyone " .. (laid and "in " or "on ") .. g.name .. (laid and "'s layout" or "'s list") .. " is already here.")
+        if held > 0 then
+            NS.Print(g.name .. ": nobody to invite." .. heldNote)
+        else
+            NS.Print("everyone " .. (laid and "in " or "on ") .. g.name .. (laid and "'s layout" or "'s list") .. " is already here.")
+        end
         return 0
     end
     if not MayInvite() then
@@ -115,7 +124,7 @@ function NS.InviteGroup(g)
     end
     for _, name in ipairs(missing) do Invite(name) end
     local bench = laid and #NS.Bench(g) or 0
-    NS.Print(("%s: %d invited%s.%s"):format(g.name, #missing, makeRaid and ", forming a raid" or "",
+    NS.Print(("%s: %d invited%s.%s%s"):format(g.name, #missing, makeRaid and ", forming a raid" or "", heldNote,
         bench > 0 and (" %d on the bench not invited."):format(bench)
             or (not laid and " Nobody is placed in the layout, so this is the whole member list." or "")))
     return #missing
@@ -2068,6 +2077,7 @@ local function Build(parent)
         GameTooltip:AddLine("Invite all")
         GameTooltip:AddLine("Invites the players placed in the layout.", 1, 1, 1)
         GameTooltip:AddLine("Nobody placed: invites the whole member list.", 0.6, 0.6, 0.6)
+        GameTooltip:AddLine("Placeholders are not invited.", 0.6, 0.6, 0.6)
         GameTooltip:Show()
     end)
     invite:SetScript("OnLeave", function() GameTooltip:Hide() end)
