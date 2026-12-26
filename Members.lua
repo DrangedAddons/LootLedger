@@ -6,8 +6,11 @@
 -- list, the guild and the party or raid: type a few letters and the matching
 -- names are listed to click. A name that matches none of them is looked up
 -- with /who on Enter, and the players it finds are listed the same way. If it
--- finds nobody, Enter again keeps the name as typed, to be matched when its
--- owner joins the group.
+-- finds nobody, Enter again keeps the name as typed, as a placeholder: a name
+-- with no character behind it, on a coloured line (NS.AddPlaceholder in
+-- Core.lua). It becomes the player when one by that name joins the group, or
+-- when it is told who it is from its menu. A placeholder can be added
+-- straight away too, from the line under the matches.
 -- A group is for a dungeon or a raid, and a raid has a size. The page lays it
 -- out as parties of five that the members are dragged into (Core.lua keeps who
 -- stands where).
@@ -547,6 +550,20 @@ local whoSeq = 0
 local whoFrame = CreateFrame("Frame")
 local AfterWho  -- set by the page: (text, added) once an answer is in
 
+-- A placeholder that is being told who it is: { g, name }, from its menu. The
+-- next player added to that group takes its place, with its slot and spec.
+local replacing
+local function AddPlayer(g, name, cls)
+    local r = replacing
+    if r and r.g == g and NS.IsPlaceholder(g, r.name) and NS.Members(g)[name] == nil then
+        replacing = nil
+        NS.ConfirmMember(g, r.name, name, cls)
+        NS.Print(("%s: '%s' is %s."):format(g.name, r.name, name))
+        return name
+    end
+    return NS.AddMember(g, name, cls)
+end
+
 -- The answer: the players with the text in their name (a /who also matches
 -- guilds, zones and classes) become names to pick from. One whose whole name
 -- was typed is added without a pick.
@@ -580,7 +597,7 @@ local function WhoDone(timedOut)
     if NS.Group(g.id) == g then
         for _, c in ipairs(found) do
             if c.name:lower() == w.text and NS.Members(g)[c.name] == nil then
-                NS.AddMember(g, c.name, c.cls)
+                AddPlayer(g, c.name, c.cls)
                 NS.Print(("%s found: level %s %s. Added to %s."):format(c.name, tostring(c.level or "?"), c.classStr or "", g.name))
                 whoLast = nil
                 if AfterWho then AfterWho(w.text, true) end
@@ -591,9 +608,9 @@ local function WhoDone(timedOut)
     if #found > 0 then
         NS.Print(("/who found %d online for '%s'. Pick from the list under the box."):format(#found, w.typed))
     elseif timedOut then
-        NS.Print(("/who gave no answer for '%s'. Enter adds the name as typed."):format(w.typed))
+        NS.Print(("/who gave no answer for '%s'. Enter adds it as a placeholder."):format(w.typed))
     else
-        NS.Print(("/who found nobody online for '%s'. Enter adds the name as typed."):format(w.typed))
+        NS.Print(("/who found nobody online for '%s'. Enter adds it as a placeholder."):format(w.typed))
     end
     if AfterWho then AfterWho(w.text, false) end
 end
@@ -683,6 +700,34 @@ local function Capitalise(text)
     end))
 end
 
+-- What was typed goes on the list as a placeholder. While one is being told
+-- who it is, that one goes by this name instead, and is a placeholder still.
+local function AddHeld(g, text)
+    local name = NS.PlaceholderName(Capitalise(text))
+    if not name then return nil end
+    local r = replacing
+    if r and r.g == g and NS.IsPlaceholder(g, r.name) then
+        replacing = nil
+        if name == r.name then return name end
+        for have in pairs(NS.Members(g)) do
+            if have ~= r.name and have:lower() == name:lower() then
+                NS.Print(have .. " is already on the list.")
+                return nil
+            end
+        end
+        NS.ConfirmMember(g, r.name, name, nil, true)
+        NS.Print(("'%s' goes by '%s' now, and is a placeholder still."):format(r.name, name))
+        return name
+    end
+    local added, have = NS.AddPlaceholder(g, name)
+    if added then
+        NS.Print(("'%s' added as a placeholder. It becomes the player by that name when they join your group."):format(added))
+    elseif have then
+        NS.Print(have .. " is already on the list.")
+    end
+    return added
+end
+
 -- The suggestions are a list that drops down under the Add box while a name
 -- is being typed there, and narrows with every letter. sugOpen: wanted on
 -- screen. A pick, Escape or a click anywhere else puts it away, until the text
@@ -709,7 +754,7 @@ end
 local function AddCandidate(c)
     local box, g = ActiveBox()
     if not g then return end
-    NS.AddMember(g, c.name, c.cls)
+    AddPlayer(g, c.name, c.cls)
     box:SetText("")
     CloseSuggestions()
     -- ready for the next name
@@ -720,7 +765,7 @@ local RefreshSuggestions
 
 -- Enter in the box: the suggestion it names. A name that is nobody's is looked
 -- up with /who first, and the players found are listed to pick from; when
--- that found nobody, Enter again keeps the name as typed.
+-- that found nobody, Enter again keeps the name as typed, as a placeholder.
 -- Returns true when the box and what drops down under it are to stay.
 local function AddTyped()
     local box, g = ActiveBox()
@@ -752,10 +797,9 @@ local function AddTyped()
         RefreshSuggestions()
         return true
     end
-    local name = NS.AddMember(g, Capitalise(text), nil, true)
+    AddHeld(g, text)
     box:SetText("")
     whoLast = nil
-    if name then NS.Print(("'%s' added as typed; the name is matched when they join your group."):format(name)) end
 end
 
 ---------------------------------------------------------
@@ -844,6 +888,18 @@ local COL_MAIN, MAIN_W = 174, 36
 local COL_OFF, OFF_W = 212, 48
 local COL_PARTY = 264
 
+-- A placeholder's line or slot has a fill behind it: it still needs somebody.
+local HOLD = "|cffffa030"
+function NS.HoldMark(frame, on)
+    if not frame.holdMark then
+        if not on then return end
+        frame.holdMark = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
+        frame.holdMark:SetAllPoints()
+        frame.holdMark:SetColorTexture(1, 0.55, 0.1, 0.3)
+    end
+    frame.holdMark:SetShown(on and true or false)
+end
+
 local function RenderMember(row, item)
     if not row.state then
         row.state = UI.Text(row, "", "GameFontHighlightSmall")
@@ -877,15 +933,16 @@ local function RenderMember(row, item)
             if not m or drag then return end
             PlayerTip(self, m.name, m.cls, function()
                 if m.unsure then
-                    GameTooltip:AddLine("Typed by hand and not found yet. The name is", 1, 0.5, 0.25)
-                    GameTooltip:AddLine("matched when this player joins your group.", 1, 0.5, 0.25)
+                    GameTooltip:AddLine("Placeholder: no character behind this name yet.", 1, 0.63, 0.19)
+                    GameTooltip:AddLine("Becomes the player by this name when they join.", 1, 0.63, 0.19)
                 end
                 for _, line in ipairs(shown and NS.RaidRoleLines(shown, m.name) or {}) do GameTooltip:AddLine(line, 1, 0.82, 0) end
                 GameTooltip:AddLine(m.party and ("In group " .. m.party) or "On the bench", 1, 1, 1)
                 local read = NS.ScanText(m.name)
                 if read then GameTooltip:AddLine(read, 0.6, 0.6, 0.6) end
                 GameTooltip:AddLine("Drag onto a slot to place them", 0.6, 0.6, 0.6)
-                GameTooltip:AddLine("Click to set the spec, right-click to invite or remove", 0.6, 0.6, 0.6)
+                GameTooltip:AddLine(m.unsure and "Click to set the class and spec, right-click for more"
+                    or "Click to set the spec, right-click to invite or remove", 0.6, 0.6, 0.6)
             end)
         end)
         row:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -896,6 +953,7 @@ local function RenderMember(row, item)
         row:SetScript("OnDragStop", EndDrag)
     end
     UI.RenderRow(row, "|c" .. NS.ClassColor(item.cls) .. item.name .. "|r")
+    NS.HoldMark(row, item.unsure)
     row.text:ClearAllPoints()
     row.text:SetPoint("LEFT", row, "LEFT", COL_NAME, 0)
     row.text:SetWidth(NAME_W)
@@ -921,7 +979,7 @@ local function RenderMember(row, item)
     if item.here or item.me then
         state = "|cff40ff40" .. (item.online == false and "offline" or "online") .. "|r"
     elseif item.unsure then
-        state = "|cffff8040not found|r"
+        state = HOLD .. "placeholder|r"
     elseif item.online then
         state = "|cffff4040online|r"
     elseif item.online == false then
@@ -951,11 +1009,47 @@ local function RenderSuggestion(row, c)
         .. (c.online and "" or ", offline") .. "|r")
 end
 
+-- The grey words in the page's Add box: who a placeholder is, while that is
+-- being asked. Asking ends when the group on screen is another or the
+-- placeholder is gone.
+local function ReplaceHint()
+    if not addEdit then return end
+    local r = replacing
+    if r and not (r.g == shown and NS.IsPlaceholder(r.g, r.name)) then replacing, r = nil, nil end
+    if not (r or addEdit.hint) then return end
+    if not addEdit.hint then
+        addEdit.hint = UI.Text(addEdit, "", "GameFontDisableSmall")
+        addEdit.hint:SetPoint("LEFT", 2, 0)
+    end
+    addEdit.hint:SetText(r and (HOLD .. "Who is " .. r.name .. "?|r") or "")
+    addEdit.hint:SetShown(strtrim(addEdit:GetText() or "") == "")
+end
+
+-- From a placeholder's menu: the Add box asks who it is.
+local function StartReplacing(name)
+    if not (shown and addEdit and NS.IsPlaceholder(shown, name)) then return end
+    addEdit:SetText("")
+    replacing = { g = shown, name = name }
+    ReplaceHint()
+    addEdit:SetFocus()
+end
+
+local ClassMenu -- a placeholder's classes to pick from: under Classes()
+
 -- rolesOnly: the left-click menu, the roles (and out of the layout, for a
 -- placed player). Else the right-click one, with inviting and removing too.
 -- anchor: what the menu hangs from; the cursor when left out.
+-- A placeholder's has its class first, which is picked by hand, and has
+-- nobody to inspect. It can be invited: the name may be a player's after all.
 local function MemberMenu(item, rolesOnly, anchor)
-    local items = shown and NS.RaidRoleMenu({}, shown, item.name) or {}
+    local hold = shown and NS.IsPlaceholder(shown, item.name)
+    local items = {}
+    if hold then
+        local cls = NS.Members(shown)[item.name]
+        items[1] = { value = "class", line = true, label = "Class: "
+            .. (cls and ("|c" .. NS.ClassColor(cls) .. ClassWord(cls) .. "|r") or "|cff888888not set|r") .. "  |cff888888(click to change)|r" }
+    end
+    if shown then NS.RaidRoleMenu(items, shown, item.name) end
     local slot = shown and NS.SlotOf(shown, item.name)
     if slot then
         items[#items + 1] = { value = "unplace", label = "Take out of the layout" }
@@ -963,15 +1057,23 @@ local function MemberMenu(item, rolesOnly, anchor)
         items[#items + 1] = { value = "place", label = "Put in the first free slot" }
     end
     if not rolesOnly then
-        -- the gear window, with when they were last inspected
-        local read = NS.ScanText(item.name, true)
-        items[#items + 1] = { value = "gear", label = "Inspect" .. (read and ("  |cff888888" .. read .. "|r") or "") }
+        if hold then
+            items[#items + 1] = { value = "is", label = "Replace with a character" }
+        else
+            -- the gear window, with when they were last inspected
+            local read = NS.ScanText(item.name, true)
+            items[#items + 1] = { value = "gear", label = "Inspect" .. (read and ("  |cff888888" .. read .. "|r") or "") }
+        end
         if not item.here and not item.me then items[#items + 1] = { value = "invite", label = "Invite |c" .. NS.ClassColor(item.cls) .. item.name .. "|r" } end
         items[#items + 1] = { value = "remove", label = "Remove from the list" }
     end
     UI.OpenMenu(anchor or NS.AtCursor(), items, nil, function(v)
         if not shown then return end
-        if NS.PickRaidRole(shown, item.name, v) then
+        if v == "class" then
+            ClassMenu(item.name, anchor)
+        elseif v == "is" then
+            StartReplacing(item.name)
+        elseif NS.PickRaidRole(shown, item.name, v) then
             return
         elseif v == "unplace" then
             NS.Unplace(shown, item.name)
@@ -992,6 +1094,43 @@ local function MemberMenu(item, rolesOnly, anchor)
             NS.RemoveMember(shown, item.name)
         end
     end)
+end
+
+-- The line under the matches: what was typed, as a placeholder.
+local function HoldLine()
+    local b = CreateFrame("Button", nil, sugPop)
+    b:SetHeight(20)
+    b:SetPoint("BOTTOMLEFT", 2, 2)
+    b:SetPoint("BOTTOMRIGHT", -2, 2)
+    local rule = b:CreateTexture(nil, "ARTWORK")
+    rule:SetHeight(1)
+    rule:SetPoint("TOPLEFT", 4, 1)
+    rule:SetPoint("TOPRIGHT", -4, 1)
+    rule:SetColorTexture(0.25, 0.25, 0.28, 1)
+    local hover = b:CreateTexture(nil, "HIGHLIGHT")
+    hover:SetAllPoints()
+    hover:SetColorTexture(1, 1, 1, 0.08)
+    b.text = UI.Text(b, "", "GameFontHighlightSmall")
+    b.text:SetPoint("LEFT", 6, 0)
+    b.text:SetPoint("RIGHT", -6, 0)
+    b.text:SetJustifyH("LEFT")
+    b.text:SetWordWrap(false)
+    b:SetScript("OnClick", function(self)
+        local box, g = ActiveBox()
+        if not (g and self.name) then return end
+        AddHeld(g, self.name)
+        box:SetText("")
+        CloseSuggestions()
+        box:SetFocus()
+    end)
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Click to add the name with no character behind it.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    if NS.NoteThemeFonts then NS.NoteThemeFonts(b) end -- made after the window was themed
+    return b
 end
 
 function RefreshSuggestions()
@@ -1017,11 +1156,22 @@ function RefreshSuggestions()
     if who and who.text == low then
         note = "Looking up with /who..."
     elseif whoLast and whoLast.text == low and whoLast.n == 0 then
-        note = (whoLast.silent and "/who gave no answer." or "/who found nobody online.") .. " Enter adds the name as typed."
+        note = (whoLast.silent and "/who gave no answer." or "/who found nobody online.") .. " Enter adds it as a placeholder."
     end
     sugPop.note:SetText(note)
     sugPop.note:SetShown(n == 0)
-    sugPop:SetHeight(n > 0 and (n * 20 + 4) or 24)
+    sugPop.note:ClearAllPoints()
+    sugPop.note:SetPoint("TOPLEFT", 8, -6)
+    -- under them: what was typed as a placeholder, unless the list has that name
+    local held = NS.PlaceholderName(Capitalise(text))
+    for have in pairs(NS.Members(g)) do
+        if held and have:lower() == held:lower() then held = nil end
+    end
+    sugPop.hold = sugPop.hold or HoldLine()
+    sugPop.hold.name = held
+    sugPop.hold.text:SetText(held and (HOLD .. "Add \"" .. held .. "\" as a placeholder|r") or "")
+    sugPop.hold:SetShown(held ~= nil)
+    sugPop:SetHeight((n > 0 and (n * 20 + 4) or 24) + (held and 22 or 0))
     -- under the box in use; from a box at the window's right edge it opens to the left
     sugPop:ClearAllPoints()
     if box.popRight then
@@ -1080,6 +1230,17 @@ local function MakeAddBox(parent, groupOf, name, opts)
         self:SetText("")
         self:ClearFocus()
         CloseSuggestions()
+        if replacing then
+            replacing = nil
+            ReplaceHint()
+        end
+    end)
+    -- left with nothing typed: a placeholder is no longer asked about
+    box:SetScript("OnEditFocusLost", function(self)
+        if replacing and self == addEdit and strtrim(self:GetText() or "") == "" then
+            replacing = nil
+            ReplaceHint()
+        end
     end)
     -- back in the box with a name half typed: its matches again
     box:SetScript("OnEditFocusGained", function(self)
@@ -1110,7 +1271,8 @@ local function BenchMenu(button)
     for _, name in ipairs(NS.Bench(shown)) do
         local role = NS.RaidRoleText(shown, name)
         items[#items + 1] = { value = name,
-            label = ("|c%s%s|r  |cff888888%s|r"):format(NS.ClassColor(NS.Members(shown)[name] or nil), name, role) }
+            label = ("|c%s%s|r  |cff888888%s|r"):format(NS.ClassColor(NS.Members(shown)[name] or nil), name, role)
+                .. (NS.IsPlaceholder(shown, name) and ("  " .. HOLD .. "placeholder|r") or "") }
     end
     if #items == 0 then items[1] = { value = "", label = "|cff888888Nobody on the bench|r" } end
     local slot = button.slot
@@ -1213,6 +1375,23 @@ local function Classes()
         table.sort(classOrder)
     end
     return classOrder
+end
+
+-- A placeholder's class, picked by hand. With one picked, its menu opens
+-- again: the class has just given it specs to pick from.
+ClassMenu = function(name, anchor)
+    local g = shown
+    if not NS.IsPlaceholder(g, name) then return end
+    local items = {}
+    for _, token in ipairs(Classes()) do
+        items[#items + 1] = { value = token, label = "|c" .. NS.ClassColor(token) .. ClassWord(token) .. "|r" }
+    end
+    items[#items].line = true
+    items[#items + 1] = { value = "", label = "No class" }
+    UI.OpenMenu(anchor or NS.AtCursor(), items, NS.Members(g)[name] or "", function(v)
+        if shown ~= g or not NS.SetMemberClass(g, name, v ~= "" and v or nil) then return end
+        if v ~= "" then MemberMenu({ name = name, cls = v, unsure = true }, true, anchor) end
+    end)
 end
 
 -- What the group brings, by the rules in Buffs.lua. A buff or debuff has a
@@ -1406,6 +1585,7 @@ local function RefreshLayout(rows)
                     local m = name and byName[name]
                     b.name = m and name or nil
                     b.drop:SetColorTexture(ar, ag, ab, 0.3)
+                    NS.HoldMark(b, m and m.unsure)
                     if m then
                         filled = filled + 1
                         b.text:SetText("|c" .. NS.ClassColor(m.cls) .. name .. "|r")
@@ -2047,6 +2227,7 @@ function NS.RefreshMembers()
         if not r.slot then bench = bench + 1 end
     end
     countText:SetText(("%d members, %d in group%s"):format(#rows, n, bench < #rows and (", " .. bench .. " on the bench") or ""))
+    ReplaceHint()
     runButton:SetText(NS.GroupRun() == shown and "End group run" or "Start group run")
     for _, dd in pairs(roleDDs) do dd:Refresh() end
     -- a dungeon group is one party: only the roles are left to set

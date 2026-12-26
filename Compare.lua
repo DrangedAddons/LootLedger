@@ -104,7 +104,8 @@ local function BenchMenu(side, button)
     if not g then return end
     local items = {}
     for _, name in ipairs(NS.Bench(g)) do
-        items[#items + 1] = { value = name, label = ("%s  |cff888888%s|r"):format(Colored(g, name), NS.RaidRoleText(g, name)) }
+        items[#items + 1] = { value = name, label = ("%s  |cff888888%s|r"):format(Colored(g, name), NS.RaidRoleText(g, name))
+            .. (NS.IsPlaceholder(g, name) and "  |cffffa030placeholder|r" or "") }
     end
     if #items == 0 then items[1] = { value = "", label = "|cff888888Nobody on the bench|r" } end
     local slot = button.slot
@@ -318,6 +319,8 @@ local function RenderBench(row, item)
         row:SetScript("OnLeave", function() GameTooltip:Hide() end)
     end
     UI.RenderRow(row, "|c" .. NS.ClassColor(item.cls) .. item.name .. "|r")
+    -- a placeholder has a fill behind it here too
+    NS.HoldMark(row, NS.IsPlaceholder(item.side.g, item.name))
     row.role:SetText(item.side.g and NS.RaidRoleText(item.side.g, item.name) or "")
 end
 
@@ -447,6 +450,7 @@ local function RefreshSide(side)
                     local name = slots[b.slot]
                     b.name = name
                     b.drop:SetColorTexture(ar, ag, ab, 0.3)
+                    NS.HoldMark(b, NS.IsPlaceholder(g, name))
                     if name then
                         filled = filled + 1
                         b.text:SetText(Colored(g, name))

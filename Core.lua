@@ -525,8 +525,8 @@ function NS.MemberNames(g)
     return out
 end
 
--- unsure: typed by hand and not found anywhere yet. Such a name is matched
--- against the party or raid when its owner joins (NS.ResolveMembers).
+-- unsure: typed by hand and not found anywhere yet: a placeholder, see
+-- NS.AddPlaceholder.
 function NS.AddMember(g, name, class, unsure)
     name = NS.Name(name)
     if not name or g.pickup then return nil end
@@ -546,7 +546,8 @@ function NS.Former(g) return g.former or {} end
 
 function NS.RemoveMember(g, name)
     local m = NS.Members(g)
-    if m[name] ~= nil then
+    -- a placeholder was never a player: it has no history to keep
+    if m[name] ~= nil and not (g.unsure and g.unsure[name]) then
         g.former = g.former or {}
         g.former[name] = m[name] or false
     end
@@ -633,13 +634,67 @@ function NS.CopyMember(from, to, name, slot)
     return true
 end
 
--- A name typed by hand turned out to be this character.
-function NS.ConfirmMember(g, typed, name, class)
+-- A placeholder is a name on the list with no character behind it: somebody
+-- heard of and not found in the game yet, or a seat kept for "a second
+-- healer". It is planned with like anybody else. Its class is picked by hand
+-- (NS.SetMemberClass), which gives it that class's specs to pick from.
+-- Saved as g.unsure[name]; the class where every member's is, in g.members.
+-- It becomes a character when a player by that name joins the party or raid
+-- (NS.ResolveMembers), or when it is told who it is (NS.ConfirmMember).
+function NS.IsPlaceholder(g, name)
+    return (g and name and g.unsure and g.unsure[name]) and true or false
+end
+
+-- The name as it is kept: no colour codes or line breaks, single spaces.
+function NS.PlaceholderName(text)
+    text = Plain(text)
+    if type(text) ~= "string" then return nil end
+    text = strtrim((text:gsub("[%c|]", " "):gsub("%s+", " ")))
+    return text ~= "" and text or nil
+end
+
+-- Returns the name it is on the list under; or nil, and the member who has
+-- that name already.
+function NS.AddPlaceholder(g, text)
+    local name = NS.PlaceholderName(text)
+    if not name or not g or g.pickup then return nil end
+    local m, low = NS.Members(g), name:lower()
+    for have in pairs(m) do
+        if have:lower() == low then return nil, have end
+    end
+    m[name] = (g.former and g.former[name]) or roster[name] or false
+    if g.former then g.former[name] = nil end
+    g.unsure = g.unsure or {}
+    -- somebody in the party or raid right now is no placeholder
+    g.unsure[name] = (roster[name] == nil) or nil
+    NS.Changed()
+    return name
+end
+
+-- A placeholder's class, picked by hand; nil for none. The specs it had were
+-- the other class's.
+function NS.SetMemberClass(g, name, class)
+    if not NS.IsPlaceholder(g, name) or (class ~= nil and type(class) ~= "string") then return false end
+    local m = NS.Members(g)
+    if (m[name] or nil) == class then return true end
+    m[name] = class or false
+    if g.specs then g.specs[name] = nil end
+    NS.Changed()
+    return true
+end
+
+-- A name typed by hand turned out to be this character. hold: it goes by
+-- another name and is a placeholder still.
+function NS.ConfirmMember(g, typed, name, class, hold)
     local m = NS.Members(g)
     local old = m[typed]
     if typed ~= name then m[typed] = nil end
     m[name] = class or old or m[name] or false
     if g.unsure then g.unsure[typed], g.unsure[name] = nil, nil end
+    if hold then
+        g.unsure = g.unsure or {}
+        g.unsure[name] = true
+    end
     if g.former then g.former[name] = nil end
     for _, kind in ipairs({ "de", "bank" }) do
         if g[kind] == typed then g[kind] = name end
@@ -650,6 +705,8 @@ function NS.ConfirmMember(g, typed, name, class)
     if g.specs and typed ~= name and g.specs[typed] then
         g.specs[name], g.specs[typed] = g.specs[name] or g.specs[typed], nil
     end
+    -- the class picked by hand was another one: so were the specs
+    if old and class and class ~= old and g.specs then g.specs[name] = nil end
     for slot, who in pairs(g.slots or {}) do
         if who == typed then g.slots[slot] = name end
     end

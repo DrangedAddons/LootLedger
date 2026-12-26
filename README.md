@@ -65,7 +65,7 @@ Two ways:
 - Shift-click or Ctrl-click sessions to select several, then right-click for what you can do with all of them: combine, copy, move or delete. If one run ends up as two sessions, this is how you make them one. Sessions of different dungeons can be combined too: each dungeon gets a bracket over its bosses.
 - Zone in and straight out again without seeing a mob, and nothing is kept.
 - Forgot to start the group's run before zoning in? Start it inside: the session already open becomes that group's.
-- A member name that /who can't find is kept as typed when you press Enter again. It shows as "not found yet" and is matched when that player joins your group.
+- Placeholders: on the Groups tab, type any name and click "Add as a placeholder" under the matches. It is a name with no character behind it, for somebody you were told about and can't find yet. Its line and its slot in the layout are filled orange. Click it to pick a class and spec, so the plan counts it. Right-click it and pick "Replace with a character" once you know who it is; it also becomes the player by that name when they join your group.
 - Boss or trash is read from the corpse when your character opens it. A drop your character never saw on a corpse is looked up in Dungeon Journal, Questie or ItemTree. If none of them knows it, it is placed by timing and shown with a `?`.
 - In the Groups tab, hover a name to see level, class, guild rank and where that player is.
 - In a raid group's summary, click a column heading to sort by it.

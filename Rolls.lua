@@ -5,7 +5,7 @@
 -- For a master looter who takes the loot and hands it out afterwards.
 --
 -- The list. What this character loots as the group's master looter is put on
--- a list (db.pending) and stays there until it is handed out. Each item can
+-- a list (this character's, see Items) and stays there until it is handed out. Each item can
 -- be rolled for, given to a winner picked from the rolls, given to anyone by
 -- hand, or sent to the group's disenchanter; then traded. The list is the
 -- "Loot master" tab of the main window, and a small window of its own that
@@ -344,9 +344,44 @@ end
 --          loot gave it to. Once they have traded it back and it is in these
 --          bags there is no holder any more (Holder), and the item is traded
 --          out like any other of the list.
+-- The list is this character's (LootLedgerCharDB): its items are in this
+-- character's bags. Up to 0.91.1 it was one list for the account (db.pending),
+-- and a second character saw the first one's items as "not in bags". What
+-- that list still holds goes to the character it belongs to the first time
+-- each logs in: the one whose session the drop is in. An item with no drop to
+-- go by goes to the character that finds it.
+function NS.ClaimPending(items)
+    local me = NS.UnitFull("player")
+    if not me then return end -- too early to say who this is
+    NS.pendingClaimed = true
+    local old = db.pending
+    if type(old) ~= "table" then
+        db.pending = nil
+        return
+    end
+    local owner = {}
+    for _, run in ipairs(NS.AllRuns()) do
+        for _, e in ipairs(run.loot) do
+            if e.pid then owner[e.pid] = run.char end
+        end
+    end
+    local rest = {}
+    for _, p in ipairs(old) do
+        local who = owner[p.id]
+        if who and who ~= me then rest[#rest + 1] = p else items[#items + 1] = p end
+    end
+    db.pending = #rest > 0 and rest or nil
+end
+
 local function Items()
-    db.pending = db.pending or {}
-    return db.pending
+    local own = NS.cdb
+    local items = own.pending
+    if type(items) ~= "table" then
+        items = {}
+        own.pending = items
+    end
+    if not NS.pendingClaimed then NS.ClaimPending(items) end
+    return items
 end
 function NS.Pending() return Items() end
 
@@ -431,7 +466,7 @@ end
 local function Holder(p)
     if not p.holder or p.test then return nil end
     local mine = 0
-    for _, x in ipairs(db.pending or {}) do
+    for _, x in ipairs(Items()) do
         if x ~= p and x.item == p.item and not x.test and not x.holder then mine = mine + 1 end
     end
     if CountInBags(p.item) > mine then p.holder = nil end
@@ -1408,6 +1443,7 @@ function NS.StartRoll(p, live)
     local s = { sid = p.id .. "." .. db.rollSeq, item = p.item, link = LinkOf(p), by = NS.Me(), mine = true, pid = p.id,
         secs = (p.test and not live) and TEST_SECS or (tonumber(db.rollTime) or 20), test = (p.test and not live) or nil, live = live,
         types = NS.RollTypes() }
+    p.sid = s.sid -- the players' gear for this roll comes back under its name
     if list then list.selected = p end
     p.top = s.types[1].max -- the first priority: its rolls are highlighted
     Open(s)
@@ -1562,17 +1598,18 @@ local function OnAddon(prefix, text, _, sender)
         Open({ sid = sid, item = item, link = (f[6] and f[6] ~= "") and f[6] or nil, by = from, secs = math.max(5, math.min(120, secs)),
             types = types, live = f[7] == "test" or nil })
     elseif kind == "G" then
-        -- only the loot master has the item on a list; the roll's name starts with its id
-        local pid = type(sid) == "string" and tonumber(sid:match("^(%d+)%.")) or nil
+        -- for a roll that was started here: the item keeps the name of its
+        -- last roll (p.sid). The number the name starts with isn't enough to
+        -- go by: every loot master's list counts from 1.
         local i, n, link = tonumber(f[4]), tonumber(f[5]), f[6]
         local p
         for _, x in ipairs(Items()) do
-            if x.id == pid then p = x end
+            if x.sid ~= nil and x.sid == sid then p = x end
         end
         if not (p and i and n and n >= 0 and n <= 2 and i <= n) then return end
         if n == 0 then return StoreGear(p, from, {}) end
         if not (i >= 1 and type(link) == "string" and link:find("|Hitem:", 1, true) and NS.ItemID(link)) then return end
-        local key = p.id .. "\0" .. from
+        local key = sid .. "\0" .. from
         gearIn[key] = gearIn[key] or {}
         gearIn[key][i] = link
         for k = 1, n do
@@ -3225,13 +3262,16 @@ end)
 
 NS.onLoad[#NS.onLoad + 1] = function()
     db = NS.db
-    -- 0.32 and 0.33 wrote a roll's kind as "ms" or "os"
-    for _, p in ipairs(type(db.pending) == "table" and db.pending or {}) do
-        if OLD_PICK[p.pick] then p.pick = OLD_PICK[p.pick][1] end
-        for _, r in ipairs(type(p.rolls) == "table" and p.rolls or {}) do
-            local old = OLD_PICK[r.pick]
-            if old then r.pick, r.hi = old[1], old[2] end
-            r.hi, r.pick = r.hi or 0, r.pick or "roll"
+    -- 0.32 and 0.33 wrote a roll's kind as "ms" or "os". This character's
+    -- list, and what another character has yet to take over.
+    for _, items in ipairs({ Items(), type(db.pending) == "table" and db.pending or {} }) do
+        for _, p in ipairs(items) do
+            if OLD_PICK[p.pick] then p.pick = OLD_PICK[p.pick][1] end
+            for _, r in ipairs(type(p.rolls) == "table" and p.rolls or {}) do
+                local old = OLD_PICK[r.pick]
+                if old then r.pick, r.hi = old[1], old[2] end
+                r.hi, r.pick = r.hi or 0, r.pick or "roll"
+            end
         end
     end
     -- what a player wore a month ago says nothing

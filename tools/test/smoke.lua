@@ -439,8 +439,11 @@ Check(not select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.Members
 Type("mi")
 Check(Names(sug) == "Mira Ashgrove" and sug[1].cls == "MAGE" and sug[1].source == "friend", "typing narrows the suggestions")
 Check(select(6, NS.MembersState()).sugPop:IsShown() and select(6, NS.MembersState()).sugCatcher:IsShown()
-    and select(6, NS.MembersState()).sugList.visible == 1 and select(6, NS.MembersState()).sugPop:GetHeight() == 24
+    and select(6, NS.MembersState()).sugList.visible == 1 and select(6, NS.MembersState()).sugPop:GetHeight() == 46
     and not select(6, NS.MembersState()).sugPop.note:IsShown(), "typing drops the matches down under the box, as many lines as there are")
+Check(select(6, NS.MembersState()).sugPop.hold:IsShown() and select(6, NS.MembersState()).sugPop.hold.name == "Mi"
+    and select(6, NS.MembersState()).sugPop.hold.text:GetText() == "|cffffa030Add \"Mi\" as a placeholder|r",
+    "and under them a line that adds what was typed as a placeholder")
 Check(sug[1].level == 58 and sug[1].zone == "Ironforge" and sug[1].guild and sug[1].friend and sug[1].guildRank == "Member",
     "a suggestion carries level, place and guild rank for its tooltip")
 local sugFrame
@@ -514,14 +517,14 @@ Type("bob")
 box:GetScript("OnEnterPressed")(box)
 FireEvent("WHO_LIST_UPDATE")
 Check(g2.members["Bob"] == nil and box:GetText() == "bob" and select(6, NS.MembersState()).sugPop.note:IsShown()
-    and select(6, NS.MembersState()).sugPop.note:GetText() == "/who found nobody online. Enter adds the name as typed.",
+    and select(6, NS.MembersState()).sugPop.note:GetText() == "/who found nobody online. Enter adds it as a placeholder.",
     "who: nobody found, the box says so and nothing is added")
 WHOQ = nil
 Press()
 Check(WHOQ == nil and g2.members["Bob"] == false and g2.unsure["Bob"] and box:GetText() == "", "who: Enter again keeps the name as typed")
 Type("tessa quill")
 Press() -- no answer at all this time
-Check(g2.members["Tessa Quill"] == nil and select(6, NS.MembersState()).sugPop.note:GetText() == "/who gave no answer. Enter adds the name as typed.",
+Check(g2.members["Tessa Quill"] == nil and select(6, NS.MembersState()).sugPop.note:GetText() == "/who gave no answer. Enter adds it as a placeholder.",
     "who: no answer is said too")
 Press()
 mframe, mgroup, mrows, sug = NS.MembersState()
@@ -4471,6 +4474,8 @@ do
         and pop.note:GetText() == "Or type /roll 100, /roll 99, /roll 98.", "roll window: a button for each kind of roll, then Pass")
     Addon("Alice-Dawn", "G", s.sid, "1", "1", staff)
     Addon("Bob-Stonefist", "G", "nonsense", "1", "1", axe)
+    -- another loot master's roll for an item with the same number on their list
+    Addon("Bob-Stonefist", "G", s.sid:match("^(%d+)%.") .. ".0", "1", "1", axe)
     Addon("Bob-Stonefist", "G", s.sid, "1", "1", "not a link")
     Sys("Alice rolls 97 (1-98)")
     Sys("Bob rolls 3 (1-100)")
@@ -7955,7 +7960,7 @@ end)()
     Check(State("Mira Ashgrove") == "|cffff4040online|r", "online: online and not in the group is red (" .. tostring(State("Mira Ashgrove")) .. ")")
     Check(State("Ivo Brandt") == "|cff888888offline|r" and State("Dunmar Vale") == "|cff888888offline|r", "online: offline in the guild or on the friends list is grey")
     Check(State("Zed Nobody") == "|cff888888unknown|r", "online: somebody the game says nothing about is unknown, in grey")
-    Check(State("Typo Name") == "|cffff8040not found|r", "online: a name typed by hand and not found yet still says so")
+    Check(State("Typo Name") == "|cffffa030placeholder|r", "online: a name typed by hand and not found yet is a placeholder, and says so")
 
     -- somebody in the group drops out of the game
     UnitIsConnected = function(unit) return unit ~= "party1" end
@@ -7977,6 +7982,193 @@ end)()
     NS.Changed()
     FlushTimers()
     PRINTED = {}
+end)()
+
+---------------------------------------------------------
+--  Placeholders: a name on a group's list with no character behind it
+---------------------------------------------------------
+;(function()
+    local wasRaid, wasGrouped, wasParty1 = RAID, GROUPED, UNITS.party1
+    RAID, GROUPED, UNITS.party1 = false, false, nil
+    NS.ReadRoster()
+    local g = NS.NewGroup("Holding Team")
+    NS.AddMember(g, "Mira Ashgrove", "MAGE")
+    local name = NS.AddPlaceholder(g, "  Second   healer\n")
+    Check(name == "Second healer" and g.members[name] == false and NS.IsPlaceholder(g, name) and not NS.IsPlaceholder(g, "Mira Ashgrove"),
+        "placeholder: a name goes on the list with no character behind it (" .. tostring(name) .. ")")
+    local no, have = NS.AddPlaceholder(g, "second HEALER")
+    Check(no == nil and have == "Second healer" and NS.AddPlaceholder(g, "mira ashgrove") == nil, "placeholder: not a name the list has already")
+    Check(NS.AddPlaceholder(g, "Off-tank") == "Off-tank" and NS.AddPlaceholder(g, "   ") == nil and NS.AddPlaceholder(NS.ActiveGroup().pickup and NS.ActiveGroup() or g, "") == nil,
+        "placeholder: the name is kept as it was typed, and nothing is no name")
+    NS.RemoveMember(g, "Off-tank")
+    Check(g.members["Off-tank"] == nil and not (g.former and g.former["Off-tank"] ~= nil) and not NS.IsPlaceholder(g, "Off-tank"),
+        "placeholder: taken off the list, it leaves no former member behind")
+
+    -- its class is picked by hand, and gives it specs
+    Check(NS.SetMemberClass(g, name, "PRIEST") and g.members[name] == "PRIEST" and not NS.SetMemberClass(g, "Mira Ashgrove", "ROGUE")
+        and g.members["Mira Ashgrove"] == "MAGE", "placeholder: its class can be picked; a character's can't")
+    NS.SetSpec(g, name, "holy")
+    Check(NS.Specs(g, name) and NS.Specs(g, name).key == "holy" and NS.RaidRole(g, name) == "heal", "placeholder: with a class it has specs, and a role from them")
+    NS.SetMemberClass(g, name, "DRUID")
+    Check(g.members[name] == "DRUID" and NS.Specs(g, name) == nil, "placeholder: another class, and the spec of the old one is gone")
+    NS.SetMemberClass(g, name, nil)
+    Check(g.members[name] == false and NS.IsPlaceholder(g, name), "placeholder: and no class again")
+
+    -- the summary lists players
+    local listed = false
+    for _, p in ipairs(NS.PhaseSummary(g)) do
+        if p.name == name then listed = true end
+    end
+    Check(not listed, "placeholder: the phase summary leaves it out")
+
+    -- on the page: a fill behind its line and its slot
+    NS.PlaceMember(g, name, 2)
+    NS.PlaceMember(g, "Mira Ashgrove", 1)
+    NS.ShowMembers(g)
+    FlushTimers()
+    local _, _, data, _, box, parts = NS.MembersState()
+    local function Row(who)
+        _, _, data = NS.MembersState()
+        for i, r in ipairs(data) do
+            if r.name == who then return parts.list.rows[i] end
+        end
+    end
+    local function Marked(f) return (f and f.holdMark and f.holdMark:IsShown()) and true or false end
+    Check(Marked(Row(name)) and not Marked(Row("Mira Ashgrove")) and Row(name).state:GetText() == "|cffffa030placeholder|r",
+        "placeholder: its line of the member list has a fill behind it and says placeholder")
+    Check(parts.slots[2].name == name and Marked(parts.slots[2]) and not Marked(parts.slots[1]) and not Marked(parts.slots[3]),
+        "placeholder: so has its slot of the layout")
+    TIP = {}
+    Row(name):GetScript("OnEnter")(Row(name))
+    Check(table.concat(TIP, " | "):find("Placeholder: no character behind this name yet.", 1, true)
+        and table.concat(TIP, " | "):find("Click to set the class and spec", 1, true), "placeholder: the tooltip says what it is")
+    TIP = nil
+
+    -- its menu: the class first, then what the class gives
+    Row(name):Click("LeftButton")
+    local d = FindMenu().data
+    Check(d[1].value == "class" and d[1].label:find("not set", 1, true) and d[1].line and d[2].value == "role:tank",
+        "placeholder: the menu starts with its class, and has the roles while it has none")
+    FindMenu().onPick("class")
+    d = FindMenu().data
+    local tokens = {}
+    for _, item in ipairs(d) do tokens[item.value] = item.label end
+    Check(FindMenu():IsShown() and tokens.PRIEST and tokens.PRIEST:find("|c" .. NS.ClassColor("PRIEST"), 1, true) and tokens.WARRIOR and d[#d].value == "" and d[#d].label == "No class",
+        "placeholder: the classes to pick from, each in its colour, and none")
+    FindMenu().onPick("PRIEST")
+    d = FindMenu().data
+    Check(g.members[name] == "PRIEST" and FindMenu():IsShown() and d[1].value == "class" and d[1].label:find("Priest", 1, true)
+        and d[2].value == "role:spec:discipline" and d[3].value == "role:spec:holy",
+        "placeholder: a class picked, the menu is back with that class's specs")
+    FindMenu().onPick("role:spec:holy")
+    FlushTimers()
+    Check(NS.Specs(g, name).key == "holy" and parts.slots[2].role:GetText() == NS.RaidRoleText(g, name) and Marked(Row(name)),
+        "placeholder: and the spec is set like any player's")
+
+    -- told who it is: the Add box asks, and the player picked takes its place
+    Row(name):Click("RightButton")
+    local has = {}
+    for _, item in ipairs(FindMenu().data) do has[item.value] = true end
+    Check(has.is and has.invite and has.remove and has.unplace and not has.gear, "placeholder: right-click offers a character for it, and no inspect")
+    FindMenu().onPick("is")
+    Check(box.hint and box.hint:IsShown() and box.hint:GetText() == "|cffffa030Who is Second healer?|r", "placeholder: the Add box asks who it is")
+    box:SetText("kargan")
+    box:GetScript("OnTextChanged")(box)
+    Check(parts.sugList.data[1] and parts.sugList.data[1].name == "Kargan Holt" and not box.hint:IsShown(), "placeholder: a name typed there is looked for as usual")
+    parts.sugList.rows[1]:Click("LeftButton")
+    FlushTimers()
+    Check(g.members["Kargan Holt"] == "WARRIOR" and g.members[name] == nil and not NS.IsPlaceholder(g, "Kargan Holt") and g.slots[2] == "Kargan Holt"
+        and NS.Specs(g, "Kargan Holt") == nil and not Marked(parts.slots[2]) and not Marked(Row("Kargan Holt")) and box.hint:GetText() == "",
+        "placeholder: the player picked has its slot; the spec of the class it had by hand is gone")
+    Check(table.concat(PRINTED, " | "):find("Holding Team: 'Second healer' is Kargan Holt.", 1, true), "placeholder: and chat says who it turned out to be")
+
+    -- the line under the matches adds one straight away
+    box:SetText("ghost")
+    box:GetScript("OnTextChanged")(box)
+    Check(parts.sugPop:IsShown() and parts.sugPop.hold:IsShown() and parts.sugPop.hold.name == "Ghost" and parts.sugPop.note:IsShown()
+        and parts.sugPop:GetHeight() == 46, "placeholder: with no match, the note and the line that adds it are both there")
+    parts.sugPop.hold:Click("LeftButton")
+    FlushTimers()
+    Check(NS.IsPlaceholder(g, "Ghost") and box:GetText() == "" and not parts.sugPop:IsShown() and Marked(Row("Ghost")), "placeholder: a click on the line adds it")
+    box:SetText("ghost")
+    box:GetScript("OnTextChanged")(box)
+    Check(not parts.sugPop.hold:IsShown(), "placeholder: a name the list has isn't offered again")
+    box:SetText("")
+    box:GetScript("OnTextChanged")(box)
+
+    -- asked who it is and answered with a name nobody has: it goes by that name
+    Row("Ghost"):Click("RightButton")
+    FindMenu().onPick("is")
+    box:SetText("phantom")
+    box:GetScript("OnTextChanged")(box)
+    parts.sugPop.hold:Click("LeftButton")
+    FlushTimers()
+    Check(NS.IsPlaceholder(g, "Phantom") and g.members["Ghost"] == nil and g.members["Phantom"] == false and box.hint:GetText() == "",
+        "placeholder: another made-up name renames it, a placeholder still")
+    Row("Phantom"):Click("RightButton")
+    FindMenu().onPick("is")
+    box:GetScript("OnEscapePressed")(box)
+    Check(box.hint:GetText() == "" and NS.IsPlaceholder(g, "Phantom"), "placeholder: Escape stops asking")
+    NS.AddMember(g, "Ivo Brandt", "ROGUE")
+    Check(g.members["Ivo Brandt"] == "ROGUE" and NS.IsPlaceholder(g, "Phantom"), "placeholder: and the next player added is just added")
+
+    -- the compare view marks it too
+    local other = NS.NewGroup("Other Team")
+    NS.PlaceMember(g, "Phantom", 3)
+    NS.AddPlaceholder(g, "Benched one")
+    NS.ShowCompare(g, other)
+    FlushTimers()
+    local _, sides = NS.CompareState()
+    local side = sides[1].g == g and sides[1] or sides[2]
+    local benchMarked = false
+    for i, item in ipairs(side.list.data) do
+        if item.name == "Benched one" then benchMarked = Marked(side.list.rows[i]) end
+    end
+    Check(Marked(side.boxes[1].slots[3]) and not Marked(side.boxes[1].slots[1]) and benchMarked, "placeholder: the compare view has the fill on its slot and its bench line")
+    NS.CloseCompare()
+    FlushTimers()
+
+    -- a player by that name joins: it is them, with their class
+    NS.AddPlaceholder(g, "Bob")
+    NS.SetMemberClass(g, "Bob", "PRIEST")
+    NS.SetSpec(g, "Bob", "shadow")
+    GROUPED, UNITS.party1 = true, PEOPLE[2]
+    NS.ReadRoster()
+    NS.ResolveMembers()
+    Check(g.members["Bob Stonefist"] == "WARRIOR" and g.members["Bob"] == nil and not NS.IsPlaceholder(g, "Bob Stonefist") and NS.Specs(g, "Bob Stonefist") == nil,
+        "placeholder: when a player by that name joins the group it is them, with their own class")
+
+    RAID, GROUPED, UNITS.party1 = wasRaid, wasGrouped, wasParty1
+    NS.ReadRoster()
+    NS.DeleteGroup(other.id)
+    NS.DeleteGroup(g.id)
+    LootLedgerFrame:Hide()
+    NS.Changed()
+    FlushTimers()
+    PRINTED = {}
+end)()
+
+---------------------------------------------------------
+--  The loot to hand out is a character's own list
+---------------------------------------------------------
+;(function()
+    local mine = NS.Pending()
+    Check(LootLedgerCharDB.pending == mine and LootLedgerDB.pending == nil, "hand-out list: it is kept with the character")
+    -- what a version before this left in the account's list
+    local runs, n = LootLedgerDB.runs, #mine
+    runs[#runs + 1] = { id = 990001, char = "Other Alt", loot = { { pid = 990011 } } }
+    runs[#runs + 1] = { id = 990002, char = NS.Me(), loot = { { pid = 990012 } } }
+    LootLedgerDB.pending = { { id = 990011, item = 1 }, { id = 990012, item = 2 }, { id = 990013, item = 3 } }
+    NS.pendingClaimed = nil
+    mine = NS.Pending()
+    Check(#mine == n + 2 and mine[n + 1].id == 990012 and mine[n + 2].id == 990013, "hand-out list: this character takes over its own items and those of nobody")
+    Check(#LootLedgerDB.pending == 1 and LootLedgerDB.pending[1].id == 990011, "hand-out list: another character's wait for that character")
+    table.remove(mine)
+    table.remove(mine)
+    table.remove(runs)
+    table.remove(runs)
+    LootLedgerDB.pending = nil
+    Check(#NS.Pending() == n and NS.pendingClaimed, "hand-out list: and it is asked about once")
 end)()
 
 ---------------------------------------------------------

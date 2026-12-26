@@ -884,7 +884,10 @@ function NS.PhaseSummary(g, index)
             end
         end
     end
-    for name, cls in pairs(NS.Members(g)) do Person(name, cls or nil, true) end
+    -- the players: a placeholder has no loot to list
+    for name, cls in pairs(NS.Members(g)) do
+        if not NS.IsPlaceholder(g, name) then Person(name, cls or nil, true) end
+    end
     -- who was taken off the list: their sessions and loot are still counted
     for name, cls in pairs(NS.Former(g)) do
         local p = Person(name, cls or nil)

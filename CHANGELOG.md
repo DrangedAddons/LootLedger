@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.92.0
+
+/reload is enough.
+
+- **Placeholders on a group's list.** A name with no character behind it: somebody you were told about and can't find in the game yet, or a seat you are keeping. On the Groups tab, type the name in the Add box and click **Add "name" as a placeholder** under the matches. The name is kept as you typed it.
+- **A placeholder's line and its slot in the layout are filled orange**, in the member list, the layout and the compare view, and its status reads "placeholder".
+- **Class and spec for a placeholder.** Click it: the menu starts with **Class**, which you pick by hand. With a class picked the menu comes back with that class's specs, and the placeholder counts in the roles, classes and buffs like anybody else.
+- **Replace with a character.** Right-click a placeholder and pick it: the Add box asks "Who is ...?", and the player you pick or type there takes the placeholder's place, with its slot. A name nobody has renames the placeholder. Escape stops asking.
+- A placeholder also becomes the player by that name when they join your party or raid, as a name typed by hand did before. A name that /who couldn't find and Enter kept "as typed" is a placeholder now: same thing, new look.
+- Placeholders are left out of the phase summary, and a removed one isn't kept as a former member.
+- **Fixed: undelivered loot showed on every character.** The Loot master list was saved for the whole account, so an alt saw the main's items as "not in bags". The list is each character's own now. Items already on it go to the character whose session they dropped in, the first time that character logs in.
+- **Fixed: a player's gear could land on the wrong roll.** Gear sent with a roll was matched by the item's number on the list, and every loot master's list counts from 1. It is matched by the roll itself now.
+
 ## 0.91.1
 
 /reload is enough. A pass over how much work the addon does; nothing looks or behaves differently, except the fix at the end.
