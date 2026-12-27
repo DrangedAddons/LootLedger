@@ -49,6 +49,7 @@ local DEFAULTS = {
     gridSort = "role",
     dungeons = true,    -- record 5-player dungeons as well as raids
     chat = true,        -- one chat line per recorded drop
+    sync = true,        -- loot decisions go to and come from the group's other LootLedgers (Sync.lua)
     gargulDE = true,    -- keep Gargul's disenchanter and ours the same
     rollTime = 20,      -- seconds a roll started from the Loot master tab stays open
     rollAnnounce = true, -- rolls and winners are said in group chat
@@ -1621,6 +1622,9 @@ SlashCmdList.LOOTLEDGER = function(msg)
         else
             NS.ShowMembers(g)
         end
+    elseif cmd == "sync" then
+        -- the loot decisions, to or from the group's other LootLedgers (Sync.lua)
+        if NS.SyncNow then NS.SyncNow() end
     elseif cmd == "stop" or cmd == "end" then
         if not NS.EndGroupRun() then NS.Print("no raid group's run is on; sessions are pick-up runs.") end
     else
@@ -1629,6 +1633,7 @@ SlashCmdList.LOOTLEDGER = function(msg)
             .. "|cffffd100/ll invite [group]|r invite its members   |cffffd100/ll members [group]|r   "
             .. "|cffffd100/ll calendar|r planned raids   |cffffd100/ll loot|r loot history   "
             .. "|cffffd100/ll de [name]|r disenchanter   |cffffd100/ll bank [name]|r trash holder   "
+            .. "|cffffd100/ll sync|r loot decisions to or from the group   "
             .. "|cffffd100/ll export|r copy as a table   |cffffd100/ll status|r   |cffffd100/ll test|r sample run")
     end
 end

@@ -32,6 +32,8 @@ local function Build(parent)
         end))
     Row(UI.Check(body, "Print a chat line for each drop written down", function() return db.chat end,
         function(v) db.chat = v end))
+    Row(UI.Check(body, "Sync loot decisions with the group's other LootLedgers", function() return db.sync ~= false end,
+        function(v) db.sync = v end))
     if NS.HasGargul() then
         Row(UI.Check(body, "Keep Gargul's disenchanter and this one the same", function() return db.gargulDE end,
             function(v) db.gargulDE = v end))

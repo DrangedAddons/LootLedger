@@ -896,6 +896,7 @@ function NS.EntryTip(owner, run, e, stack)
         Add("Off spec.", nil, 0.4, 0.65, 1)
     end
     if e.from then Add("Picked up by " .. e.from .. ", then awarded through Gargul", nil, 0.6, 0.6, 0.6) end
+    if e.sby then Add("Synced from " .. e.sby .. ".", nil, 0.6, 0.6, 0.6) end
     if e.note then Add(e.note, nil, 0.6, 0.6, 0.6) end
     if e.wait then Add("Won, but no pick-up seen yet", nil, 0.6, 0.6, 0.6) end
     if e.via then Add("Merged in from " .. tostring(e.via) .. "'s session.", nil, 0.4, 0.8, 1) end

@@ -1359,6 +1359,11 @@ local function Close(s, note)
         if p then p.rolls, p.passed = ranked, PassedList(s) end
         if not s.test then Send("E", s.sid) end
         AnnounceEnd(s, ranked)
+    elseif not s.test and not s.live and s.item then
+        -- another loot master's roll, as this player's chat had it: put on the
+        -- drop when their ledger says who got it (Sync.lua)
+        NS.heardRolls = NS.heardRolls or {}
+        NS.heardRolls[s.item] = { rolls = Ranked(s), t = NS.Now() }
     end
     if NS.RollPopupClosed then NS.RollPopupClosed(s, note) end
     NS.Changed()

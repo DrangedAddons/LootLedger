@@ -909,6 +909,8 @@ end
 --   boss.via, boss.vk       a kill that was added
 --   run.merged              { { who, key, t, added, changed, kills, names } }
 function NS.MergeRun(mine, theirs, who, key, keep)
+    -- another player's record: not this one's decisions to send round (Sync.lua)
+    if NS.SyncReset then NS.SyncReset() end
     local plan = NS.MergePlan(mine, theirs)
     for _, b in ipairs(plan.bosses) do
         b.via, b.vk = who, key
@@ -963,6 +965,7 @@ end
 -- Takes a merge out again: what it added goes, what it changed is as it was.
 -- A kill it added stays when a drop has since been put under it by hand.
 function NS.UnmergeRun(run, index)
+    if NS.SyncReset then NS.SyncReset() end
     local m = run.merged and run.merged[index]
     if not m then return false end
     for i = #run.loot, 1, -1 do

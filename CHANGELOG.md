@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.93.0
+
+/reload is enough. Everyone who should see the same loot needs this version.
+
+- **LootLedgers in a group keep each other up to date.** Until now only the loot master's ledger knew who an item was handed to, and everybody else's showed the loot master as having taken everything. Now a decision made in one ledger goes to every other LootLedger in the party or raid: who got the drop, the roll and what it was for, the disenchant and trash holder marks, main or off spec, and the boss a drop was moved under by hand.
+- **Whose decisions count:** the master looter, the group leader and a raid's assistants. Their ledgers send, and everybody's ledger takes what they send. Anyone else's changes stay in their own ledger.
+- **Catching up.** A ledger asks for the decisions when you log in, reload, enter the instance or join the group, and the master looter's ledger sends the whole evening again (the leader's, when there is no master looter). That includes what was handed out before the update. `/ll sync` does the same by hand.
+- **Covers every way of deciding:** the Loot master list (rolls, Give, the disenchanter, taking a decision back), Move to player and the marks in a drop's right-click menu, and Gargul awards you make yourself.
+- A drop your ledger never saw picked up (you were out of range, or joined later) is written down from the loot master's ledger once it is decided.
+- A drop changed this way says "Synced from Name." in its tooltip. With chat lines on, each one is said in chat; a whole evening arriving at once is one line.
+- The rolls you saw in chat for a loot master's roll are kept on the drop, so its tooltip lists them as the loot master's does.
+- Settings has **Sync loot decisions with the group's other LootLedgers**, on to begin with.
+- Not sent: deleting a drop, and drops nobody has decided anything about (everybody's ledger wrote those down from chat already).
+
 ## 0.92.1
 
 /reload is enough.

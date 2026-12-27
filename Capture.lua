@@ -790,6 +790,11 @@ function NS.RefileRecent()
     return n
 end
 
+-- For a drop another ledger told this one about (Sync.lua): where it is from.
+function NS.SyncSource(r, e)
+    if where and r == run then Source(e) else e.src = "trash" end
+end
+
 local function OnHistoryDrop(encounterID, lootListID)
     local get = C_LootHistory and C_LootHistory.GetSortedInfoForDrop
     if type(get) ~= "function" then return end
@@ -850,6 +855,8 @@ local function OnReceive(name, link, count)
     NS.AddEntry(r, e)
     -- the master looter's own: onto the list of what is to be handed out (Rolls.lua)
     if NS.NoteMasterLoot then NS.NoteMasterLoot(r, e) end
+    -- a pick-up is in everybody's chat: nothing to tell the other ledgers (Sync.lua)
+    if NS.SyncSeen then NS.SyncSeen(r, e, "fresh") end
 end
 
 local function OnWon(name, link, kind, number)
@@ -867,6 +874,7 @@ local function OnWon(name, link, kind, number)
         if now - (e.t or 0) > 60 then break end
         if e.item == id and e.to == name and (e.how == "loot" or e.how == "ml") and not e.gl then
             e.how, e.roll = kind, number
+            if NS.SyncSeen then NS.SyncSeen(r, e, "update") end
             NS.Changed()
             return
         end
@@ -874,6 +882,7 @@ local function OnWon(name, link, kind, number)
     local e = { item = id, link = link, q = quality, n = 1, to = name, how = kind, roll = number, wait = true }
     Source(e)
     NS.AddEntry(r, e)
+    if NS.SyncSeen then NS.SyncSeen(r, e, "fresh") end
 end
 
 ---------------------------------------------------------
@@ -1012,6 +1021,9 @@ function NS.GargulAward(a)
     local r = NS.RecentRun()
     if not r then return end
     local now = NS.Now()
+    -- somebody else's award, which Gargul told this addon about: theirs to tell
+    -- the other ledgers (Sync.lua)
+    local learned = not (a.by == NS.Me() or (a.by == nil and NS.IAmLootMaster ~= nil and NS.IAmLootMaster()))
     local e
     for _, x in ipairs(r.loot) do
         if x.gl == a.gl then e = x end
@@ -1050,6 +1062,7 @@ function NS.GargulAward(a)
         if db.chat then
             NS.Print(("Gargul: %s to %s%s"):format(NS.ItemLink(e), e.to, e.tag == "de" and " (disenchant)" or ""))
         end
+        if learned and NS.SyncSeen then NS.SyncSeen(r, e) end
         NS.Changed()
         return
     end
@@ -1059,6 +1072,7 @@ function NS.GargulAward(a)
     if a.de then e.tag = "de" end
     if where then Source(e) else e.src = "trash" end
     NS.AddEntry(r, e)
+    if learned and NS.SyncSeen then NS.SyncSeen(r, e) end
 end
 
 function NS.GargulUnaward(checksum)
@@ -1069,6 +1083,8 @@ function NS.GargulUnaward(checksum)
                     e.to, e.how, e.roll, e.tag = e.from, e.was, e.wasRoll, e.wasTag or nil
                     e.cls, e.moved = NS.ClassOf(e.to), nil
                     e.from, e.was, e.wasRoll, e.wasTag, e.gl, e.note, e.os = nil, nil, nil, nil, nil, nil, nil
+                    -- an award the other ledgers were never told of here: nor is its end
+                    if not e.sy and NS.SyncSeen then NS.SyncSeen(r, e) end
                 else
                     table.remove(r.loot, i)
                     NS.LootEdited()

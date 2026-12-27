@@ -151,7 +151,7 @@ LootLedgerDB = { runs = {
 } }
 local NS = LoadAddon(ADDON_DIR, "LootLedger", { "Theme.lua", "Widgets.lua", "Window.lua", "Core.lua",
     "Plan.lua", "Lookup.lua", "Portrait.lua", "Encounters.lua", "Order.lua", "ArtData.lua", "Buffs.lua", "Capture.lua", "Gargul.lua", "Export.lua", "Grid.lua", "Members.lua", "Compare.lua", "Calendar.lua",
-    "Summary.lua", "Rolls.lua", "Gear.lua", "DeathRoll.lua", "History.lua", "Recent.lua", "Share.lua", "Config.lua" })
+    "Summary.lua", "Rolls.lua", "Gear.lua", "DeathRoll.lua", "History.lua", "Recent.lua", "Share.lua", "Sync.lua", "Config.lua" })
 -- The checks up to "the instance's own boss order" lay sessions out the way an
 -- instance the game's table doesn't have is: bosses in kill order, nothing listed
 -- as not killed. The table is put back there.
@@ -161,6 +161,11 @@ FireEvent("ADDON_LOADED", "LootLedger")
 FireEvent("PLAYER_LOGIN")
 FlushTimers()
 local db = LootLedgerDB
+-- Loot decisions go to the group's other LootLedgers to begin with. What
+-- follows was written before that and counts the addon messages sent, so it is
+-- off until its own checks at the end.
+Check(db.sync == true, "loot decisions are synced with the group's other LootLedgers to begin with")
+db.sync = false
 -- what follows was written for the sessions list one line per session; its
 -- day, month and year lines have their own checks near the end
 Check(db.groupDays == true, "the sessions list folds into days, months and years to begin with")
@@ -8493,6 +8498,335 @@ end)()
     FireEvent("GROUP_ROSTER_UPDATE")
     NS.SetViewGroup(wasView)
     NS.SetViewAll(wasAll)
+    NS.Changed()
+    FlushTimers()
+    PRINTED = {}
+end)()
+
+---------------------------------------------------------
+--  Loot decisions between the ledgers of a group (Sync.lua)
+---------------------------------------------------------
+;(function()
+    local wasRaid, wasGrouped, wasNow, wasClock = RAID, GROUPED, NOW, CLOCK
+    local wasChat, wasAsk = db.chat, db.masterAsk
+    local wasMethod, wasUnit, wasLead, wasAssist, wasInfo = GetLootMethod, UnitIsUnit, UnitIsGroupLeader, UnitIsGroupAssistant, C_ChatInfo
+    local wasRun, pick = NS.GroupRun(), NS.Group(NS.PICKUP)
+    local wasDe, wasBank = pick.de, pick.bank
+    -- the sessions of the checks before this are a day old: not looked at here
+    NOW, CLOCK = NOW + 24 * 3600, CLOCK + 24 * 3600
+    local SENT = {}
+    local LEADER, ASSIST, MASTER = "raid2", {}, nil
+    local function U(unit) return unit == "player" and "raid1" or unit end
+    function UnitIsGroupLeader(unit) return U(unit) == LEADER end
+    function UnitIsGroupAssistant(unit) return ASSIST[U(unit)] or false end
+    function UnitIsUnit(a, b) return U(a) == U(b) end
+    function GetLootMethod()
+        if not MASTER then return "group" end
+        return "master", MASTER == "raid1" and 0 or nil, tonumber(MASTER:match("%d+"))
+    end
+    C_ChatInfo = { SendAddonMessage = function(prefix, msg, channel) SENT[#SENT + 1] = prefix .. "/" .. channel .. "/" .. msg end,
+        RegisterAddonMessagePrefix = function() end }
+    db.chat, db.masterAsk = false, false
+    RAID, GROUPED = true, true
+    FireEvent("GROUP_ROSTER_UPDATE")
+    FlushTimers()
+
+    local me, bob, alice, tessa = NS.Me(), "Bob Stonefist", "Alice Dawn", "Tessa Quill"
+    local run = NS.NewRun({ inst = "Sync Raid", map = 99931, kind = "raid" })
+    run.bosses[1] = { id = 99301, name = "Sync Boss", t = NOW }
+    -- a drop as it is written down from the pick-up line in chat
+    local function Drop(item, name, to, boss)
+        local e = NS.AddEntry(run, { item = item, link = L(4, item, name), q = 4, n = 1, to = to, how = "ml",
+            src = boss and "boss" or "trash", boss = boss, tag = false })
+        e.tag = nil
+        NS.SyncSeen(run, e, "fresh")
+        return e
+    end
+    -- the sync messages sent since SENT was emptied, each as its fields
+    local function Msgs(kind)
+        local list = {}
+        for _, line in ipairs(SENT) do
+            local body = line:match("^LootLedgerSync/RAID/(.*)$")
+            if body then
+                local f = {}
+                for part in (body .. "\t"):gmatch("(.-)\t") do f[#f + 1] = part end
+                if not kind or f[2] == kind then list[#list + 1] = f end
+            end
+        end
+        return list
+    end
+    local function Flush()
+        for _ = 1, 6 do FlushTimers() end
+    end
+    local function Go()
+        NS.Changed()
+        Flush()
+    end
+    local function Hear(from, ...)
+        FireEvent("CHAT_MSG_ADDON", "LootLedgerSync", table.concat({ "1", ... }, "\t"), "RAID", from)
+        Flush()
+    end
+    local function Of(item)
+        local found, n = nil, 0
+        for _, e in ipairs(run.loot) do
+            if e.item == item then found, n = e, n + 1 end
+        end
+        return found, n
+    end
+    local function Printed() return table.concat(PRINTED, " | ") end
+
+    -- sending: this player is the master looter
+    db.sync = true
+    MASTER = "raid1"
+    local a = Drop(99311, "Sync Blade", me, 1)
+    local b = Drop(99312, "Sync Token", me, 1)
+    local c = Drop(99312, "Sync Token", me, 1)
+    Go()
+    Check(#Msgs() == 0 and select(3, NS.SyncState()) == true, "sync: how the drops are when it starts is not sent")
+    NS.MoveToPlayer(run, a, bob)
+    Go()
+    local m = Msgs("A")
+    Check(#m == 1 and m[1][1] == "1" and #(a.sy or "") == 6 and m[1][3] == a.sy and m[1][4] == "99311" and m[1][5] == tostring(a.t)
+        and m[1][6] == bob and m[1][7] == "ml" and m[1][8] == "" and m[1][10] == "" and m[1][11] == "4" and m[1][12] == "99301"
+        and m[1][13] == a.link, "sync: a drop given to a player goes to the group: item, time, who, boss and link (" .. tostring(SENT[#SENT]) .. ")")
+    SENT = {}
+    Go()
+    Check(#Msgs() == 0, "sync: and it is not sent again while nothing changes")
+    b.to, b.cls, b.how, b.roll, b.pick = alice, "MAGE", "roll", 87, "Main spec"
+    c.tag = "de"
+    NS.SetOffSpec(c, true)
+    Go()
+    m = Msgs("A")
+    Check(#m == 2 and m[1][3] == b.sy and m[1][6] == alice and m[1][7] == "roll" and m[1][8] == "87" and m[1][9] == "Main spec" and m[1][11] == "4",
+        "sync: a roll's winner goes with the roll and what it was for (" .. tostring(SENT[1]) .. ")")
+    Check(#m == 2 and m[2][3] == c.sy and c.sy ~= b.sy and m[2][6] == me and m[2][10] == "de" and m[2][11] == "4o",
+        "sync: a mark and off spec go too; two of one item have a key each (" .. tostring(SENT[2]) .. ")")
+    SENT = {}
+    NS.MoveEntry(run, a, { trash = true })
+    Go()
+    m = Msgs("A")
+    Check(#m == 1 and m[1][3] == a.sy and m[1][11] == "4h" and m[1][12] == "0", "sync: a drop put under Trash by hand says where it is (" .. tostring(SENT[1]) .. ")")
+
+    -- only the master looter, the leader and a raid's assistants send
+    MASTER = "raid2"
+    SENT = {}
+    NS.MoveToPlayer(run, a, tessa)
+    Go()
+    Check(#Msgs() == 0 and select(3, NS.SyncState()) == false, "sync: a player who is none of those sends nothing")
+    ASSIST.raid1 = true
+    Go()
+    Check(#Msgs() == 0, "sync: made an assistant, what they changed before stays theirs")
+    NS.MoveToPlayer(run, a, bob)
+    Go()
+    Check(#Msgs("A") == 1 and Msgs("A")[1][6] == bob, "sync: what an assistant changes is sent")
+    db.sync = false
+    NS.MoveToPlayer(run, a, alice)
+    Go()
+    Check(#Msgs("A") == 1, "sync: with the setting off nothing is sent")
+    db.sync = true
+    ASSIST.raid1 = nil
+    Go()
+
+    -- taking: this player decides nothing, Bob is the master looter and the leader
+    local d = Drop(99321, "Sync Helm", bob, 1)
+    Go()
+    db.chat = true
+    PRINTED = {}
+    local at = tostring(NOW + 2)
+    Hear("Bob-Stonefist", "A", "kaaaa1", "99321", at, alice, "roll", "91", "Main spec", "", "4", "99301", d.link)
+    Check(d.to == alice and d.cls == "MAGE" and d.how == "roll" and d.roll == 91 and d.pick == "Main spec" and d.sy == "kaaaa1" and d.sby == bob,
+        "sync: the loot master's decision is put on this ledger's drop of that item")
+    Check(Printed():find("Bob Stonefist's ledger: ", 1, true) and Printed():find("to Alice Dawn (Main spec roll 91)", 1, true),
+        "sync: and chat says so (" .. Printed() .. ")")
+    -- several at once are one chat line
+    PRINTED = {}
+    for i = 1, 4 do
+        FireEvent("CHAT_MSG_ADDON", "LootLedgerSync", table.concat({ "1", "A", "kaaaa1", "99321", at, i % 2 == 1 and tessa or alice,
+            "roll", "91", "Main spec", "", "4", "99301" }, "\t"), "RAID", "Bob-Stonefist")
+    end
+    Flush()
+    Check(d.to == alice and #PRINTED == 1 and Printed() == "|cffffd100LootLedger:|r 4 loot decisions synced from Bob Stonefist's ledger.",
+        "sync: several decisions at once are one chat line (" .. Printed() .. ")")
+    db.chat = false
+    local n = #run.loot
+    Hear("Bob-Stonefist", "A", "kaaaa1", "99321", at, bob, "ml", "", "", "", "4", "99301")
+    Check(d.to == bob and d.cls == "WARRIOR" and d.how == "ml" and d.roll == nil and d.pick == nil and #run.loot == n, "sync: taken back, it is the loot master's again")
+    Hear("Tessa-Quill", "A", "kaaaa1", "99321", at, tessa, "ml", "", "", "", "4", "99301")
+    Check(d.to == bob, "sync: a player who doesn't decide is not listened to")
+    ASSIST.raid4 = true
+    Hear("Tessa-Quill", "A", "kaaaa1", "99321", at, tessa, "ml", "", "", "de", "4o", "99301")
+    Check(d.to == tessa and d.tag == "de" and NS.IsOffSpec(d) and d.sby == tessa, "sync: an assistant is; the mark and off spec come with it")
+    ASSIST.raid4 = nil
+    db.sync = false
+    Hear("Bob-Stonefist", "A", "kaaaa1", "99321", at, bob, "ml", "", "", "", "4", "99301")
+    Check(d.to == tessa, "sync: with the setting off nothing is taken")
+    db.sync = true
+
+    -- two of one item: a key takes one drop each
+    local x, y = Drop(99322, "Sync Shard", bob, 1), Drop(99322, "Sync Shard", bob, 1)
+    n = #run.loot
+    Hear("Bob-Stonefist", "A", "kbbbb1", "99322", tostring(NOW), alice, "ml", "", "", "", "4", "99301")
+    Hear("Bob-Stonefist", "A", "kbbbb2", "99322", tostring(NOW), tessa, "ml", "", "", "", "4", "99301")
+    Check(((x.to == alice and y.to == tessa) or (x.to == tessa and y.to == alice)) and x.sy ~= y.sy and #run.loot == n,
+        "sync: two of one item each get their own decision")
+    Hear("Bob-Stonefist", "A", "kbbbb3", "99322", tostring(NOW), alice, "ml", "", "", "", "4", "99301")
+    Check(#run.loot == n, "sync: a second name for a drop that already says the same is nothing new")
+    local twin = x.to == alice and x or y
+    Check(twin.sya == "kbbbb3" and twin.sy ~= "kbbbb3", "sync: the drop keeps the second name beside its own")
+    Hear("Bob-Stonefist", "A", "kbbbb3", "99322", tostring(NOW), bob, "ml", "", "", "", "4", "99301")
+    Check(twin.to == bob and #run.loot == n and (twin == x and y or x).to == tessa, "sync: and what comes under that name later is for that drop, not a new one")
+
+    -- a drop this ledger never saw
+    local ring = L(4, 99323, "Sync Ring")
+    Hear("Bob-Stonefist", "A", "kcccc1", "99323", tostring(NOW - 30), alice, "roll", "55", "Off spec", "", "4o", "99301", ring)
+    local made, count = Of(99323)
+    Check(count == 1 and made.to == alice and made.cls == "MAGE" and made.how == "roll" and made.roll == 55 and made.src == "boss" and made.boss == 1
+        and made.link == ring and made.q == 4 and made.t == NOW - 30 and made.sy == "kcccc1" and made.sby == bob and NS.IsOffSpec(made)
+        and made.tag == nil, "sync: a drop this ledger never saw is written down from the message")
+    Check(run.loot[1] == made and #run.loot == n + 1, "sync: in among the others by its time")
+    Hear("Bob-Stonefist", "A", "kcccc1", "99323", tostring(NOW - 30), alice, "roll", "55", "Off spec", "", "4o", "99301", ring)
+    Check(select(2, Of(99323)) == 1, "sync: heard again, it is not written down twice")
+
+    -- what isn't as it should be is left alone
+    n = #run.loot
+    Hear("Bob-Stonefist", "A", "kdddd1", "99324", tostring(NOW), alice, "bogus", "", "", "", "4", "0")
+    Hear("Bob-Stonefist", "A", "kd|dd1", "99324", tostring(NOW), alice, "ml", "", "", "", "4", "0")
+    Hear("Bob-Stonefist", "A", "kdddd2", "99324", tostring(NOW), "", "ml", "", "", "", "4", "0")
+    Hear("Bob-Stonefist", "A", "kdddd2", "99324", tostring(NOW - 30 * 86400), alice, "ml", "", "", "", "4", "0")
+    Hear("Bob-Stonefist", "2", "A", "kdddd2", "99324", tostring(NOW), alice, "ml", "", "", "", "4", "0")
+    Check(#run.loot == n and NS.syncError == nil, "sync: a message that isn't as it should be changes nothing (" .. tostring(NS.syncError) .. ")")
+    Hear("Bob-Stonefist", "A", "kdddd3", "99324", tostring(NOW), alice, "ml", "", "", "", "3", "0", "|TInterface\\Icons\\x:0|t|Hitem:99324|h[x]|h")
+    made = Of(99324)
+    Check(made and made.link == nil and made.q == 3 and made.src == "trash" and made.to == alice, "sync: a link that is more than an item link is left out")
+
+    -- put under a boss by hand over there
+    local z = Drop(99325, "Sync Cloak", bob)
+    Hear("Bob-Stonefist", "A", "keeee1", "99325", tostring(NOW), bob, "ml", "", "", "", "4h", "99301")
+    Check(z.src == "boss" and z.boss == 1 and z.hand == true and z.to == bob, "sync: a drop the loot master put under a boss is moved there")
+
+    -- the rolls of the loot master's roll, as this player's chat had them
+    if NS.RollSession() == nil then
+        local w = Drop(99326, "Sync Staff", bob, 1)
+        FireEvent("CHAT_MSG_ADDON", "LootLedger", "1\tS\t7.1\t99326\t20\t" .. w.link, "RAID", "Bob-Stonefist")
+        FireEvent("CHAT_MSG_SYSTEM", "Alice-Dawn rolls 64 (1-100)")
+        FireEvent("CHAT_MSG_SYSTEM", "Tessa-Quill rolls 20 (1-100)")
+        FireEvent("CHAT_MSG_ADDON", "LootLedger", "1\tE\t7.1", "RAID", "Bob-Stonefist")
+        Flush()
+        Hear("Bob-Stonefist", "A", "kffff1", "99326", tostring(NOW), alice, "roll", "64", "Main spec", "", "4", "99301")
+        Check(w.to == alice and type(w.rolls) == "table" and #w.rolls == 2 and w.rolls[1].name == alice and w.rolls[1].n == 64
+            and w.rolls[2].name == tessa, "sync: the rolls this player saw go on the drop with the winner")
+    else
+        Check(false, "sync: a roll was left open by the checks before")
+    end
+
+    -- catching up: a player who doesn't decide asks
+    SENT, PRINTED = {}, {}
+    local asked = NS.SyncNow()
+    Flush()
+    Check(asked == true and #Msgs("H") == 1 and #Msgs("A") == 0 and Printed():find("asked the loot master", 1, true),
+        "sync: /ll sync asks the loot master for a player who doesn't decide (" .. Printed() .. ")")
+    SENT = {}
+    CLOCK = CLOCK + 60
+    RAID, GROUPED = false, false
+    FireEvent("GROUP_ROSTER_UPDATE")
+    Flush()
+    Check(#Msgs() == 0, "sync: outside a group nothing is asked")
+    RAID, GROUPED = true, true
+    FireEvent("GROUP_ROSTER_UPDATE")
+    Flush()
+    Check(#Msgs("H") == 1, "sync: joining a group asks")
+    FireEvent("PLAYER_ENTERING_WORLD")
+    Flush()
+    Check(#Msgs("H") == 1, "sync: and not again within half a minute")
+
+    -- the master looter answers with everything decided
+    MASTER = "raid1"
+    Go()
+    local old = Drop(99327, "Sync Legs", me, 1)
+    old.pid, old.to, old.cls = 99999, alice, "MAGE" -- handed out by a version before this one: it has no key
+    NS.SyncSeen(run, old)
+    Go()
+    SENT = {}
+    FireEvent("CHAT_MSG_ADDON", "LootLedgerSync", "1\tH", "RAID", "Bob-Stonefist")
+    FireEvent("CHAT_MSG_ADDON", "LootLedgerSync", "1\tH", "RAID", "Alice-Dawn")
+    Flush()
+    local keys, twice = {}, false
+    for _, f in ipairs(Msgs("A")) do
+        if keys[f[3]] then twice = true end
+        keys[f[3]] = f
+    end
+    Check(keys[a.sy] and keys[b.sy] and keys[c.sy] and keys.kaaaa1 and keys.kcccc1 and not twice,
+        "sync: asked, the master looter sends every decided drop again, once for two asks at the same moment (" .. #Msgs("A") .. ")")
+    Check(old.sy ~= nil and keys[old.sy] and keys[old.sy][6] == alice, "sync: with the ones handed out before this version")
+    local plain = Drop(99328, "Sync Dust", me, 1)
+    SENT, PRINTED = {}, {}
+    NS.SyncNow()
+    Flush()
+    keys = {}
+    for _, f in ipairs(Msgs("A")) do keys[f[3]] = f end
+    Check(plain.sy == nil and keys[a.sy] and #Msgs("H") == 0 and Printed():find("sending " .. #Msgs("A") .. " loot decisions", 1, true),
+        "sync: /ll sync sends them for the master looter, and not a drop nothing was decided about (" .. Printed() .. ")")
+
+    -- nobody else answers while there is a master looter
+    MASTER = "raid2"
+    ASSIST.raid1 = true
+    Go()
+    SENT = {}
+    Hear("Alice-Dawn", "H")
+    Check(#Msgs("A") == 0, "sync: an assistant doesn't answer for the master looter")
+    ASSIST.raid1 = nil
+    MASTER, LEADER = nil, "raid1"
+    Go()
+    SENT = {}
+    Hear("Alice-Dawn", "H")
+    Check(#Msgs("A") > 0, "sync: with no master looter the leader answers")
+
+    -- end to end: picked up as the master looter in a raid, handed out from the Loot master list
+    MASTER, LEADER = "raid1", "raid2"
+    local wasPinned = db.masterPinShown
+    Enter({ name = "Sync Depths", kind = "raid", map = 99932 })
+    Go()
+    SENT = {}
+    local crown = L(4, 99331, "Sync Crown")
+    Chat("You receive loot: " .. crown .. ".")
+    Flush()
+    local live = NS.CurrentRun()
+    local got = live and live.loot[#live.loot]
+    local p
+    for _, item in ipairs(NS.Pending()) do
+        if item.item == 99331 then p = item end
+    end
+    Check(got ~= nil and got.item == 99331 and got.to == me and got.how == "ml" and p ~= nil and got.pid == p.id and #Msgs("A") == 0,
+        "sync: a pick-up is in everybody's chat and is not sent")
+    if p then
+        NS.RollAward(p, bob, { roll = 77, pick = "Main spec" })
+        Flush()
+        m = Msgs("A")
+        Check(#m == 1 and m[1][3] == got.sy and m[1][4] == "99331" and m[1][6] == bob and m[1][7] == "roll" and m[1][8] == "77"
+            and m[1][9] == "Main spec" and m[1][13] == crown, "sync: the winner named on the Loot master list goes to the group (" .. tostring(SENT[1]) .. ")")
+        SENT = {}
+        NS.RollUnaward(p)
+        Flush()
+        m = Msgs("A")
+        Check(#m == 1 and m[1][3] == got.sy and m[1][6] == me and m[1][7] == "ml" and m[1][8] == "", "sync: and so does taking the decision back (" .. tostring(SENT[1]) .. ")")
+        NS.RollAward(p, me, {}) -- it is where it goes: off the list
+        Flush()
+    end
+    if live then NS.DeleteRun(live) end
+    Enter(nil)
+    if NS.MasterPin() and not wasPinned then NS.ShowMasterPin(false) end
+    db.masterPinShown = wasPinned
+    Check(NS.syncError == nil and NS.captureError == nil and NS.rollError == nil,
+        "sync: nothing threw (" .. tostring(NS.syncError or NS.captureError or NS.rollError) .. ")")
+
+    NS.DeleteRun(run)
+    NS.heardRolls = nil
+    db.sync, db.chat, db.masterAsk = false, wasChat, wasAsk
+    GetLootMethod, UnitIsUnit, UnitIsGroupLeader, UnitIsGroupAssistant, C_ChatInfo = wasMethod, wasUnit, wasLead, wasAssist, wasInfo
+    RAID, GROUPED, NOW, CLOCK = wasRaid, wasGrouped, wasNow, wasClock
+    FireEvent("GROUP_ROSTER_UPDATE")
+    pick.de, pick.bank = wasDe, wasBank
+    if wasRun and NS.GroupRun() ~= wasRun then NS.StartGroupRun(wasRun.id) end
     NS.Changed()
     FlushTimers()
     PRINTED = {}
