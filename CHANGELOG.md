@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.95.0
+
+/reload is enough.
+
+- **Like materials are one line.** In a group's summary, under Disenchanted > Materials, every drop of the same material is now one line with the total ("Nexus Crystal x7"), whichever day or boss it came from. Next to it: how many drops over which days, and who holds them.
+- The most of a material comes first.
+- Click a material's line to list its drops as before, each with its date, source and who it went to. Click again to fold them. Shift-click links the item.
+- Expand all leaves the materials folded.
+
 ## 0.94.0
 
 /reload is enough.

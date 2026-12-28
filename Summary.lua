@@ -293,6 +293,13 @@ function NS.SummaryPane(parent, width, height)
                 if not it then return end
                 if it.e then
                     NS.EntryTip(self, it.run, it.e)
+                elseif it.mat then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    local link = NS.ItemLink(it.mat.e)
+                    local shown = link:find("|H", 1, true) and pcall(GameTooltip.SetHyperlink, GameTooltip, link)
+                    if not shown then GameTooltip:AddLine(NS.ItemName(it.mat.e)) end
+                    GameTooltip:AddLine("Click to list the drops.", 0.6, 0.6, 0.6)
+                    GameTooltip:Show()
                 elseif it.p then
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                     GameTooltip:AddLine("|c" .. NS.ClassColor(it.p.cls) .. it.p.name .. "|r")
@@ -387,12 +394,24 @@ function NS.SummaryPane(parent, width, height)
         row.os:SetText("")
         row.de:SetText("")
         row.bank:SetText("")
-        row.icon:SetPoint("LEFT", 24, 0)
-        if e then
+        -- a drop listed under its material stands further in
+        row.icon:SetPoint("LEFT", item.sub and 40 or 24, 0)
+        if item.mat then
+            -- every drop of one material on one line, with how many in all
+            local mat = item.mat
+            UI.RenderRow(row, (s.open[Key("\002" .. tostring(mat.id))] and "|cffffd100-|r  " or "|cffffd100+|r  ")
+                .. NS.ItemLink(mat.e) .. " x" .. mat.n, NS.ItemIcon(mat.e.item) or "Interface\\Icons\\INV_Misc_QuestionMark")
+            row.text:SetWidth(COL_RUNS - 18)
+            local d0, d1 = date("%d %b", mat.t0), date("%d %b", mat.t1)
+            row.from:SetText(("|cffbbbbbb%d drop%s, %s|r"):format(#mat.drops, #mat.drops == 1 and "" or "s", d0 == d1 and d0 or (d0 .. " to " .. d1)))
+            -- who holds them
+            row.note:SetText(mat.people == 1 and ("|c%s%s|r"):format(NS.ClassColor(mat.cls), mat.to)
+                or ("|cffbbbbbb%d players|r"):format(mat.people))
+        elseif e then
             local label = NS.ItemLink(e)
             if (e.n or 1) > 1 then label = label .. " x" .. e.n end
             UI.RenderRow(row, label, NS.ItemIcon(e.item) or "Interface\\Icons\\INV_Misc_QuestionMark")
-            row.text:SetWidth(COL_RUNS - 18)
+            row.text:SetWidth(COL_RUNS - (item.sub and 34 or 18))
             row.from:SetText(("|cffbbbbbb%s|r  %s%s, %s"):format(date("%d %b", e.t or item.run.start),
                 item.group and ("|cffffd100" .. item.group.name .. "|r  ") or "", item.run.inst, NS.SourceText(item.run, e)))
             local how = NS.HowText(e)
@@ -435,6 +454,14 @@ function NS.SummaryPane(parent, width, height)
             local key = Key(SENT_KEY)
             s.open[key] = (not s.open[key]) or nil
             s:Layout()
+        elseif item.mat then
+            if IsShiftKeyDown() then
+                NS.InsertLink(item.mat.e)
+            elseif mouse ~= "RightButton" then
+                local key = Key("\002" .. tostring(item.mat.id))
+                s.open[key] = (not s.open[key]) or nil
+                s:Layout()
+            end
         elseif item.e then
             if mouse == "RightButton" then
                 NS.EntryMenu(item.run, item.e)
@@ -535,11 +562,54 @@ function NS.SummaryPane(parent, width, height)
             if self.open[Key(SENT_KEY)] then
                 -- the gear that was disenchanted, then what came out of it; newest first in each
                 for _, part in ipairs({ { false, "Gear", sent.de }, { true, "Materials", sent.mats } }) do
-                    if part[3] > 0 then
+                    if part[3] > 0 and not part[1] then
                         rows[#rows + 1] = { part = part[2], n = part[3] }
                         for i = #sent.loot, 1, -1 do
                             local x = sent.loot[i]
-                            if (x.mat or false) == part[1] then rows[#rows + 1] = { e = x.e, run = x.run, group = x.group } end
+                            if not x.mat then rows[#rows + 1] = { e = x.e, run = x.run, group = x.group } end
+                        end
+                    elseif part[3] > 0 then
+                        -- like materials on one line with their total, whichever day or
+                        -- boss they came from; a click on the line lists its drops
+                        rows[#rows + 1] = { part = part[2], n = part[3] }
+                        local by, mats = {}, {}
+                        for _, x in ipairs(sent.loot) do
+                            if x.mat then
+                                local e = x.e
+                                local id = e.item or NS.ItemName(e)
+                                local t = e.t or x.run.start or 0
+                                local mat = by[id]
+                                if not mat then
+                                    mat = { id = id, e = e, n = 0, drops = {}, name = tostring(NS.ItemName(e)), t0 = t, t1 = t,
+                                        to = e.to or "?", cls = e.cls, people = 1, seen = { [e.to or "?"] = true } }
+                                    by[id] = mat
+                                    mats[#mats + 1] = mat
+                                end
+                                mat.n = mat.n + (e.n or 1)
+                                mat.drops[#mat.drops + 1] = { e = e, run = x.run, group = x.group, t = t, at = #mat.drops }
+                                if t < mat.t0 then mat.t0 = t end
+                                if t >= mat.t1 then mat.t1, mat.e = t, e end -- the newest drop's link
+                                if not mat.seen[e.to or "?"] then
+                                    mat.seen[e.to or "?"] = true
+                                    mat.people = mat.people + 1
+                                end
+                            end
+                        end
+                        -- the most of first
+                        table.sort(mats, function(a, b)
+                            if a.n ~= b.n then return a.n > b.n end
+                            return a.name:lower() < b.name:lower()
+                        end)
+                        for _, mat in ipairs(mats) do
+                            rows[#rows + 1] = { mat = mat }
+                            if self.open[Key("\002" .. tostring(mat.id))] then
+                                -- newest first
+                                table.sort(mat.drops, function(a, b)
+                                    if a.t ~= b.t then return a.t > b.t end
+                                    return a.at > b.at
+                                end)
+                                for _, x in ipairs(mat.drops) do rows[#rows + 1] = { e = x.e, run = x.run, group = x.group, sub = true } end
+                            end
                         end
                     end
                 end

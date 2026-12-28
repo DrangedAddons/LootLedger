@@ -2285,17 +2285,62 @@ do
         data = pane.list.data
         local line = pane.list.rows[#data]
         Check(#data == 10 and data[6].part == "Gear" and data[6].n == 2 and data[7].e and data[8].e and (data[7].e == dust or data[8].e == dust)
-            and data[9].part == "Materials" and data[9].n == 3 and data[10].e == shard,
+            and data[9].part == "Materials" and data[9].n == 3 and data[10].mat and data[10].mat.e == shard and data[10].mat.n == 3,
             "de: clicking it lists the gear, then the materials, each under a heading (" .. #data .. ")")
         Check(pane.list.rows[6].text:GetText() == "|cffffd100Gear|r  |cffbbbbbb2|r" and pane.list.rows[9].text:GetText() == "|cffffd100Materials|r  |cffbbbbbb3|r"
             and pane.list.rows[9].note:GetText() == "" and not pane.list.rows[10].tint:IsShown(),
             "de: the headings say how many (" .. tostring(pane.list.rows[9].text:GetText()) .. ")")
-        Check(line.note:GetText():find("|r  Master loot", 1, true) and line.note:GetText():find("Ann One", 1, true),
-            "de: each drop with who it was handed to (" .. tostring(line.note:GetText()) .. ")")
+        Check(line.text:GetText():find("16832", 1, true) and line.text:GetText():find(" x3", 1, true) and line.text:GetText():find("+|r", 1, true)
+            and line.from:GetText():find("1 drop, ", 1, true) and not line.from:GetText():find(" to ", 1, true)
+            and line.note:GetText():find("Ann One", 1, true) and line.note:GetText():find(NS.ClassColor("MAGE"), 1, true),
+            "mats: a material is one line with its total, its drops and who holds it (" .. tostring(line.text:GetText()) .. " / " .. tostring(line.from:GetText()) .. ")")
+        -- the same material again on another day for somebody else, and another material
+        MATS[16833] = true
+        local again = { item = 16832, name = "Test Shard", q = 3, n = 2, to = "Zed Nobody", cls = "PRIEST", src = "trash", t = NOW - 2 * 86400, how = "ml", tag = "de" }
+        local essence = { item = 16833, name = "Test Essence", q = 2, to = "Ann One", cls = "MAGE", src = "trash", t = NOW, how = "ml", tag = "de" }
+        r2.loot[n + 4], r2.loot[n + 5] = again, essence
+        pane:Refresh()
+        data = pane.list.data
+        Check(#data == 11 and data[9].part == "Materials" and data[9].n == 6 and data[10].mat.id == 16832 and data[10].mat.n == 5
+            and #data[10].mat.drops == 2 and data[11].mat.id == 16833 and data[11].mat.n == 1,
+            "mats: like materials are folded into one line whatever the day, the most of first (" .. #data .. ")")
+        Check(pane.list.rows[10].text:GetText():find(" x5", 1, true) and pane.list.rows[10].from:GetText():find("2 drops, ", 1, true)
+            and pane.list.rows[10].from:GetText():find(" to ", 1, true) and pane.list.rows[10].note:GetText() == "|cffbbbbbb2 players|r"
+            and pane.list.rows[11].text:GetText():find(" x1", 1, true),
+            "mats: with the total, the days and how many hold them (" .. tostring(pane.list.rows[10].from:GetText()) .. ")")
+        TIP = {}
+        pane.list.rows[10]:GetScript("OnEnter")(pane.list.rows[10])
+        Check(table.concat(TIP, " | "):find("Click to list the drops.", 1, true), "mats: the line has a tooltip (" .. table.concat(TIP, " | ") .. ")")
+        TIP = nil
+        pane.list.rows[10]:Click("LeftButton")
+        data = pane.list.data
+        Check(#data == 13 and data[11].e == shard and data[11].sub and data[12].e == again and data[13].mat.id == 16833
+            and pane.list.rows[10].text:GetText():find("-|r", 1, true),
+            "mats: clicking it lists its drops under it, newest first (" .. #data .. ")")
+        Check(pane.list.rows[12].note:GetText():find("|r  Master loot", 1, true) and pane.list.rows[12].note:GetText():find("Zed Nobody", 1, true),
+            "de: each drop with who it was handed to (" .. tostring(pane.list.rows[12].note:GetText()) .. ")")
+        do
+            local wasShift, wasInsert, linked = IsShiftKeyDown, ChatEdit_InsertLink, nil
+            IsShiftKeyDown = function() return true end
+            ChatEdit_InsertLink = function(text) linked = text end
+            pane.list.rows[10]:Click("LeftButton")
+            IsShiftKeyDown, ChatEdit_InsertLink = wasShift, wasInsert
+            Check(#pane.list.data == 13 and type(linked) == "string" and linked:find("16832", 1, true), "mats: Shift-click links the material and leaves it open (" .. tostring(linked) .. ")")
+        end
+        pane.expand:Click("LeftButton")
+        pane.expand:Click("LeftButton")
+        pane.list.rows[5]:Click("LeftButton")
+        Check(#pane.list.data == 13, "mats: an open material stays open through Collapse all and back (" .. #pane.list.data .. ")")
+        pane.list.rows[10]:Click("LeftButton")
+        Check(#pane.list.data == 11, "mats: clicking it again folds its drops away")
+        r2.loot[n + 4], r2.loot[n + 5] = nil, nil
+        MATS[16833] = nil
+        pane:Refresh()
+        Check(#pane.list.data == 10 and pane.list.data[10].mat.n == 3, "mats: the totals follow the drops there are")
         pane.list.rows[5]:Click("LeftButton")
         Check(#pane.list.data == 5, "de: and again folds them away")
         pane.expand:Click("LeftButton")
-        Check(pane.list.data[#pane.list.data].e ~= nil and pane.expand:GetText() == "Collapse all", "de: Expand all opens it too")
+        Check(pane.list.data[#pane.list.data].mat ~= nil and pane.expand:GetText() == "Collapse all", "de: Expand all opens it too, the materials still folded")
         pane.expand:Click("LeftButton")
         Check(#pane.list.data == 5 and pane.expand:GetText() == "Expand all", "de: and Collapse all closes it")
         r2.loot[n + 1], r2.loot[n + 2], r2.loot[n + 3] = shard, nil, nil
@@ -2304,7 +2349,7 @@ do
         Check(#data == 5 and data[5].sent and pane.list.rows[5].de:GetText() == "|cff555555-|r" and pane.list.rows[5].note:GetText():find("3 materials", 1, true),
             "de: materials alone still have the line")
         pane.list.rows[5]:Click("LeftButton")
-        Check(#pane.list.data == 7 and pane.list.data[6].part == "Materials" and pane.list.data[7].e == shard, "de: with no Gear heading over nothing")
+        Check(#pane.list.data == 7 and pane.list.data[6].part == "Materials" and pane.list.data[7].mat and pane.list.data[7].mat.e == shard, "de: with no Gear heading over nothing")
         pane.list.rows[5]:Click("LeftButton")
         r2.loot[n + 1] = nil
         pane:Refresh()
