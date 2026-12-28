@@ -997,6 +997,194 @@ local function OnLootClick(_, item, mouse)
 end
 
 ---------------------------------------------------------
+--  SECTION: Searching the loot
+---------------------------------------------------------
+-- What is typed in the search box. While there is any, the right side lists
+-- the drops it finds in the sessions the left side lists, newest first.
+-- .text: the words; .box, .clear, .pane: its parts; .at: the drop clicked last.
+local search = { text = "" }
+
+-- Text without its colour codes.
+local function Bare(text)
+    return (tostring(text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
+
+-- Finds drops. text: words, in any order and any case; a drop is found when
+-- each is part of its item's name, who has it, its instance or boss, how it
+-- was given, its marks or its group's name. runs: the sessions to look in.
+-- Returns the rows, newest first, and how many more were found that Show
+-- quality or the ignore list hides.
+function NS.SearchLoot(text, runs)
+    local words = {}
+    for w in tostring(text or ""):lower():gmatch("%S+") do words[#words + 1] = w end
+    local rows, hidden = {}, 0
+    if #words == 0 then return rows, hidden end
+    for _, run in ipairs(runs) do
+        if not run.draft and run.loot then
+            local g = NS.Group(run.group)
+            local head = "\n" .. (run.inst or "") .. "\n" .. (g and g.name or "")
+            for _, e in ipairs(run.loot) do
+                local hay = (NS.ItemName(e) .. "\n" .. (e.to or "") .. "\n" .. Bare(NS.SourceText(run, e)) .. "\n" .. Bare(NS.HowText(e))
+                    .. "\n" .. (e.tag and NS.TAG[e.tag] or "") .. "\n" .. (NS.IsOffSpec(e) and "off spec" or "") .. head):lower()
+                local hit = true
+                for _, w in ipairs(words) do
+                    if not hay:find(w, 1, true) then
+                        hit = false
+                        break
+                    end
+                end
+                if hit and NS.Shown(e) then
+                    rows[#rows + 1] = { e = e, run = run, t = e.t or run.start or 0, at = #rows }
+                elseif hit then
+                    hidden = hidden + 1
+                end
+            end
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.t ~= b.t then return a.t > b.t end
+        return a.at < b.at
+    end)
+    return rows, hidden
+end
+
+local FOUND_ITEM, FOUND_FROM = 290, 330
+
+local function RenderFound(row, item)
+    if not row.from then
+        row.from = UI.Text(row, "")
+        row.from:SetPoint("LEFT", row, "LEFT", 36 + FOUND_ITEM, 0)
+        row.from:SetWidth(FOUND_FROM)
+        row.from:SetJustifyH("LEFT")
+        row.from:SetWordWrap(false)
+        row.note = UI.Text(row, "")
+        row.note:SetPoint("LEFT", row, "LEFT", 44 + FOUND_ITEM + FOUND_FROM, 0)
+        row.note:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        row.note:SetJustifyH("LEFT")
+        row.note:SetWordWrap(false)
+        row:SetScript("OnEnter", function(self)
+            local it = self.item
+            if it and it.e then NS.EntryTip(self, it.run, it.e) end
+        end)
+        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    row.text:ClearAllPoints()
+    row.text:SetPoint("LEFT", row.icon, "RIGHT", 4, 0)
+    local e, run = item.e, item.run
+    local label = NS.ItemLink(e)
+    if (e.n or 1) > 1 then label = label .. " x" .. e.n end
+    UI.RenderRow(row, label, ItemIcon(e.item) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    row.text:SetWidth(FOUND_ITEM)
+    -- the day (with its year when that isn't this one), the group under "All", where it dropped
+    local day = date(date("%Y", item.t) == date("%Y", NS.Now()) and "%d %b" or "%d %b %Y", item.t)
+    local g = NS.ViewAll() and NS.Group(run.group) or nil
+    row.from:SetText(("|cffbbbbbb%s|r  %s%s, %s"):format(day, g and not g.pickup and ("|cffffd100" .. g.name .. "|r  ") or "",
+        run.inst or "?", NS.SourceText(run, e)))
+    local how = ("|c%s%s|r  %s"):format(ClassColor(e.cls), e.to or "?", NS.HowText(e))
+    if NS.IsOffSpec(e) and not how:lower():find("off spec", 1, true) then how = how .. "  |cff66a6ffoff spec|r" end
+    if e.tag then how = how .. "  |cffffd100" .. NS.TAG[e.tag] .. "|r" end
+    row.note:SetText(how)
+end
+
+-- The words to search for. quiet: nothing is drawn again (the caller does).
+function search.Set(text, quiet)
+    text = strtrim(text or "")
+    if text == search.text then return end
+    search.text = text
+    if text == "" then search.at = nil end
+    if not quiet then NS.RefreshHistory() end
+end
+
+-- Empties the box and ends the search.
+function search.Clear(quiet)
+    if search.box then
+        search.box:SetText("")
+        search.box:ClearFocus()
+        search.box.hint:Show()
+    end
+    search.Set("", quiet)
+end
+
+-- Draws what the words find. runs: the sessions listed on the left.
+function search.Fill(runs, all, view)
+    local pane = search.pane
+    local rows, hidden = NS.SearchLoot(search.text, runs)
+    pane.list.selected = nil
+    for _, row in ipairs(rows) do
+        if row.e == search.at then pane.list.selected = row end
+    end
+    pane.list:SetData(rows)
+    pane.head:SetText(("|cffffffff%d|r drop%s found in %s%s"):format(#rows, #rows == 1 and "" or "s", all and "every group" or view.name,
+        hidden > 0 and ("   |cff888888%d more hidden by Show quality or the ignore list|r"):format(hidden) or ""))
+    pane.none:SetText(('Nothing found for "%s".'):format(search.text))
+    pane.none:SetShown(#rows == 0)
+end
+
+-- The box on the page's first row, and the list that takes the right side.
+function search.Build(body, runs)
+    local label = UI.Text(body, "Search", "GameFontNormalSmall")
+    label:SetPoint("TOPLEFT", 300, -5)
+    local box = CreateFrame("EditBox", "LootLedgerSearch", body, "InputBoxTemplate")
+    box:SetSize(220, 20)
+    box:SetPoint("TOPLEFT", 356, -1)
+    box:SetAutoFocus(false)
+    box:SetMaxLetters(60)
+    box.hint = UI.Text(box, "item, player or boss", "GameFontDisableSmall")
+    box.hint:SetPoint("LEFT", 2, 0)
+    box:SetScript("OnTextChanged", function(self)
+        self.hint:SetShown((self:GetText() or "") == "")
+        -- once the typing pauses: every drop of every listed session is read for it
+        search.typed = (search.typed or 0) + 1
+        local turn = search.typed
+        C_Timer.After(0.15, function()
+            if turn == search.typed then search.Set(self:GetText()) end
+        end)
+    end)
+    box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    box:SetScript("OnEscapePressed", function() search.Clear() end)
+    box:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("Search loot")
+        GameTooltip:AddLine("Finds drops by item, player, boss, instance or roll type.", 1, 1, 1)
+        GameTooltip:AddLine("Looks in the sessions listed under Show.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    search.box = box
+    search.clear = UI.Button(body, "Clear", 54, 22, function() search.Clear() end)
+    search.clear:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    search.clear:Hide()
+
+    local pane = CreateFrame("Frame", nil, body)
+    pane:SetSize(946, 460)
+    pane:SetPoint("TOPLEFT", runs, "TOPRIGHT", 8, 0)
+    pane.head = UI.Text(pane, "", "GameFontNormalSmall")
+    pane.head:SetPoint("TOPLEFT", 4, -3)
+    pane.list = UI.List(pane, 946, 20, 22, RenderFound, function(_, item, mouse)
+        if mouse == "RightButton" then
+            NS.EntryMenu(item.run, item.e)
+        elseif IsShiftKeyDown() then
+            NS.InsertLink(item.e)
+        else
+            -- its session is picked on the left: the one to land on when the search is cleared
+            search.at = item.e
+            PickOnly(item.run)
+            selected = item.run
+            Reveal(item.run)
+            NS.RefreshHistory()
+        end
+    end)
+    pane.list:SetPoint("TOPLEFT", 0, -20)
+    pane.none = UI.Text(pane, "", "GameFontDisable")
+    pane.none:SetPoint("CENTER", pane.list, "CENTER")
+    pane:Hide()
+    search.pane = pane
+end
+
+-- For the tests: the search's parts.
+function NS.SearchState() return search end
+
+---------------------------------------------------------
 --  SECTION: Building the window
 ---------------------------------------------------------
 -- Shows one tab's page and marks its tab: white text on a lighter back with a
@@ -1196,6 +1384,8 @@ local function Build()
         else
             run = PickClick(list, run) or run
         end
+        -- a session picked by hand: it is what the right side shows, not a search
+        search.Clear(true)
         selected = run
         list.selected = run
         NS.RefreshHistory()
@@ -1230,6 +1420,9 @@ local function Build()
     summary = NS.SummaryPane(body, 946, 470)
     summary:SetPoint("TOPLEFT", runList, "TOPRIGHT", 8, 0)
     summary:Hide()
+
+    search.Build(body, runList)
+    frame.runList = runList
 
     emptyText = UI.Text(body, "Nothing recorded here yet.\n\n"
         .. "A session opens when you enter a dungeon or raid. It is a pick-up run unless\n"
@@ -1281,7 +1474,10 @@ local function Build()
         ShowTab(tab) -- the accent colour follows the look
         NS.RefreshHistory()
     end)
-    frame:HookScript("OnHide", function() focus = nil end)
+    frame:HookScript("OnHide", function()
+        focus = nil
+        search.Clear(true)
+    end)
 end
 
 function NS.RefreshHistory()
@@ -1327,14 +1523,20 @@ function NS.RefreshHistory()
     runList.selected = selected
     runList:SetData(FoldRuns(runs))
 
-    local asSummary = selected ~= nil and selected.summary == true
+    -- words in the search box: what they find takes the right side
+    local found = search.text ~= ""
+    search.pane:SetShown(found)
+    search.clear:SetShown(found)
+    local asSummary = not found and selected ~= nil and selected.summary == true
     -- a planned raid has no drops to list: it is always the grid, for its roster
-    local asGrid = not asSummary and (NS.db.view ~= "list" or selected ~= nil and selected.planned == true)
+    local asGrid = not found and not asSummary and (NS.db.view ~= "list" or selected ~= nil and selected.planned == true)
     summary:SetShown(asSummary)
-    lootList:SetShown(not asSummary and not asGrid)
+    lootList:SetShown(not found and not asSummary and not asGrid)
     grid:SetShown(asGrid)
-    for _, fs in ipairs(listHeads) do fs:SetShown(not asSummary and not asGrid) end
-    if asSummary then
+    for _, fs in ipairs(listHeads) do fs:SetShown(not found and not asSummary and not asGrid) end
+    if found then
+        search.Fill(NS.Runs(not all and view.id or nil), all, view)
+    elseif asSummary then
         summary:SetGroup(view)
     elseif asGrid then
         grid:SetRun(selected)
@@ -1349,7 +1551,7 @@ function NS.RefreshHistory()
         end
         lootList:SetData(rows)
     end
-    emptyText:SetShown(#runs == 0)
+    emptyText:SetShown(#runs == 0 and not found)
     statusText:SetText(NS.StatusText())
 end
 

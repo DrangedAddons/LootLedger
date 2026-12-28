@@ -8946,6 +8946,142 @@ end)()
     PRINTED = {}
 end)()
 
+---------------------------------------------------------
+--  Loot history: searching the loot
+---------------------------------------------------------
+;(function()
+    local wasAll, wasGroup, wasQuality, wasView = NS.ViewAll(), NS.ViewGroup(), db.minQuality, db.view
+    db.minQuality, db.view = 2, "grid"
+    local g, g2 = NS.NewGroup("Search Team"), NS.NewGroup("Search Other")
+    local function Link(id, name) return ("|cffa335ee|Hitem:%d::::::::|h[%s]|h|r"):format(id, name) end
+    local a = NS.NewRun({ group = g.id, inst = "Molten Core", kind = "raid" })
+    a.bosses[1] = { id = 9001, name = "Ragnaros", t = NOW - 200 }
+    local blade = { item = 46001, link = Link(46001, "Thunder Blade"), q = 4, to = "Ann One", cls = "MAGE", src = "boss", boss = 1, t = NOW - 100, how = "roll", pick = "Main spec", roll = 88 }
+    local ring = { item = 46002, link = Link(46002, "Band of Flame"), q = 4, to = "Bob Stonefist", cls = "WARRIOR", src = "trash", t = NOW - 50, how = "ml", tag = "de" }
+    local pebble = { item = 46003, link = Link(46003, "Thunder Pebble"), q = 1, to = "Ann One", cls = "MAGE", src = "trash", t = NOW - 10, how = "loot" }
+    a.loot[1], a.loot[2], a.loot[3] = blade, ring, pebble
+    local b = NS.NewRun({ group = g2.id, inst = "Blackwing Lair", kind = "raid" })
+    local cloak = { item = 46004, link = Link(46004, "Thunder Cloak"), q = 4, n = 2, to = "Zed Nobody", cls = "PRIEST", src = "trash", t = NOW - 5, how = "ml" }
+    b.loot[1] = cloak
+    NS.ShowHistory("loot")
+    NS.SetViewGroup(g.id)
+    FlushTimers()
+    local st = NS.SearchState()
+    local frame, _, _, _, grid, _, summary = NS.HistoryState()
+    local function Type(text)
+        st.box:SetText(text)
+        st.box:GetScript("OnTextChanged")(st.box)
+        FlushTimers()
+        return st.pane.list.data
+    end
+    local function Names(rows)
+        local out = {}
+        for _, r in ipairs(rows) do out[#out + 1] = NS.ItemName(r.e) end
+        return table.concat(out, ", ")
+    end
+    Check(st.box ~= nil and st.box:IsVisible() and not st.pane:IsShown() and not st.clear:IsShown() and st.box.hint:IsShown() and summary:IsShown(),
+        "search: the Loot history tab has a search box, and nothing changes while it is empty")
+    TIP = {}
+    st.box:GetScript("OnEnter")(st.box)
+    Check(TIP[1] == "Search loot" and #TIP == 3, "search: the box has a tooltip (" .. table.concat(TIP, " | ") .. ")")
+    TIP = nil
+
+    local rows = Type("thunder")
+    Check(st.text == "thunder" and st.pane:IsShown() and st.clear:IsShown() and not summary:IsShown() and not grid:IsShown() and not st.box.hint:IsShown(),
+        "search: typing lists what is found in place of the summary or session")
+    Check(#rows == 1 and rows[1].e == blade and rows[1].run == a, "search: by a part of the item's name, in the sessions the list shows (" .. Names(rows) .. ")")
+    Check(st.pane.head:GetText():find("|cffffffff1|r drop found in Search Team", 1, true) and st.pane.head:GetText():find("1 more hidden", 1, true)
+        and not st.pane.none:IsShown(), "search: the line over it says how many, where, and how many Show quality hides (" .. tostring(st.pane.head:GetText()) .. ")")
+    local row = st.pane.list.rows[1]
+    Check(row.text:GetText():find("Thunder Blade", 1, true) and row.from:GetText():find("Molten Core, Ragnaros", 1, true)
+        and not row.from:GetText():find("Search Team", 1, true)
+        and row.note:GetText():find("Ann One", 1, true) and row.note:GetText():find(NS.ClassColor("MAGE"), 1, true) and row.note:GetText():find("88", 1, true),
+        "search: a line has the item, the day and where it dropped, who has it and how (" .. tostring(row.from:GetText()) .. " / " .. tostring(row.note:GetText()) .. ")")
+
+    Check(#Type("RAGNAROS ann") == 1 and #Type("ragnaros bob") == 0, "search: any case, and every word has to match")
+    Check(st.pane.none:IsShown() and st.pane.none:GetText() == 'Nothing found for "ragnaros bob".' and st.pane.head:GetText():find("|cffffffff0|r drops found", 1, true),
+        "search: nothing found says so (" .. tostring(st.pane.none:GetText()) .. ")")
+    rows = Type("bob")
+    Check(#rows == 1 and rows[1].e == ring and st.pane.list.rows[1].note:GetText():find("Disenchant", 1, true), "search: by who has it (" .. Names(rows) .. ")")
+    Check(#Type("disenchant") == 1 and #Type("main spec") == 1 and Type("main spec")[1].e == blade, "search: by its mark, or what the roll was for")
+    rows = Type("molten")
+    Check(#rows == 2 and rows[1].e == ring and rows[2].e == blade, "search: by the instance, newest first (" .. Names(rows) .. ")")
+    Check(#Type("search team") == 2 and Type("   ") and st.text == "" and not st.pane:IsShown() and summary:IsShown(), "search: by the group's name; spaces alone search for nothing")
+
+    -- every group
+    NS.SetViewAll(true)
+    FlushTimers()
+    rows = Type("thunder")
+    Check(#rows == 2 and rows[1].e == cloak and rows[2].e == blade and st.pane.head:GetText():find("found in every group", 1, true),
+        "search: under All it looks in every group's sessions (" .. Names(rows) .. ")")
+    Check(st.pane.list.rows[1].from:GetText():find("Search Other", 1, true) and st.pane.list.rows[1].text:GetText():find(" x2", 1, true),
+        "search: and a line names its group (" .. tostring(st.pane.list.rows[1].from:GetText()) .. ")")
+    st.pane.list.rows[2]:Click("LeftButton")
+    FlushTimers()
+    Check(select(2, NS.HistoryState()) == a and st.pane:IsShown() and st.at == blade and st.pane.list.selected and st.pane.list.selected.e == blade,
+        "search: clicking a drop picks its session on the left, the results stay")
+    do
+        local wasShift, wasInsert, linked = IsShiftKeyDown, ChatEdit_InsertLink, nil
+        IsShiftKeyDown = function() return true end
+        ChatEdit_InsertLink = function(text) linked = text end
+        st.pane.list.rows[1]:Click("LeftButton")
+        IsShiftKeyDown, ChatEdit_InsertLink = wasShift, wasInsert
+        Check(type(linked) == "string" and linked:find("Thunder Cloak", 1, true) and select(2, NS.HistoryState()) == a, "search: Shift-click links the drop")
+    end
+    st.pane.list.rows[1]:GetScript("OnEnter")(st.pane.list.rows[1])
+    st.pane.list.rows[1]:GetScript("OnLeave")(st.pane.list.rows[1])
+    Check(NS.entryTipError == nil, "search: a drop's tooltip opens")
+
+    -- the quality shown
+    db.minQuality = 0
+    NS.Changed()
+    FlushTimers()
+    rows = st.pane.list.data
+    Check(#rows == 3 and rows[2].e == pebble and not st.pane.head:GetText():find("hidden", 1, true), "search: it follows Show quality (" .. Names(rows) .. ")")
+    -- a drop handed to somebody else while the results are up
+    NS.MoveToPlayer(a, pebble, "Zed Nobody")
+    FlushTimers()
+    rows = Type("zed")
+    Check(#rows == 2 and rows[1].e == cloak and rows[2].e == pebble, "search: and what changes in the log (" .. Names(rows) .. ")")
+    db.minQuality = 2
+
+    -- ending it
+    st.clear:Click("LeftButton")
+    FlushTimers()
+    Check(st.text == "" and st.box:GetText() == "" and not st.pane:IsShown() and not st.clear:IsShown() and grid:IsShown()
+        and select(2, NS.HistoryState()) == a, "search: Clear ends it, on the session of the drop clicked last")
+    Type("thunder")
+    st.box:GetScript("OnEscapePressed")(st.box)
+    FlushTimers()
+    Check(st.text == "" and not st.pane:IsShown(), "search: Esc in the box ends it")
+    Type("thunder")
+    do
+        local at
+        for i, r in ipairs(frame.runList.data) do
+            if r == b then at = i end
+        end
+        Check(at ~= nil, "search: the sessions are still listed on the left")
+        if at then frame.runList.rows[at]:Click("LeftButton") end
+        FlushTimers()
+        Check(st.text == "" and not st.pane:IsShown() and select(2, NS.HistoryState()) == b and grid:IsShown(), "search: picking a session ends it and shows the session")
+    end
+    Type("thunder")
+    LootLedgerFrame:Hide()
+    Check(st.text == "" and st.box:GetText() == "", "search: closing the window ends it")
+    Check(#NS.SearchLoot("thunder", { a, b }) == 2 and select(2, NS.SearchLoot("thunder", { a })) == 1 and #NS.SearchLoot("", { a }) == 0,
+        "search: the lookup itself, for any list of sessions")
+
+    NS.DeleteRun(a)
+    NS.DeleteRun(b)
+    NS.DeleteGroup(g.id)
+    NS.DeleteGroup(g2.id)
+    db.minQuality, db.view = wasQuality, wasView
+    if wasAll then NS.SetViewAll(true) else NS.SetViewGroup(wasGroup.id) end
+    NS.Changed()
+    FlushTimers()
+    PRINTED = {}
+end)()
+
 if LOOK == "none" and OUT_DIR then
     local out = {}
     local function Ser(v, depth)

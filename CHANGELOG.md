@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.97.0
+
+/reload is enough.
+
+- **Search on the Loot history tab.** Type in the Search box next to Show and the right side lists every drop that matches, newest first: the item, the day, the instance and boss, who got it and how.
+- **What it looks at:** the item's name, the player, the boss, the instance, how it was given ("main spec", "need", "master loot"), the Disenchant and Trash holder marks, "off spec", and the group's name. Several words narrow it down: "blink crystal" finds Blink's crystals.
+- **Where it looks:** the sessions listed under Show. Pick "All" to search every group.
+- A drop in the results works like anywhere else: hover for its tooltip and rolls, right-click for its menu, Shift-click to link it. Click it to pick its session on the left.
+- Clear, Esc in the box, or clicking a session ends the search.
+- Drops below Show quality aren't listed; the line over the results says how many more there are.
+
 ## 0.96.0
 
 /reload is enough.
