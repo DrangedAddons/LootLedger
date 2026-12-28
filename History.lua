@@ -1000,9 +1000,12 @@ end
 --  SECTION: Searching the loot
 ---------------------------------------------------------
 -- What is typed in the search box. While there is any, the right side lists
--- the drops it finds in the sessions the left side lists, newest first.
--- .text: the words; .box, .clear, .pane: its parts; .at: the drop clicked last.
-local search = { text = "" }
+-- what it finds in the sessions the left side lists: the players it names
+-- (by name or class), each with their loot under them, then the drops found
+-- any other way, newest first.
+-- .text: the words; .box, .clear, .pane: its parts; .at: the drop clicked last;
+-- .shut[name]: a found player whose loot is folded away.
+local search = { text = "", shut = {} }
 
 -- Text without its colour codes.
 local function Bare(text)
@@ -1010,20 +1013,91 @@ local function Bare(text)
 end
 
 -- A class by the names the game writes it with ("WARLOCK" > "Warlock"; both
--- forms where a language has two), for the search. "" for none.
+-- forms where a language has two), for the search; "" for none. Second: the
+-- one name to show for it.
 function search.Class(cls)
-    if type(cls) ~= "string" or cls == "" then return "" end
+    if type(cls) ~= "string" or cls == "" then return "", "" end
     local male = type(LOCALIZED_CLASS_NAMES_MALE) == "table" and LOCALIZED_CLASS_NAMES_MALE[cls]
     local female = type(LOCALIZED_CLASS_NAMES_FEMALE) == "table" and LOCALIZED_CLASS_NAMES_FEMALE[cls]
     local text = type(male) == "string" and male or cls
+    local shown = type(male) == "string" and male or (cls:sub(1, 1) .. cls:sub(2):lower())
     if type(female) == "string" and female ~= male then text = text .. " " .. female end
-    return text
+    return text, shown
+end
+
+-- Finds players. text: words, in any order and any case; a player is found
+-- when each is part of their name or their class. groups: the raid groups
+-- whose member lists are read (a placeholder is no player, as in the summary);
+-- runs: the sessions whose loot is theirs. Whoever has loot in those sessions
+-- is a player too, on a member list or not. What was disenchanted is nobody's
+-- loot, and what Show quality or the ignore list hides is left out.
+-- Returns { name, cls, member, loot = { { e, run, t, sub = true } } }, by
+-- name, each one's loot newest first.
+function NS.SearchPeople(text, runs, groups)
+    local words, out = {}, {}
+    for w in tostring(text or ""):lower():gmatch("%S+") do words[#words + 1] = w end
+    if #words == 0 then return out end
+    local by, everyone, count = {}, {}, 0
+    local function Person(name, cls, member)
+        local p = by[name]
+        if not p then
+            p = { name = name, loot = {} }
+            by[name] = p
+            everyone[#everyone + 1] = p
+        end
+        if cls and not p.cls then p.cls = cls end
+        if member then p.member = true end
+        return p
+    end
+    for _, g in ipairs(groups or {}) do
+        if not g.pickup then
+            for name, cls in pairs(NS.Members(g)) do
+                if not NS.IsPlaceholder(g, name) then Person(name, cls or nil, true) end
+            end
+        end
+    end
+    for _, run in ipairs(runs) do
+        if not run.draft and run.loot then
+            for _, e in ipairs(run.loot) do
+                if e.to and e.tag ~= "de" and NS.Shown(e) then
+                    local p = Person(e.to, e.cls)
+                    count = count + 1
+                    p.loot[#p.loot + 1] = { e = e, run = run, t = e.t or run.start or 0, at = count, sub = true }
+                end
+            end
+        end
+    end
+    for _, p in ipairs(everyone) do
+        p.cls = p.cls or NS.ClassOf(p.name) or nil
+        local hay = (p.name .. "\n" .. search.Class(p.cls)):lower()
+        local hit = true
+        for _, w in ipairs(words) do
+            if not hay:find(w, 1, true) then
+                hit = false
+                break
+            end
+        end
+        if hit then
+            table.sort(p.loot, function(a, b)
+                if a.t ~= b.t then return a.t > b.t end
+                return a.at < b.at
+            end)
+            out[#out + 1] = p
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.name:lower() ~= b.name:lower() then return a.name:lower() < b.name:lower() end
+        return a.name < b.name
+    end)
+    return out
 end
 
 -- Finds drops. text: words, in any order and any case; a drop is found when
 -- each is part of its item's name, what the item is (its slot, kind and type:
 -- NS.ItemKindText), who has it or their class, its instance or boss, how it
--- was given, its marks or its group's name. runs: the sessions to look in.
+-- was given, its marks or its group's name. What was disenchanted is nobody's
+-- loot: its holder's name finds it, their class doesn't. runs: the sessions
+-- to look in.
 -- Returns the rows, newest first, and how many more were found that Show
 -- quality or the ignore list hides.
 function NS.SearchLoot(text, runs)
@@ -1036,7 +1110,7 @@ function NS.SearchLoot(text, runs)
             local g = NS.Group(run.group)
             local head = "\n" .. (run.inst or "") .. "\n" .. (g and g.name or "")
             for _, e in ipairs(run.loot) do
-                local hay = (NS.ItemName(e) .. "\n" .. (e.to or "") .. "\n" .. search.Class(e.cls) .. "\n" .. Bare(NS.SourceText(run, e)) .. "\n" .. Bare(NS.HowText(e))
+                local hay = (NS.ItemName(e) .. "\n" .. (e.to or "") .. "\n" .. search.Class(e.tag ~= "de" and e.cls or nil) .. "\n" .. Bare(NS.SourceText(run, e)) .. "\n" .. Bare(NS.HowText(e))
                     .. "\n" .. (e.tag and NS.TAG[e.tag] or "") .. "\n" .. (NS.IsOffSpec(e) and "off spec" or "") .. head):lower()
                     .. "\n" .. NS.ItemKindText(e.item)
                 local hit = true
@@ -1077,23 +1151,54 @@ local function RenderFound(row, item)
         row.note:SetWordWrap(false)
         row:SetScript("OnEnter", function(self)
             local it = self.item
-            if it and it.e then NS.EntryTip(self, it.run, it.e) end
+            if it and it.e then
+                NS.EntryTip(self, it.run, it.e)
+            elseif it and it.p then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:AddLine("|c" .. ClassColor(it.p.cls) .. it.p.name .. "|r")
+                if #it.p.loot > 0 then
+                    GameTooltip:AddLine(search.shut[it.p.name] and "Click to list the drops." or "Click to fold.", 0.6, 0.6, 0.6)
+                end
+                GameTooltip:Show()
+            end
         end)
         row:SetScript("OnLeave", function() GameTooltip:Hide() end)
     end
     row.text:ClearAllPoints()
     row.text:SetPoint("LEFT", row.icon, "RIGHT", 4, 0)
+    -- a drop listed under its player stands further in
+    row.icon:ClearAllPoints()
+    row.icon:SetPoint("LEFT", item.sub and 24 or 2, 0)
+    if item.p then
+        -- a player the words name: class, and how much is listed under them
+        local p, n = item.p, #item.p.loot
+        local mark = n == 0 and "|cff555555-|r  " or (search.shut[p.name] and "|cffffd100+|r  " or "|cffffd100-|r  ")
+        UI.RenderRow(row, mark .. "|c" .. ClassColor(p.cls) .. p.name .. "|r")
+        row.text:SetWidth(FOUND_ITEM)
+        local _, class = search.Class(p.cls)
+        row.from:SetText(("|cffbbbbbb%s|r%s%s"):format(class, class ~= "" and "   " or "",
+            n > 0 and ("|cffffffff%d|r drop%s"):format(n, n == 1 and "" or "s") or "|cff888888no loot|r"))
+        row.note:SetText(p.member and "" or "|cff888888not on a member list|r")
+        return
+    elseif item.head then
+        UI.RenderRow(row, ("|cffffd100%s|r  |cffbbbbbb%d|r"):format(item.head, item.n))
+        row.text:SetWidth(FOUND_ITEM)
+        row.from:SetText("")
+        row.note:SetText("")
+        return
+    end
     local e, run = item.e, item.run
     local label = NS.ItemLink(e)
     if (e.n or 1) > 1 then label = label .. " x" .. e.n end
     UI.RenderRow(row, label, ItemIcon(e.item) or "Interface\\Icons\\INV_Misc_QuestionMark")
-    row.text:SetWidth(FOUND_ITEM)
+    row.text:SetWidth(FOUND_ITEM - (item.sub and 22 or 0))
     -- the day (with its year when that isn't this one), the group under "All", where it dropped
     local day = date(date("%Y", item.t) == date("%Y", NS.Now()) and "%d %b" or "%d %b %Y", item.t)
     local g = NS.ViewAll() and NS.Group(run.group) or nil
     row.from:SetText(("|cffbbbbbb%s|r  %s%s, %s"):format(day, g and not g.pickup and ("|cffffd100" .. g.name .. "|r  ") or "",
         run.inst or "?", NS.SourceText(run, e)))
-    local how = ("|c%s%s|r  %s"):format(ClassColor(e.cls), e.to or "?", NS.HowText(e))
+    -- under its player the name is on the line above
+    local how = item.sub and NS.HowText(e) or ("|c%s%s|r  %s"):format(ClassColor(e.cls), e.to or "?", NS.HowText(e))
     if NS.IsOffSpec(e) and not how:lower():find("off spec", 1, true) then how = how .. "  |cff66a6ffoff spec|r" end
     if e.tag then how = how .. "  |cffffd100" .. NS.TAG[e.tag] .. "|r" end
     row.note:SetText(how)
@@ -1104,7 +1209,7 @@ function search.Set(text, quiet)
     text = strtrim(text or "")
     if text == search.text then return end
     search.text = text
-    if text == "" then search.at = nil end
+    if text == "" then search.at, search.shut = nil, {} end
     if not quiet then NS.RefreshHistory() end
 end
 
@@ -1118,16 +1223,44 @@ function search.Clear(quiet)
     search.Set("", quiet)
 end
 
--- Draws what the words find. runs: the sessions listed on the left.
+-- Draws what the words find. runs: the sessions listed on the left. Words
+-- that name players (a name, a class) list those players, each with their
+-- loot under them; the drops found any other way follow under "Other drops".
+-- With no player found it is the drops alone.
 function search.Fill(runs, all, view)
     local pane = search.pane
-    local rows, hidden = NS.SearchLoot(search.text, runs)
+    local found, hidden = NS.SearchLoot(search.text, runs)
+    local people = NS.SearchPeople(search.text, runs, all and NS.Groups() or { view })
+    local rows, drops = found, #found
+    if #people > 0 then
+        local under = {}
+        rows, drops = {}, 0
+        for _, p in ipairs(people) do
+            rows[#rows + 1] = { p = p }
+            drops = drops + #p.loot
+            for _, x in ipairs(p.loot) do
+                under[x.e] = true
+                if not search.shut[p.name] then rows[#rows + 1] = x end
+            end
+        end
+        local rest = {}
+        for _, row in ipairs(found) do
+            if not under[row.e] then rest[#rest + 1] = row end
+        end
+        if #rest > 0 then
+            rows[#rows + 1] = { head = "Other drops", n = #rest }
+            for _, row in ipairs(rest) do rows[#rows + 1] = row end
+            drops = drops + #rest
+        end
+    end
     pane.list.selected = nil
     for _, row in ipairs(rows) do
-        if row.e == search.at then pane.list.selected = row end
+        if row.e and row.e == search.at then pane.list.selected = row end
     end
     pane.list:SetData(rows)
-    pane.head:SetText(("|cffffffff%d|r drop%s found in %s%s"):format(#rows, #rows == 1 and "" or "s", all and "every group" or view.name,
+    pane.head:SetText(("%s|cffffffff%d|r drop%s found in %s%s"):format(
+        #people > 0 and ("|cffffffff%d|r player%s, "):format(#people, #people == 1 and "" or "s") or "",
+        drops, drops == 1 and "" or "s", all and "every group" or view.name,
         hidden > 0 and ("   |cff888888%d more hidden by Show quality or the ignore list|r"):format(hidden) or ""))
     pane.none:SetText(('Nothing found for "%s".'):format(search.text))
     pane.none:SetShown(#rows == 0)
@@ -1142,7 +1275,7 @@ function search.Build(body, runs)
     box:SetPoint("TOPLEFT", 356, -1)
     box:SetAutoFocus(false)
     box:SetMaxLetters(60)
-    box.hint = UI.Text(box, "item, slot, player or boss", "GameFontDisableSmall")
+    box.hint = UI.Text(box, "item, slot, player, class or boss", "GameFontDisableSmall")
     box.hint:SetPoint("LEFT", 2, 0)
     box:SetScript("OnTextChanged", function(self)
         self.hint:SetShown((self:GetText() or "") == "")
@@ -1158,7 +1291,8 @@ function search.Build(body, runs)
     box:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine("Search loot")
-        GameTooltip:AddLine("Finds drops by item, slot or type, player, class, boss or instance.", 1, 1, 1)
+        GameTooltip:AddLine("Finds drops by item, slot or type, boss or instance.", 1, 1, 1)
+        GameTooltip:AddLine("A name or class lists those players and their loot.", 1, 1, 1)
         GameTooltip:AddLine("Looks in the sessions listed under Show.", 1, 1, 1)
         GameTooltip:Show()
     end)
@@ -1174,6 +1308,16 @@ function search.Build(body, runs)
     pane.head = UI.Text(pane, "", "GameFontNormalSmall")
     pane.head:SetPoint("TOPLEFT", 4, -3)
     pane.list = UI.List(pane, 946, 20, 22, RenderFound, function(_, item, mouse)
+        if item.p then
+            -- a player's line folds their loot away, or lists it again
+            if mouse ~= "RightButton" and #item.p.loot > 0 then
+                search.shut[item.p.name] = (not search.shut[item.p.name]) or nil
+                NS.RefreshHistory()
+            end
+            return
+        elseif not item.e then
+            return
+        end
         if mouse == "RightButton" then
             NS.EntryMenu(item.run, item.e)
         elseif IsShiftKeyDown() then

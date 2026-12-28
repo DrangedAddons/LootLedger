@@ -9013,14 +9013,16 @@ end)()
     end
     local function Names(rows)
         local out = {}
-        for _, r in ipairs(rows) do out[#out + 1] = NS.ItemName(r.e) end
+        for _, r in ipairs(rows) do
+            out[#out + 1] = (r.e and NS.ItemName(r.e)) or (r.p and ("<" .. r.p.name .. ">")) or ("[" .. tostring(r.head) .. "]")
+        end
         return table.concat(out, ", ")
     end
     Check(st.box ~= nil and st.box:IsVisible() and not st.pane:IsShown() and not st.clear:IsShown() and st.box.hint:IsShown() and summary:IsShown(),
         "search: the Loot history tab has a search box, and nothing changes while it is empty")
     TIP = {}
     st.box:GetScript("OnEnter")(st.box)
-    Check(TIP[1] == "Search loot" and #TIP == 3, "search: the box has a tooltip (" .. table.concat(TIP, " | ") .. ")")
+    Check(TIP[1] == "Search loot" and #TIP == 4, "search: the box has a tooltip (" .. table.concat(TIP, " | ") .. ")")
     TIP = nil
 
     local rows = Type("thunder")
@@ -9105,8 +9107,9 @@ end)()
     Check(Finds("priest", cloak) and Finds("PRIEST cape", cloak) and Finds("priest boots"),
         "class: a drop is found by the class of who has it, with any other word")
     Check(Finds("paladin", sabatons) and Finds("paladin cara", sabatons), "class: a class the game has no name for goes by its own word")
-    Check(Finds("warrior", ring, token) and Finds("mage", blade, late) and Finds("mage thunder", blade),
+    Check(Finds("warrior", token) and Finds("mage", blade, late) and Finds("mage thunder", blade),
         "class: a class word finds what that class has and the tokens it can use (" .. Names(NS.SearchLoot("warrior", { a, b })) .. ")")
+    Check(Finds("bob", ring) and Finds("warrior ring"), "class: a disenchanted drop is nobody's loot: its holder's name finds it, their class doesn't")
     Check(select(2, NS.SearchLoot("mage", { a, b })) == 1, "class: what Show quality hides is counted for these too")
     do
         local wasFemale = LOCALIZED_CLASS_NAMES_FEMALE
@@ -9119,6 +9122,94 @@ end)()
         cloak.cls = "PRIEST"
     end
     Check(#Type("paladin dawn") == 1 and st.pane.list.data[1].e == sabatons, "class: typed in the box, it lists them (" .. Names(st.pane.list.data) .. ")")
+    -- words that name players list the players, their loot under each
+    do
+        NS.AddMember(g, "Ann One", "MAGE")
+        NS.AddMember(g, "Mia Nolan", "MAGE")
+        NS.AddMember(g, "Maybe Mage", "MAGE", true)
+        NS.SetViewGroup(g.id)
+        FlushTimers()
+        local function People(text, runs, groups)
+            local out = {}
+            for _, p in ipairs(NS.SearchPeople(text, runs, groups)) do out[#out + 1] = p.name .. ":" .. #p.loot end
+            return table.concat(out, ", ")
+        end
+        Check(People("mage", { a, b }, { g, g2 }) == "Ann One:1, Mia Nolan:0", "people: a class finds its players, one without loot too, no placeholder ("
+            .. People("mage", { a, b }, { g, g2 }) .. ")")
+        Check(People("ann", { a, b }, { g, g2 }) == "Ann One:1" and People("MIA mage", { a }, { g }) == "Mia Nolan:0" and People("mia priest", { a }, { g }) == ""
+            and People("", { a }, { g }) == "", "people: a name finds them, every word has to match the name or the class")
+        Check(People("priest", { a, b }, { g, g2 }) == "Zed Nobody:1" and People("war", { a, b }, {}) == "Dee Three:2",
+            "people: whoever has loot is a player, on a member list or not; a disenchanter isn't for what they were handed ("
+            .. People("war", { a, b }, {}) .. ")")
+        local rows = Type("mage")
+        Check(#rows == 3 and rows[1].p and rows[1].p.name == "Ann One" and rows[2].e == blade and rows[2].sub and rows[3].p and rows[3].p.name == "Mia Nolan",
+            "people: typed in the box, each player is a line with their loot under it (" .. Names(rows) .. ")")
+        Check(st.pane.head:GetText():find("|cffffffff2|r players, |cffffffff1|r drop found in Search Team", 1, true) and st.pane.head:GetText():find("1 more hidden", 1, true)
+            and not st.pane.none:IsShown(), "people: the line over it counts the players and the drops (" .. tostring(st.pane.head:GetText()) .. ")")
+        local r1, r2, r3 = st.pane.list.rows[1], st.pane.list.rows[2], st.pane.list.rows[3]
+        Check(r1.text:GetText():find("Ann One", 1, true) and r1.text:GetText():find(NS.ClassColor("MAGE"), 1, true) and r1.text:GetText():find("-", 1, true)
+            and r1.from:GetText():find("Mage", 1, true) and r1.from:GetText():find("|cffffffff1|r drop", 1, true) and r1.note:GetText() == "",
+            "people: a player's line has the name in the class colour, the class and how many drops (" .. tostring(r1.text:GetText()) .. " / " .. tostring(r1.from:GetText()) .. ")")
+        Check(r3.from:GetText():find("no loot", 1, true) and not r2.note:GetText():find("Ann One", 1, true) and r2.note:GetText():find("88", 1, true)
+            and r2.text:GetText():find("Thunder Blade", 1, true), "people: one without loot says so; a drop under its player doesn't repeat the name ("
+            .. tostring(r2.note:GetText()) .. ")")
+        TIP = {}
+        r1:GetScript("OnEnter")(r1)
+        Check(TIP[1] and TIP[1]:find("Ann One", 1, true) and TIP[2] == "Click to fold." and #TIP == 2, "people: a player's line has a tooltip (" .. table.concat(TIP, " | ") .. ")")
+        r1:Click("LeftButton")
+        FlushTimers()
+        rows = st.pane.list.data
+        TIP = {}
+        r1:GetScript("OnEnter")(r1)
+        Check(#rows == 2 and rows[2].p and rows[2].p.name == "Mia Nolan" and r1.text:GetText():find("+", 1, true) and TIP[2] == "Click to list the drops."
+            and st.pane.head:GetText():find("|cffffffff1|r drop found", 1, true), "people: clicking a player folds their loot away (" .. Names(rows) .. ")")
+        r1:Click("LeftButton")
+        st.pane.list.rows[3]:Click("LeftButton")
+        FlushTimers()
+        TIP = {}
+        st.pane.list.rows[3]:GetScript("OnEnter")(st.pane.list.rows[3])
+        Check(#st.pane.list.data == 3 and st.pane.list.data[2].e == blade and #TIP == 1, "people: and lists it again; one without loot has nothing to fold")
+        TIP = nil
+        st.pane.list.rows[2]:Click("LeftButton")
+        FlushTimers()
+        Check(select(2, NS.HistoryState()) == a and st.at == blade and st.pane.list.selected and st.pane.list.selected.e == blade and #st.pane.list.data == 3,
+            "people: clicking a drop under a player picks its session")
+        -- a drop the words find some other way: a token for mages a warrior holds
+        local spare = { item = 46008, link = Link(46008, "Corrupted Sandals of the Warden"), q = 4, to = "Bob Stonefist", cls = "WARRIOR", src = "trash", t = NOW - 20, how = "ml" }
+        a.loot[#a.loot + 1] = spare
+        NS.Changed()
+        FlushTimers()
+        rows = Type("mage")
+        Check(#rows == 5 and rows[3].p and rows[4].head == "Other drops" and rows[4].n == 1 and rows[5].e == spare and not rows[5].sub
+            and st.pane.head:GetText():find("|cffffffff2|r players, |cffffffff2|r drops found", 1, true),
+            "people: what is found any other way follows under Other drops (" .. Names(rows) .. ")")
+        Check(st.pane.list.rows[4].text:GetText():find("Other drops", 1, true) and st.pane.list.rows[5].note:GetText():find("Bob Stonefist", 1, true),
+            "people: its heading, and those lines name who has them")
+        st.pane.list.rows[4]:Click("LeftButton")
+        st.pane.list.rows[4]:GetScript("OnEnter")(st.pane.list.rows[4])
+        Check(#st.pane.list.data == 5, "people: the heading does nothing when clicked")
+        table.remove(a.loot)
+        NS.Changed()
+        FlushTimers()
+        rows = Type("ann")
+        Check(#rows == 2 and rows[1].p and rows[1].p.name == "Ann One" and rows[2].e == blade, "people: a name lists that player (" .. Names(rows) .. ")")
+        rows = Type("mage thunder")
+        Check(#rows == 1 and rows[1].e == blade and not rows[1].sub and st.pane.list.rows[1].note:GetText():find("Ann One", 1, true),
+            "people: with a word that names no player it is the drops alone (" .. Names(rows) .. ")")
+        rows = Type("bob")
+        Check(#rows == 1 and rows[1].e == ring, "people: a disenchanter is found as before, by what they were handed (" .. Names(rows) .. ")")
+        r1:Click("LeftButton")
+        Type("mage")
+        st.pane.list.rows[1]:Click("LeftButton")
+        FlushTimers()
+        Type("")
+        Check(next(st.shut) == nil and #Type("mage") == 3, "people: ending the search lists everybody's loot again")
+        NS.SetViewAll(true)
+        FlushTimers()
+        rows = Type("mia")
+        Check(#rows == 1 and rows[1].p.name == "Mia Nolan" and st.pane.head:GetText():find("|cffffffff1|r player, |cffffffff0|r drops found in every group", 1, true),
+            "people: under All it reads every group's members (" .. tostring(st.pane.head:GetText()) .. ")")
+    end
     Type("thunder")
     st.pane.list.rows[2]:Click("LeftButton")
     FlushTimers()
@@ -9146,7 +9237,8 @@ end)()
     NS.MoveToPlayer(a, pebble, "Zed Nobody")
     FlushTimers()
     rows = Type("zed")
-    Check(#rows == 2 and rows[1].e == cloak and rows[2].e == pebble, "search: and what changes in the log (" .. Names(rows) .. ")")
+    Check(#rows >= 3 and rows[1].p and rows[1].p.name == "Zed Nobody" and rows[2].e == cloak and rows[3].e == pebble and (rows[4] == nil or rows[4].p),
+        "search: and what changes in the log (" .. Names(rows) .. ")")
     db.minQuality = 2
 
     -- ending it

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.101.0
+
+/reload is enough.
+
+- **Search lists players.** Type a class or a player's name in the Loot history search and it lists those players, each on their own line with their loot under it. "mage" shows every mage.
+- A mage with no loot is listed too, marked "no loot". Players come from the group's member list, plus anyone who has loot in the sessions listed.
+- A player's line shows the class and how many drops. Click it to fold that player's loot away.
+- Drops the words find some other way (a tier token mages can use, an item with the word in its name) follow under "Other drops".
+- A word that names no player gives the plain list of drops as before: "mage cloak", "token warlock".
+- What was disenchanted is nobody's loot: the disenchanter's name still finds it, their class doesn't.
+
 ## 0.100.0
 
 /reload is enough.
