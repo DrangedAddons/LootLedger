@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.94.0
+
+/reload is enough.
+
+- **The layout shows who is around.** On the Groups tab, each filled slot of a group of five has a bar down its left edge in the colours of the member list's status column: green for in your group, dark green for in your group and disconnected, red for online and not in your group, grey for offline or not known. A placeholder's slot stays orange with no bar.
+- Hovering a slot says it in words ("Online, not in the group").
+- The bars follow the guild and friends lists and the group as they change, like the status column.
+- Compare groups has the same bars on both groups' slots.
+
 ## 0.93.0
 
 /reload is enough. Everyone who should see the same loot needs this version.

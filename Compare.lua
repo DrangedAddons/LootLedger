@@ -213,6 +213,8 @@ local function PlayerTip(owner, side, name)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     GameTooltip:AddLine(Colored(g, name))
     for _, line in ipairs(NS.RaidRoleLines(g, name)) do GameTooltip:AddLine(line, 1, 0.82, 0) end
+    local s = owner.statusKey and NS.STATUS[owner.statusKey]
+    if s then GameTooltip:AddLine(s[4], s[1], s[2], s[3]) end
     GameTooltip:AddLine("Drag to a slot or a bench, in either group.", 0.6, 0.6, 0.6)
     GameTooltip:AddLine("Ctrl-drag to the other group to copy.", 0.6, 0.6, 0.6)
     GameTooltip:AddLine("Click for more.", 0.6, 0.6, 0.6)
@@ -432,6 +434,7 @@ local function RefreshSide(side)
     local slots, at = NS.GroupSlots(g)
     local parties, dungeon = NS.PartyCount(g), NS.GroupKind(g) == "dungeon"
     local slotH = math.ceil(parties / 2) <= 3 and 20 or 16
+    local status = NS.GroupStatus(g)
     local ar, ag, ab = NS.AccentColor()
     side.benchDrop:SetColorTexture(ar, ag, ab, 0.18)
     local placed = 0
@@ -451,6 +454,7 @@ local function RefreshSide(side)
                     b.name = name
                     b.drop:SetColorTexture(ar, ag, ab, 0.3)
                     NS.HoldMark(b, NS.IsPlaceholder(g, name))
+                    NS.StatusMark(b, name and status[name])
                     if name then
                         filled = filled + 1
                         b.text:SetText(Colored(g, name))

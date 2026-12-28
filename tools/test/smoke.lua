@@ -7961,8 +7961,15 @@ end)()
     NS.AddMember(g, "Dunmar Vale")
     NS.AddMember(g, "Zed Nobody", "PRIEST")
     NS.AddMember(g, "Typo Name", nil, true)
+    for i, name in ipairs({ NS.Me(), "Bob Stonefist", "Mira Ashgrove", "Ivo Brandt", "Zed Nobody", "Typo Name" }) do NS.PlaceMember(g, name, i) end
     NS.ShowMembers(g)
     FlushTimers()
+    -- the status bar on a slot of the layout: its key, nil when there is none
+    local function Slot(n)
+        local _, _, _, _, _, more = NS.MembersState()
+        local b = more.slots[n]
+        return b and b.status and b.status:IsShown() and b.statusKey or nil
+    end
     local function State(name)
         local _, _, data, _, _, more = NS.MembersState()
         for i, r in ipairs(data) do
@@ -7974,12 +7981,25 @@ end)()
     Check(State("Ivo Brandt") == "|cff888888offline|r" and State("Dunmar Vale") == "|cff888888offline|r", "online: offline in the guild or on the friends list is grey")
     Check(State("Zed Nobody") == "|cff888888unknown|r", "online: somebody the game says nothing about is unknown, in grey")
     Check(State("Typo Name") == "|cffffa030placeholder|r", "online: a name typed by hand and not found yet is a placeholder, and says so")
+    Check(Slot(1) == "in" and Slot(2) == "in", "online: a slot of somebody in my group has a green bar (" .. tostring(Slot(2)) .. ")")
+    Check(Slot(3) == "on", "online: online and not in the group, a red one (" .. tostring(Slot(3)) .. ")")
+    Check(Slot(4) == "off" and Slot(5) == "unknown", "online: offline or not known, a grey one (" .. tostring(Slot(4)) .. ", " .. tostring(Slot(5)) .. ")")
+    do
+        local _, _, _, _, _, more = NS.MembersState()
+        Check(Slot(6) == nil and more.slots[6].holdMark:IsShown() and Slot(7) == nil, "online: a placeholder's slot is orange with no bar, an empty slot has none")
+        TIP = {}
+        more.slots[3]:GetScript("OnEnter")(more.slots[3])
+        Check(table.concat(TIP, " | "):find("Online, not in the group", 1, true), "online: a slot's tooltip says it in words (" .. table.concat(TIP, " | ") .. ")")
+        Check(NS.GroupStatus(g)["Mira Ashgrove"] == "on" and NS.GroupStatus(g)["Typo Name"] == "hold" and NS.GroupStatus(g)[NS.Me()] == "in",
+            "online: the same reading for a page without member rows")
+    end
 
     -- somebody in the group drops out of the game
     UnitIsConnected = function(unit) return unit ~= "party1" end
     FireEvent("UNIT_CONNECTION", "party1", false)
     FlushTimers()
     Check(State("Bob Stonefist") == "|cff40ff40offline|r" and State(NS.Me()) == "|cff40ff40online|r", "online: a group member who disconnects reads offline, still green")
+    Check(Slot(2) == "away" and Slot(1) == "in", "online: and their slot's bar goes dark green (" .. tostring(Slot(2)) .. ")")
     UnitIsConnected = nil
 
     -- the guild list answers with somebody back online
@@ -7987,6 +8007,32 @@ end)()
     FireEvent("GUILD_ROSTER_UPDATE")
     FlushTimers()
     Check(State("Ivo Brandt") == "|cffff4040online|r" and State("Bob Stonefist") == "|cff40ff40online|r", "online: a fresh guild list repaints it")
+    Check(Slot(4) == "on" and Slot(2) == "in", "online: the slots' bars with it (" .. tostring(Slot(4)) .. ")")
+    -- the compare view's slots carry the same bars
+    do
+        local g2 = NS.NewGroup("Online Other")
+        NS.AddMember(g2, "Mira Ashgrove", "MAGE")
+        NS.AddMember(g2, "Dunmar Vale")
+        NS.PlaceMember(g2, "Mira Ashgrove", 1)
+        NS.PlaceMember(g2, "Dunmar Vale", 2)
+        NS.ShowCompare(g, g2)
+        FlushTimers()
+        local _, sides = NS.CompareState()
+        local L, R = sides[1], sides[2]
+        Check(L.slots[1].statusKey == "in" and L.slots[4].statusKey == "on" and L.slots[1].status:IsShown()
+            and R.slots[1].statusKey == "on" and R.slots[2].statusKey == "off" and not (R.slots[3].status and R.slots[3].status:IsShown()),
+            "online: Compare groups has the bars on both groups' slots (" .. tostring(L.slots[4].statusKey) .. ", " .. tostring(R.slots[2].statusKey) .. ")")
+        TIP = {}
+        R.slots[2]:GetScript("OnEnter")(R.slots[2])
+        Check(table.concat(TIP, " | "):find("Offline", 1, true), "online: and its tooltip says it (" .. table.concat(TIP, " | ") .. ")")
+        GUILD[3][2] = false
+        FireEvent("GUILD_ROSTER_UPDATE")
+        FlushTimers()
+        Check(L.slots[4].statusKey == "off", "online: a fresh guild list repaints the compare view too (" .. tostring(L.slots[4].statusKey) .. ")")
+        NS.CloseCompare()
+        NS.DeleteGroup(g2.id)
+        FlushTimers()
+    end
     GUILD[3][2] = false
 
     RAID, GROUPED, UNITS.party1, UnitIsConnected = wasRaid, wasGrouped, wasParty1, wasConnected

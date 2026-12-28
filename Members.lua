@@ -481,6 +481,55 @@ local function SetOnline(rows)
     end
 end
 
+-- Where a member stands right now: "in" (in my group), "away" (in it and
+-- disconnected), "hold" (a placeholder), "on" (online, not in my group),
+-- "off", or "unknown" when the game says nothing about them. item: a row
+-- that SetOnline has been over.
+function NS.StatusKey(item)
+    if item.here or item.me then return item.online == false and "away" or "in" end
+    if item.unsure then return "hold" end
+    if item.online then return "on" end
+    if item.online == false then return "off" end
+    return "unknown"
+end
+
+-- The colours of the member list's status column, and the words for a tooltip.
+NS.STATUS = {
+    ["in"] = { 0.25, 1, 0.25, "In the group, online" },
+    away = { 0.12, 0.45, 0.12, "In the group, offline" },
+    on = { 1, 0.25, 0.25, "Online, not in the group" },
+    off = { 0.53, 0.53, 0.53, "Offline" },
+    unknown = { 0.53, 0.53, 0.53, "Online or not: not known" },
+}
+
+-- name -> status key for a group's members, for a page with no member rows of
+-- its own (the compare view).
+function NS.GroupStatus(g)
+    local here, me, rows, out = NS.ReadRoster(), NS.Me(), {}, {}
+    for _, name in ipairs(NS.MemberNames(g)) do
+        rows[#rows + 1] = { name = name, here = here[name] ~= nil, me = name == me, unsure = g.unsure and g.unsure[name] or nil }
+    end
+    SetOnline(rows)
+    for _, r in ipairs(rows) do out[r.name] = NS.StatusKey(r) end
+    return out
+end
+
+-- The bar down the left edge of a layout slot, in the status colour. None on
+-- an empty slot or a placeholder's (that one is filled orange already).
+function NS.StatusMark(b, key)
+    local s = key and NS.STATUS[key]
+    if not b.status then
+        if not s then return end
+        b.status = b:CreateTexture(nil, "ARTWORK")
+        b.status:SetWidth(3)
+        b.status:SetPoint("TOPLEFT", 0, -2)
+        b.status:SetPoint("BOTTOMLEFT", 0, 2)
+    end
+    b.statusKey = s and key or nil
+    if s then b.status:SetColorTexture(s[1], s[2], s[3], 1) end
+    b.status:SetShown(s and true or false)
+end
+
 local function ClassWord(token)
     if not token then return nil end
     return (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[token])
@@ -1342,6 +1391,8 @@ local function SlotButton(box, i)
         end
         PlayerTip(self, m.name, m.cls, function()
             for _, line in ipairs(shown and NS.RaidRoleLines(shown, m.name) or {}) do GameTooltip:AddLine(line, 1, 0.82, 0) end
+            local s = NS.STATUS[NS.StatusKey(m)]
+            if s then GameTooltip:AddLine(s[4], s[1], s[2], s[3]) end
             GameTooltip:AddLine("Drag onto another slot to swap, onto the list to bench", 0.6, 0.6, 0.6)
             GameTooltip:AddLine("Click to set the spec, right-click for more", 0.6, 0.6, 0.6)
         end)
@@ -1595,6 +1646,7 @@ local function RefreshLayout(rows)
                     b.name = m and name or nil
                     b.drop:SetColorTexture(ar, ag, ab, 0.3)
                     NS.HoldMark(b, m and m.unsure)
+                    NS.StatusMark(b, m and NS.StatusKey(m))
                     if m then
                         filled = filled + 1
                         b.text:SetText("|c" .. NS.ClassColor(m.cls) .. name .. "|r")
@@ -2273,6 +2325,14 @@ function NS.RefreshOnline()
         if editor:IsVisible() then
             SetOnline(list.data)
             list:Update()
+            for _, box in ipairs(boxes) do
+                for _, b in ipairs(box.slots) do
+                    local m = b.name and byName[b.name]
+                    NS.StatusMark(b, m and NS.StatusKey(m))
+                end
+            end
+        elseif NS.CompareShown and NS.CompareShown() then
+            NS.RefreshCompare()
         end
         RefreshSuggestions()
     end)
