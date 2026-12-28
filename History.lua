@@ -1009,10 +1009,21 @@ local function Bare(text)
     return (tostring(text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
 end
 
+-- A class by the names the game writes it with ("WARLOCK" > "Warlock"; both
+-- forms where a language has two), for the search. "" for none.
+function search.Class(cls)
+    if type(cls) ~= "string" or cls == "" then return "" end
+    local male = type(LOCALIZED_CLASS_NAMES_MALE) == "table" and LOCALIZED_CLASS_NAMES_MALE[cls]
+    local female = type(LOCALIZED_CLASS_NAMES_FEMALE) == "table" and LOCALIZED_CLASS_NAMES_FEMALE[cls]
+    local text = type(male) == "string" and male or cls
+    if type(female) == "string" and female ~= male then text = text .. " " .. female end
+    return text
+end
+
 -- Finds drops. text: words, in any order and any case; a drop is found when
 -- each is part of its item's name, what the item is (its slot, kind and type:
--- NS.ItemKindText), who has it, its instance or boss, how it was given, its
--- marks or its group's name. runs: the sessions to look in.
+-- NS.ItemKindText), who has it or their class, its instance or boss, how it
+-- was given, its marks or its group's name. runs: the sessions to look in.
 -- Returns the rows, newest first, and how many more were found that Show
 -- quality or the ignore list hides.
 function NS.SearchLoot(text, runs)
@@ -1025,7 +1036,7 @@ function NS.SearchLoot(text, runs)
             local g = NS.Group(run.group)
             local head = "\n" .. (run.inst or "") .. "\n" .. (g and g.name or "")
             for _, e in ipairs(run.loot) do
-                local hay = (NS.ItemName(e) .. "\n" .. (e.to or "") .. "\n" .. Bare(NS.SourceText(run, e)) .. "\n" .. Bare(NS.HowText(e))
+                local hay = (NS.ItemName(e) .. "\n" .. (e.to or "") .. "\n" .. search.Class(e.cls) .. "\n" .. Bare(NS.SourceText(run, e)) .. "\n" .. Bare(NS.HowText(e))
                     .. "\n" .. (e.tag and NS.TAG[e.tag] or "") .. "\n" .. (NS.IsOffSpec(e) and "off spec" or "") .. head):lower()
                     .. "\n" .. NS.ItemKindText(e.item)
                 local hit = true
@@ -1147,7 +1158,7 @@ function search.Build(body, runs)
     box:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine("Search loot")
-        GameTooltip:AddLine("Finds drops by item, slot or type, player, boss or instance.", 1, 1, 1)
+        GameTooltip:AddLine("Finds drops by item, slot or type, player, class, boss or instance.", 1, 1, 1)
         GameTooltip:AddLine("Looks in the sessions listed under Show.", 1, 1, 1)
         GameTooltip:Show()
     end)

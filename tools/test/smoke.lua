@@ -9101,6 +9101,24 @@ end)()
         Check(ok and type(text) == "string" and not text:find("token", 1, true), "token: no tooltip to read is no error (" .. tostring(text) .. ")")
     end
     Check(#Type("token") >= 2 and st.pane.list.data[1].e == token, "token: typed in the box, it lists them (" .. Names(st.pane.list.data) .. ")")
+    -- by the class of who has it
+    Check(Finds("priest", cloak) and Finds("PRIEST cape", cloak) and Finds("priest boots"),
+        "class: a drop is found by the class of who has it, with any other word")
+    Check(Finds("paladin", sabatons) and Finds("paladin cara", sabatons), "class: a class the game has no name for goes by its own word")
+    Check(Finds("warrior", ring, token) and Finds("mage", blade, late) and Finds("mage thunder", blade),
+        "class: a class word finds what that class has and the tokens it can use (" .. Names(NS.SearchLoot("warrior", { a, b })) .. ")")
+    Check(select(2, NS.SearchLoot("mage", { a, b })) == 1, "class: what Show quality hides is counted for these too")
+    do
+        local wasFemale = LOCALIZED_CLASS_NAMES_FEMALE
+        LOCALIZED_CLASS_NAMES_FEMALE = { PRIEST = "Priestess", MAGE = "Mage" }
+        Check(Finds("priestess", cloak) and Finds("priest", cloak) and Finds("mage", blade, late), "class: by either form of its name, where the game has two")
+        LOCALIZED_CLASS_NAMES_FEMALE = wasFemale
+        cloak.cls = nil
+        local ok, rows = pcall(NS.SearchLoot, "priest", { a, b })
+        Check(ok and #rows == 0 and Finds("zed", cloak), "class: a drop with no class saved is found by the rest, without an error")
+        cloak.cls = "PRIEST"
+    end
+    Check(#Type("paladin dawn") == 1 and st.pane.list.data[1].e == sabatons, "class: typed in the box, it lists them (" .. Names(st.pane.list.data) .. ")")
     Type("thunder")
     st.pane.list.rows[2]:Click("LeftButton")
     FlushTimers()

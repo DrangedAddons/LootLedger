@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.100.0
+
+/reload is enough.
+
+- **Search by class.** Type a class in the Loot history search to list what players of that class have: "warlock", "priest".
+- It works with the other words: "mage cloak", "warrior molten core", "priest off spec".
+- A class word still finds the tier tokens that class can use, so "warlock" lists both. "token warlock" lists the tokens alone.
+- The class is the one saved with the drop, the same one that colours the player's name in the list. A drop the loot master is still holding counts under the loot master's class.
+
 ## 0.99.0
 
 /reload is enough.
