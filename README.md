@@ -39,7 +39,7 @@ Keeps a record of who got which drop in dungeons and raids on WoW Forever, and t
 - **Running a raid group:** on the Groups tab, Invite all invites the players placed in its layout (the bench and placeholders are left out; everyone on the list when nobody is placed) and starts the group's run. Start group run does the same without inviting (`/ll start Name`). End group run or `/ll stop` goes back to pick-up runs; so does leaving the group.
 - Set the disenchanter and trash holder at the bottom of the Groups tab (the disenchanter is also in each member's spec menu), or with `/ll de Name` and `/ll bank Name` (or target the player and type `/ll de`).
 - Right-click a drop to mark it as disenchanted or delete it.
-- **Search** on the Loot history tab finds drops by item, slot ("back", "cape", "boots") or type, player, boss or instance, across every session listed under Show.
+- **Search** on the Loot history tab finds drops by item, slot ("back", "cape", "boots") or type, player, boss or instance, across every session listed under Show. "token" lists the tier tokens.
 - `/ll sync` sends the evening's loot decisions to the group again if you are the master looter, and asks for them if you are not. The Settings tab has a box to turn syncing off.
 - A drop under the wrong boss? Right-click it and choose "Move to boss", then pick the boss it came from, or Trash.
 - A drop under the wrong player, or traded on afterwards? Right-click it and choose "Move to player", then pick who has it.

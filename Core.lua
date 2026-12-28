@@ -1375,9 +1375,59 @@ local SLOT_WORDS = {
     INVTYPE_RANGED = "ranged", INVTYPE_RANGEDRIGHT = "ranged", INVTYPE_THROWN = "ranged thrown", INVTYPE_RELIC = "relic",
 }
 
+-- The left-hand lines of an item's tooltip, as text; {} while the game has none.
+local kindTip
+local function ItemTipLines(id)
+    local out = {}
+    if C_TooltipInfo and C_TooltipInfo.GetItemByID then
+        local ok, data = pcall(C_TooltipInfo.GetItemByID, id)
+        if ok and type(data) == "table" and type(data.lines) == "table" then
+            for _, line in ipairs(data.lines) do
+                local text = type(line) == "table" and Plain(line.leftText)
+                if type(text) == "string" then out[#out + 1] = text end
+            end
+            if #out > 0 then return out end
+        end
+    end
+    pcall(function()
+        kindTip = kindTip or CreateFrame("GameTooltip", "LootLedgerKindTip", nil, "GameTooltipTemplate")
+        kindTip:SetOwner(UIParent, "ANCHOR_NONE")
+        kindTip:ClearLines()
+        kindTip:SetHyperlink("item:" .. id)
+        for i = 1, tonumber(kindTip:NumLines()) or 0 do
+            local fs = _G["LootLedgerKindTipTextLeft" .. i]
+            local text = fs and Plain(fs:GetText())
+            if type(text) == "string" then out[#out + 1] = text end
+        end
+    end)
+    return out
+end
+
+-- The classes an item is for, as its tooltip's "Classes: ..." line names them;
+-- nil for an item without that line. loaded: whether the game had the tooltip.
+local function ItemClasses(id)
+    local fmt = rawget(_G, "ITEM_CLASSES_ALLOWED")
+    local head, tail
+    if type(fmt) == "string" then head, tail = fmt:match("^(.-)%%s(.*)$") end
+    local lines = ItemTipLines(id)
+    local loaded = #lines >= 2 and ItemInfo(id) ~= nil
+    if not head or head == "" then return nil, loaded end
+    for _, line in ipairs(lines) do
+        line = line:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        if line:sub(1, #head) == head and (tail == "" or line:sub(-#tail) == tail) then
+            return line:sub(#head + 1, #line - #tail), true
+        end
+    end
+    return nil, loaded
+end
+
 -- What an item is, in small letters, for the search: the slot it goes in under
 -- every name above, its kind and its type. "" for one the game can't place. An
 -- item keeps these, so the game is asked once for each.
+-- A token: an item of the game's Miscellaneous type that only some classes can
+-- use (a "Classes:" line in its tooltip), as the pieces handed in for tier
+-- armour are. It is found by "token" and "tier", and by those classes' names.
+-- Until the game has the item's tooltip, nothing is kept and it is asked again.
 local itemKind = {}
 function NS.ItemKindText(id)
     if not id then return "" end
@@ -1397,8 +1447,18 @@ function NS.ItemKindText(id)
     if type(kind) == "string" then parts[#parts + 1] = kind end
     -- the game's word for these is "Staves"
     if class == 2 and subclass == 10 then parts[#parts + 1] = "staff" end
-    itemKind[id] = table.concat(parts, "\n"):lower()
-    return itemKind[id]
+    local settled = true
+    if class == 15 then
+        local classes, loaded = ItemClasses(id)
+        if classes then
+            parts[#parts + 1] = "token tier teir"
+            parts[#parts + 1] = classes
+        end
+        settled = loaded
+    end
+    local text = table.concat(parts, "\n"):lower()
+    if settled then itemKind[id] = text end
+    return text
 end
 
 -- Recipes, patterns, plans and the like (item class 9).

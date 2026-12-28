@@ -8963,7 +8963,28 @@ end)()
     local b = NS.NewRun({ group = g2.id, inst = "Blackwing Lair", kind = "raid" })
     local cloak = { item = 46004, link = Link(46004, "Thunder Cloak"), q = 4, n = 2, to = "Zed Nobody", cls = "PRIEST", src = "trash", t = NOW - 5, how = "ml" }
     local sabatons = { item = 46005, link = Link(46005, "Sabatons of Dawn"), q = 4, to = "Cara Two", cls = "PALADIN", src = "trash", t = NOW - 300, how = "ml" }
-    b.loot[1], b.loot[2] = cloak, sabatons
+    local token = { item = 46006, link = Link(46006, "Corrupted Helm of the Harbinger"), q = 4, to = "Dee Three", cls = "WARLOCK", src = "trash", t = NOW - 400, how = "ml" }
+    local box = { item = 46007, link = Link(46007, "Strange Box"), q = 4, to = "Dee Three", cls = "WARLOCK", src = "trash", t = NOW - 450, how = "ml" }
+    local late = { item = 46008, link = Link(46008, "Corrupted Sandals of the Warden"), q = 4, to = "Eli Four", cls = "HUNTER", src = "trash", t = NOW - 500, how = "ml" }
+    b.loot[1], b.loot[2], b.loot[3], b.loot[4], b.loot[5] = cloak, sabatons, token, box, late
+    -- the tooltips the game has for the last three; the third only later
+    local wasTip, wasAllowed, wasInfo = C_TooltipInfo, ITEM_CLASSES_ALLOWED, GetItemInfo
+    ITEM_CLASSES_ALLOWED = "Classes: %s"
+    local TIP_OF = {
+        [46006] = { "Corrupted Helm of the Harbinger", "Binds when picked up", "|cffff2020Classes: Warrior, Shaman, Warlock|r", "Requires Level 60" },
+        [46007] = { "Strange Box", "Binds when picked up" },
+        [46008] = { "Corrupted Sandals of the Warden", "Binds when picked up", "Classes: Hunter, Mage, Druid" },
+    }
+    local LOADED = { [46006] = true, [46007] = true }
+    C_TooltipInfo = { GetItemByID = function(id)
+        local out = { lines = {} }
+        for _, text in ipairs(LOADED[id] and TIP_OF[id] or {}) do out.lines[#out.lines + 1] = { leftText = text } end
+        return out
+    end }
+    GetItemInfo = function(id)
+        if TIP_OF[id] then return LOADED[id] and TIP_OF[id][1] or nil end
+        return wasInfo(id)
+    end
     -- what the game says each of them is
     local wasInstant, wasCloak, wasFeet, wasFinger, was2H = GetItemInfoInstant, INVTYPE_CLOAK, INVTYPE_FEET, INVTYPE_FINGER, INVTYPE_2HWEAPON
     INVTYPE_CLOAK, INVTYPE_FEET, INVTYPE_FINGER, INVTYPE_2HWEAPON = "Back", "Feet", "Finger", "Two-Hand"
@@ -8971,6 +8992,8 @@ end)()
         [46001] = { "Weapon", "Staves", "INVTYPE_2HWEAPON", 2, 10 }, [46002] = { "Armor", "Miscellaneous", "INVTYPE_FINGER", 4, 0 },
         [46003] = { "Trade Goods", "Enchanting", "", 7, 12 }, [46004] = { "Armor", "Cloth", "INVTYPE_CLOAK", 4, 1 },
         [46005] = { "Armor", "Plate", "INVTYPE_FEET", 4, 4 },
+        [46006] = { "Miscellaneous", "Junk", "", 15, 0 }, [46007] = { "Miscellaneous", "Junk", "", 15, 0 },
+        [46008] = { "Miscellaneous", "Junk", "", 15, 0 }, [46009] = { "Miscellaneous", "Junk", "", 15, 0 },
     }
     GetItemInfoInstant = function(id)
         local x = IS[id]
@@ -9060,6 +9083,24 @@ end)()
         Check(NS.ItemKindText(46999) == "", "kind: an item the game can't place has none, without an error")
         GetItemInfoInstant = wasGet
     end
+    -- tier tokens: Miscellaneous items only some classes can use
+    Check(Finds("token", token) and Finds("tier", token) and Finds("teir", token) and Finds("TOKEN helm", token),
+        "token: a Miscellaneous item with a Classes line is found by token and tier (" .. NS.ItemKindText(46006):gsub("\n", " / ") .. ")")
+    Check(Finds("token warlock", token) and Finds("token dee", token) and Finds("token druid") and Finds("token priest"),
+        "token: and by the classes it is for")
+    Check(not NS.ItemKindText(46007):find("token", 1, true) and Finds("junk", token, box, late) and Finds("miscellaneous box", box),
+        "token: a Miscellaneous item for every class is no token (" .. NS.ItemKindText(46007):gsub("\n", " / ") .. ")")
+    LOADED[46008] = true
+    Check(Finds("token", token, late) and Finds("token druid", late) and NS.ItemKindText(46008):find("hunter, mage, druid", 1, true),
+        "token: one the game had no tooltip for yet is found once it has")
+    do
+        local wasTips = C_TooltipInfo
+        C_TooltipInfo = nil
+        local ok, text = pcall(NS.ItemKindText, 46009)
+        C_TooltipInfo = wasTips
+        Check(ok and type(text) == "string" and not text:find("token", 1, true), "token: no tooltip to read is no error (" .. tostring(text) .. ")")
+    end
+    Check(#Type("token") >= 2 and st.pane.list.data[1].e == token, "token: typed in the box, it lists them (" .. Names(st.pane.list.data) .. ")")
     Type("thunder")
     st.pane.list.rows[2]:Click("LeftButton")
     FlushTimers()
@@ -9121,6 +9162,7 @@ end)()
     NS.DeleteGroup(g.id)
     NS.DeleteGroup(g2.id)
     GetItemInfoInstant, INVTYPE_CLOAK, INVTYPE_FEET, INVTYPE_FINGER, INVTYPE_2HWEAPON = wasInstant, wasCloak, wasFeet, wasFinger, was2H
+    C_TooltipInfo, ITEM_CLASSES_ALLOWED, GetItemInfo = wasTip, wasAllowed, wasInfo
     db.minQuality, db.view = wasQuality, wasView
     if wasAll then NS.SetViewAll(true) else NS.SetViewGroup(wasGroup.id) end
     NS.Changed()

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.99.0
+
+/reload is enough.
+
+- **Search finds tier tokens.** Type "token" or "tier" in the Loot history search to list the tokens that dropped, such as Corrupted Helm of the Harbinger.
+- **By class too:** a token is also found by the classes it is for, so "token warlock" lists the tokens a warlock can use.
+- What counts as a token: an item the game files under Miscellaneous that only some classes can use (the "Classes:" line in its tooltip). Nothing is listed by hand, so later raids' tokens are found the same way.
+
 ## 0.98.0
 
 /reload is enough.
