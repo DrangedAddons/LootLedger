@@ -843,6 +843,9 @@ end
 -- number of this group's sessions, the groups counted along, and what was
 -- sent to be disenchanted. A player taken off the member list (former) is
 -- still a row while they have a session or a drop in what is shown.
+-- What the master looter holds to be handed out (NS.IsHeld) is nobody's loot
+-- either: it is in no row and comes back last, as { held = true, loot =
+-- { e, run } }, oldest first.
 function NS.PhaseSummary(g, index)
     local by, out = {}, {}
     local function Person(name, cls, member)
@@ -858,6 +861,7 @@ function NS.PhaseSummary(g, index)
         return p
     end
     local sent = { sent = true, de = 0, mats = 0, loot = {} }
+    local held = { held = true, loot = {} }
     local function Count(p, e, run, og)
         if e.tag == "de" then
             local x = { e = e, run = run, group = og }
@@ -897,7 +901,11 @@ function NS.PhaseSummary(g, index)
     for _, run in ipairs(runs) do
         for _, e in ipairs(run.loot) do
             -- a disenchanted drop doesn't make its holder somebody who got something
-            if NS.Shown(e) then Count(e.tag ~= "de" and Person(e.to or "?", e.cls) or nil, e, run) end
+            if NS.Shown(e) and NS.IsHeld(e) then
+                held.loot[#held.loot + 1] = { e = e, run = run }
+            elseif NS.Shown(e) then
+                Count(e.tag ~= "de" and Person(e.to or "?", e.cls) or nil, e, run)
+            end
         end
     end
     -- sessions each listed player was at
@@ -923,7 +931,7 @@ function NS.PhaseSummary(g, index)
             if og and (not from or run.start >= from) and (not to or run.start < to) then
                 for _, e in ipairs(run.loot) do
                     local p = e.to and by[e.to]
-                    if p and NS.Shown(e) then Count(p, e, run, og) end
+                    if p and NS.Shown(e) and not NS.IsHeld(e) then Count(p, e, run, og) end
                 end
             end
         end
@@ -945,7 +953,7 @@ function NS.PhaseSummary(g, index)
         if a.kept ~= b.kept then return a.kept > b.kept end
         return a.name:lower() < b.name:lower()
     end)
-    return out, #runs, others, sent
+    return out, #runs, others, sent, held
 end
 
 ---------------------------------------------------------
@@ -967,7 +975,7 @@ local function BuildPhaseLoot()
         local phases = NS.Phases(g)
         for _, run in ipairs(NS.PhaseRuns(g, #phases)) do
             for _, e in ipairs(run.loot) do
-                if e.to and e.tag ~= "de" and e.tag ~= "bank" and NS.Shown(e) then
+                if e.to and e.tag ~= "de" and e.tag ~= "bank" and not NS.IsHeld(e) and NS.Shown(e) then
                     local mine = by[e.to]
                     if not mine then
                         mine = { at = {} }

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.102.0
+
+/reload is enough. Everybody in the raid who runs LootLedger should update: an older version doesn't know about unassigned loot.
+
+- **Unassigned loot.** What the master looter takes from a boss is no longer written down as the master looter's own loot. It is "Unassigned" until it is handed out, and it is in nobody's loot count.
+- **Where it shows:** an Unassigned line under the players in the group summary and in a session's grid, over Disenchanted. Click the summary's line to list the drops, each with who is holding it.
+- **It becomes somebody's loot** when the loot master names a winner on the Loot master list (a roll, Give, or the loot master keeping it), when a Gargul award names somebody, or when it is moved to a player from the drop's menu. Taking a decision back makes it unassigned again.
+- **By hand:** a drop's right-click menu has "Mark as unassigned" and, for an unassigned drop, "Mark as <holder>'s loot".
+- **Between ledgers:** the other players' ledgers show the same drops as unassigned, and follow the loot master's decisions as before.
+- **Items already waiting** on your Loot master list are marked unassigned the first time each character logs in with this version.
+- Search: "unassigned" lists these drops. They aren't under the holder when you search a name or class.
+- The spreadsheet has them as "Unassigned", in a block of their own.
+
 ## 0.101.0
 
 /reload is enough.

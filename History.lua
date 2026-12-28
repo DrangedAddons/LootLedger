@@ -538,6 +538,7 @@ function NS.MoveToPlayer(run, e, name)
         end
     end
     e.to, e.cls = name, class or nil
+    e.held = nil -- given to somebody: no longer waiting to be handed out
     e.tag = NS.TagFor(run, e)
     -- one the loot master still has on the list to hand out (Rolls.lua)
     if NS.RollMoved then NS.RollMoved(e, name) end
@@ -551,6 +552,10 @@ function NS.EntryMenu(run, e)
         { value = "bank", label = e.tag == "bank" and "Not held by the trash holder" or "Mark as held by the trash holder" },
         { value = "spec", label = NS.IsOffSpec(e) and "Mark as main spec" or "Mark as off spec" },
     }
+    -- waiting with whoever has it to be handed out, or theirs
+    if e.tag == nil and e.to then
+        items[#items + 1] = { value = "held", label = NS.IsHeld(e) and ("Mark as " .. e.to .. "'s loot") or "Mark as unassigned" }
+    end
     -- only with somewhere to move it: a session with no kill has its trash alone
     if not run.draft and #(run.bosses or {}) > 0 then
         items[#items + 1] = { value = "move", label = "Move to boss" }
@@ -593,6 +598,8 @@ function NS.EntryMenu(run, e)
             NS.SetIgnored(e.item, true, NS.ItemName(e))
             NS.Print(NS.ItemLink(e) .. " is ignored from now on: still recorded, never shown. Settings lists the ignored items.")
             return
+        elseif v == "held" then
+            e.held = (not NS.IsHeld(e)) or nil
         elseif v == "de" or v == "bank" then
             e.tag = (e.tag ~= v) and v or nil
         elseif v == "delete" then
@@ -879,7 +886,11 @@ function NS.EntryTip(owner, run, e, stack)
     -- and over it, what LootLedger knows of this drop
     local lines = {}
     local function Add(left, right, r, g, b) lines[#lines + 1] = { left, right, r, g, b } end
-    Add(("|c%s%s|r: %s"):format(ClassColor(e.cls), e.to or "?", NS.HowText(e)))
+    if NS.IsHeld(e) then
+        Add(("Unassigned: held by |c%s%s|r"):format(ClassColor(e.cls), e.to or "?"))
+    else
+        Add(("|c%s%s|r: %s"):format(ClassColor(e.cls), e.to or "?", NS.HowText(e)))
+    end
     local drops = stack and #stack.list or 1
     if drops > 1 then
         local count = stack.n == drops and (drops .. " drops") or ("%d in %d drops"):format(stack.n, drops)
@@ -1029,8 +1040,9 @@ end
 -- when each is part of their name or their class. groups: the raid groups
 -- whose member lists are read (a placeholder is no player, as in the summary);
 -- runs: the sessions whose loot is theirs. Whoever has loot in those sessions
--- is a player too, on a member list or not. What was disenchanted is nobody's
--- loot, and what Show quality or the ignore list hides is left out.
+-- is a player too, on a member list or not. What was disenchanted, or is held
+-- by the master looter to be handed out, is nobody's loot, and what Show
+-- quality or the ignore list hides is left out.
 -- Returns { name, cls, member, loot = { { e, run, t, sub = true } } }, by
 -- name, each one's loot newest first.
 function NS.SearchPeople(text, runs, groups)
@@ -1059,7 +1071,7 @@ function NS.SearchPeople(text, runs, groups)
     for _, run in ipairs(runs) do
         if not run.draft and run.loot then
             for _, e in ipairs(run.loot) do
-                if e.to and e.tag ~= "de" and NS.Shown(e) then
+                if e.to and e.tag ~= "de" and not NS.IsHeld(e) and NS.Shown(e) then
                     local p = Person(e.to, e.cls)
                     count = count + 1
                     p.loot[#p.loot + 1] = { e = e, run = run, t = e.t or run.start or 0, at = count, sub = true }
@@ -1110,7 +1122,7 @@ function NS.SearchLoot(text, runs)
             local g = NS.Group(run.group)
             local head = "\n" .. (run.inst or "") .. "\n" .. (g and g.name or "")
             for _, e in ipairs(run.loot) do
-                local hay = (NS.ItemName(e) .. "\n" .. (e.to or "") .. "\n" .. search.Class(e.tag ~= "de" and e.cls or nil) .. "\n" .. Bare(NS.SourceText(run, e)) .. "\n" .. Bare(NS.HowText(e))
+                local hay = (NS.ItemName(e) .. "\n" .. (e.to or "") .. "\n" .. search.Class((e.tag ~= "de" and not NS.IsHeld(e)) and e.cls or nil) .. "\n" .. Bare(NS.SourceText(run, e)) .. "\n" .. Bare(NS.HowText(e))
                     .. "\n" .. (e.tag and NS.TAG[e.tag] or "") .. "\n" .. (NS.IsOffSpec(e) and "off spec" or "") .. head):lower()
                     .. "\n" .. NS.ItemKindText(e.item)
                 local hit = true

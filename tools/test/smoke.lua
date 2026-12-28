@@ -994,13 +994,14 @@ local moves = 0
 for _, item in ipairs(menu.data) do
     if tostring(item.label):find("Move to", 1, true) or item.value == "trash" or type(item.value) == "number" then moves = moves + 1 end
 end
-Check(menu and menu:IsShown() and #menu.data == 9 and menu.data[1].value == "de" and menu.data[2].value == "bank"
-    and menu.data[3].value == "spec" and menu.data[3].label == "Mark as off spec" and menu.data[4].value == "move"
-    and menu.data[4].label == "Move to boss" and menu.data[5].value == "who" and menu.data[5].label == "Move to player"
-    and menu.data[6].value == "pool" and menu.data[6].label == "Put back on the Loot master list"
-    and menu.data[7].value == "roll" and menu.data[7].label == "Re-roll this item"
-    and menu.data[8].value == "ignore" and menu.data[9].value == "delete" and moves == 2,
-    "right-click opens the drop's menu: marks, off spec, Move to boss, Move to player, back on the list, Re-roll, ignore, delete")
+Check(menu and menu:IsShown() and #menu.data == 10 and menu.data[1].value == "de" and menu.data[2].value == "bank"
+    and menu.data[3].value == "spec" and menu.data[3].label == "Mark as off spec"
+    and menu.data[4].value == "held" and menu.data[4].label == "Mark as unassigned" and menu.data[5].value == "move"
+    and menu.data[5].label == "Move to boss" and menu.data[6].value == "who" and menu.data[6].label == "Move to player"
+    and menu.data[7].value == "pool" and menu.data[7].label == "Put back on the Loot master list"
+    and menu.data[8].value == "roll" and menu.data[8].label == "Re-roll this item"
+    and menu.data[9].value == "ignore" and menu.data[10].value == "delete" and moves == 2,
+    "right-click opens the drop's menu: marks, off spec, unassigned, Move to boss, Move to player, back on the list, Re-roll, ignore, delete")
 local moved = rows[2].e
 menu.onPick("ignore")
 FlushTimers()
@@ -4160,6 +4161,9 @@ do
     local p = NS.Pending()[1]
     Check(#NS.Pending() == 1 and p.item == 17073 and e.item == 17073 and e.pid == p.id and e.to == me and e.how == "ml" and p.from == "Trash",
         "list: what I loot as master looter goes on the list, tied to its line in the log")
+    Check(e.held == true and NS.IsHeld(e) and NS.HowText(e) == "Unassigned" and not NS.IsHeld(run.loot[#run.loot]) and run.loot[#run.loot - 2].item == 16800
+        and not NS.IsHeld(run.loot[#run.loot - 2]),
+        "held: what I take as master looter is unassigned; what another master looter handed me, or what is under the threshold, is mine")
     Check(pin:IsShown() and LootLedgerDB.masterPinAuto == true and #pinList.data == 1, "pin: it opens by itself when loot lands on the list")
     NS.ShowMasterPin(false)
     LootLedgerDB.masterPinAuto = false
@@ -4205,10 +4209,12 @@ do
     Check(p.winner == "Tessa Quill" and p.roll == 12 and e.to == "Tessa Quill" and e.cls == "PRIEST" and e.how == "roll" and e.roll == 12 and e.pick == "Main spec"
         and e.tag == nil and NS.HowText(e) == "Main spec roll 12" and #NS.Pending() == 1
         and Said():find("goes to Tessa Quill (Main spec, rolled 12)", 1, true), "winner: named from the rolls, the log's line moves to them")
+    Check(e.held == nil and not NS.IsHeld(e), "held: with a winner named it is theirs")
     FlushTimers()
     Check(mrolls.rows[2].text:GetText():find("winner", 1, true), "winner: marked in the list of rolls")
     NS.RollUnaward(p)
     Check(p.winner == nil and e.to == me and e.how == "ml" and e.roll == nil and e.pick == nil, "winner: the decision can be taken back")
+    Check(e.held == true and NS.IsHeld(e), "held: the decision taken back, it is unassigned again")
     -- re-roll
     NS.StartRoll(p)
     Check(p.rolls == nil and NS.RollSession() and NS.RollSession().sid ~= s.sid, "roll: a re-roll starts clean")
@@ -6642,7 +6648,7 @@ do
             if item.value == "who" then at = i end
             boss = boss or item.value == "move"
         end
-        Check(m:IsShown() and at == 4 and m.data[4].label == "Move to player" and not boss,
+        Check(m:IsShown() and at == 5 and m.data[5].label == "Move to player" and not boss,
             "player: a drop's menu has Move to player, also in a session with no kill")
         local pick = m.onPick
         NS.UI.CloseMenu()
@@ -8765,6 +8771,10 @@ end)()
     local n = #run.loot
     Hear("Bob-Stonefist", "A", "kaaaa1", "99321", at, bob, "ml", "", "", "", "4", "99301")
     Check(d.to == bob and d.cls == "WARRIOR" and d.how == "ml" and d.roll == nil and d.pick == nil and #run.loot == n, "sync: taken back, it is the loot master's again")
+    Hear("Bob-Stonefist", "A", "kaaaa1", "99321", at, bob, "ml", "", "", "", "4u", "99301")
+    Check(d.to == bob and d.held == true and NS.IsHeld(d) and #run.loot == n, "sync: held by the loot master and not handed out, it is unassigned here too")
+    Hear("Bob-Stonefist", "A", "kaaaa1", "99321", at, bob, "ml", "", "", "", "4", "99301")
+    Check(d.held == nil and not NS.IsHeld(d), "sync: and the loot master's own once their ledger says so")
     Hear("Tessa-Quill", "A", "kaaaa1", "99321", at, tessa, "ml", "", "", "", "4", "99301")
     Check(d.to == bob, "sync: a player who doesn't decide is not listened to")
     ASSIST.raid4 = true
@@ -8912,6 +8922,7 @@ end)()
     end
     Check(got ~= nil and got.item == 99331 and got.to == me and got.how == "ml" and p ~= nil and got.pid == p.id and #Msgs("A") == 0,
         "sync: a pick-up is in everybody's chat and is not sent")
+    Check(got ~= nil and got.held == true and NS.MasterLooterName() == me, "sync: what I took as master looter is unassigned (" .. tostring(NS.MasterLooterName()) .. ")")
     if p then
         NS.RollAward(p, bob, { roll = 77, pick = "Main spec" })
         Flush()
@@ -8923,6 +8934,7 @@ end)()
         Flush()
         m = Msgs("A")
         Check(#m == 1 and m[1][3] == got.sy and m[1][6] == me and m[1][7] == "ml" and m[1][8] == "", "sync: and so does taking the decision back (" .. tostring(SENT[1]) .. ")")
+        Check(#m == 1 and tostring(m[1][11]):find("u", 1, true) ~= nil and got.held == true, "sync: which is sent as unassigned (" .. tostring(m[1] and m[1][11]) .. ")")
         NS.RollAward(p, me, {}) -- it is where it goes: off the list
         Flush()
     end
@@ -8941,6 +8953,144 @@ end)()
     FireEvent("GROUP_ROSTER_UPDATE")
     pick.de, pick.bank = wasDe, wasBank
     if wasRun and NS.GroupRun() ~= wasRun then NS.StartGroupRun(wasRun.id) end
+    NS.Changed()
+    FlushTimers()
+    PRINTED = {}
+end)()
+
+---------------------------------------------------------
+--  Unassigned: what the master looter holds to be handed out
+---------------------------------------------------------
+;(function()
+    local wasAll, wasGroup, wasQuality, wasView = NS.ViewAll(), NS.ViewGroup(), db.minQuality, db.view
+    db.minQuality, db.view = 2, "grid"
+    local g = NS.NewGroup("Held Team")
+    NS.AddMember(g, "Lee Master", "WARRIOR")
+    NS.AddMember(g, "Ann One", "MAGE")
+    local function Link(id, name) return ("|cffa335ee|Hitem:%d::::::::|h[%s]|h|r"):format(id, name) end
+    local run = NS.NewRun({ group = g.id, inst = "Molten Core", kind = "raid" })
+    run.bosses[1] = { id = 9001, name = "Ragnaros", t = NOW - 200 }
+    run.roster = { ["Lee Master"] = "WARRIOR", ["Ann One"] = "MAGE" }
+    local kept = { item = 47001, link = Link(47001, "Kept Blade"), q = 4, to = "Lee Master", cls = "WARRIOR", src = "boss", boss = 1, t = NOW - 100, how = "ml" }
+    local wait = { item = 47002, link = Link(47002, "Waiting Robe"), q = 4, to = "Lee Master", cls = "WARRIOR", src = "boss", boss = 1, t = NOW - 90, how = "ml", held = true }
+    local dust = { item = 47003, link = Link(47003, "Dusted Ring"), q = 4, to = "Lee Master", cls = "WARRIOR", src = "boss", boss = 1, t = NOW - 80, how = "ml", held = true, tag = "de" }
+    local won = { item = 47004, link = Link(47004, "Won Staff"), q = 4, to = "Ann One", cls = "MAGE", src = "boss", boss = 1, t = NOW - 70, how = "roll", roll = 77, pick = "Main spec" }
+    run.loot[1], run.loot[2], run.loot[3], run.loot[4] = kept, wait, dust, won
+    NS.Changed()
+    FlushTimers()
+    local function Lee()
+        local people, _, _, sent, held = NS.PhaseSummary(g, #NS.Phases(g))
+        for _, p in ipairs(people) do
+            if p.name == "Lee Master" then return p, held, sent end
+        end
+        return nil, held, sent
+    end
+
+    Check(NS.IsHeld(wait) and not NS.IsHeld(kept) and not NS.IsHeld(won) and not NS.IsHeld(dust),
+        "held: a drop the master looter holds to hand out; one marked for the disenchanter isn't")
+    Check(NS.HowText(wait) == "Unassigned" and NS.HowText(kept) == "Master loot", "held: it reads Unassigned (" .. NS.HowText(wait) .. ")")
+    local lee, held, sent = Lee()
+    Check(lee ~= nil and lee.kept == 1 and lee.all == 1 and #lee.loot == 1 and lee.loot[1].e == kept,
+        "held: it isn't in the master looter's count (" .. tostring(lee and lee.kept) .. ")")
+    Check(held ~= nil and #held.loot == 1 and held.loot[1].e == wait and held.loot[1].run == run and sent.de == 1,
+        "held: the summary's numbers have it apart, like what was disenchanted")
+    local mine = NS.PhaseLoot("Lee Master")
+    Check(#mine == 1 and mine[1].n == 1 and #mine[1].loot == 1 and mine[1].loot[1].e == kept, "held: nor in what the roll lines count for them")
+
+    -- searching
+    local found = NS.SearchPeople("lee", { run }, { g })
+    Check(#found == 1 and #found[1].loot == 1 and found[1].loot[1].e == kept, "held: a player found by name has their own loot under them, not what they hold")
+    found = NS.SearchLoot("unassigned", { run })
+    Check(#found == 1 and found[1].e == wait and #NS.SearchLoot("lee", { run }) == 3, "held: found by the word, and by who is holding it")
+    found = NS.SearchLoot("warrior", { run })
+    Check(#found == 1 and found[1].e == kept, "held: not by the holder's class")
+
+    -- the summary
+    NS.ShowHistory("loot")
+    NS.SetViewGroup(g.id)
+    FlushTimers()
+    local frame, _, _, _, grid, _, summary = NS.HistoryState()
+    Check(summary:IsShown(), "held: the group's summary is up")
+    local at
+    for i, row in ipairs(summary.list.data) do
+        if row.held then at = i end
+    end
+    Check(at ~= nil and #summary.list.data[at].held.loot == 1 and summary.list.data[at + 1] and summary.list.data[at + 1].sent ~= nil,
+        "held: the summary has an Unassigned line under the players, over Disenchanted")
+    if at then
+        local line = summary.list.rows[at]
+        Check(line.text:GetText():find("Unassigned", 1, true) and line.text:GetText():find("+", 1, true) and line.note:GetText():find("1 drop not handed out yet", 1, true),
+            "held: it says how many (" .. tostring(line.note:GetText()) .. ")")
+        TIP = {}
+        line:GetScript("OnEnter")(line)
+        Check(TIP[1] and TIP[1]:find("Unassigned", 1, true) and TIP[3] == "Click to list the drops.", "held: its tooltip (" .. table.concat(TIP, " | ") .. ")")
+        TIP = nil
+        line:Click("LeftButton")
+        FlushTimers()
+        local under = summary.list.data[at + 1]
+        Check(under and under.e == wait and summary.list.rows[at + 1].note:GetText():find("held by", 1, true)
+            and summary.list.rows[at + 1].note:GetText():find("Lee Master", 1, true) and summary.list.data[at + 2].sent ~= nil,
+            "held: clicked, it lists the drops with who holds each (" .. tostring(summary.list.rows[at + 1].note:GetText()) .. ")")
+        line:Click("LeftButton")
+        FlushTimers()
+        Check(summary.list.data[at + 1].sent ~= nil, "held: and folds again")
+    end
+
+    -- the grid of the session
+    local row
+    for i, r in ipairs(frame.runList.data) do
+        if r == run then row = i end
+    end
+    if row then frame.runList.rows[row]:Click("LeftButton") end
+    FlushTimers()
+    local n, byName = #grid.people, {}
+    for i, p in ipairs(grid.people) do byName[p.name] = p end
+    Check(row ~= nil and grid:IsShown() and n == 4 and grid.people[3].name == "Unassigned" and grid.people[3].held and grid.people[3].sent == 1
+        and grid.people[3].first and grid.people[4].name == "Disenchanted" and not grid.people[4].first,
+        "held: the grid has an Unassigned line over Disenchanted (" .. n .. ")")
+    Check(byName["Lee Master"] ~= nil and byName["Lee Master"].kept == 1 and byName["Ann One"].kept == 1, "held: and it isn't in the master looter's count there")
+
+    -- by hand, from the drop's menu
+    local function MenuLine(e)
+        NS.UI.CloseMenu()
+        NS.EntryMenu(run, e)
+        local m = FindMenu()
+        for i, item in ipairs(m.data) do
+            if item.value == "held" then return m, i, item.label end
+        end
+        return m, nil, nil
+    end
+    local m, line, label = MenuLine(wait)
+    Check(line ~= nil and label == "Mark as Lee Master's loot" and select(3, MenuLine(kept)) == "Mark as unassigned" and select(2, MenuLine(dust)) == nil,
+        "held: a drop's menu says which it is; a marked drop has no such line (" .. tostring(label) .. ")")
+    m, line = MenuLine(wait)
+    m.rows[line]:Click("LeftButton")
+    FlushTimers()
+    Check(wait.held == nil and not NS.IsHeld(wait) and (Lee()).kept == 2 and #select(2, Lee()).loot == 0, "held: marked as the holder's loot, it counts as theirs")
+    m, line = MenuLine(wait)
+    m.rows[line]:Click("LeftButton")
+    FlushTimers()
+    Check(wait.held == true and (Lee()).kept == 1 and #select(2, Lee()).loot == 1, "held: and marked as unassigned again, it doesn't")
+    NS.UI.CloseMenu()
+    Check(NS.MoveToPlayer(run, wait, "Ann One") and wait.to == "Ann One" and wait.held == nil and not NS.IsHeld(wait),
+        "held: given to a player by hand, it is theirs")
+    wait.to, wait.cls, wait.moved, wait.held = "Lee Master", "WARRIOR", nil, true
+    dust.tag = nil
+    Check(NS.IsHeld(dust), "held: a mark taken off again leaves it unassigned")
+    dust.tag = "de"
+
+    -- shared with another player
+    local copy, why = NS.UnpackRun(NS.PackRun(run))
+    Check(copy ~= nil and why == nil and #copy.loot == 4 and copy.loot[2].held == true and copy.loot[1].held == nil and copy.loot[3].held == nil
+        and copy.loot[3].tag == "de" and copy.loot[4].held == nil, "held: a shared session keeps it (" .. tostring(why) .. ")")
+    kept.held, wait.held = nil, nil
+    Check(not NS.PackRun(run):find("\t16777216\t", 1, true), "held: a session with nothing unassigned is written as before")
+    wait.held = true
+
+    NS.DeleteRun(run)
+    NS.DeleteGroup(g.id)
+    db.minQuality, db.view = wasQuality, wasView
+    if wasAll then NS.SetViewAll(true) else NS.SetViewGroup(wasGroup.id) end
     NS.Changed()
     FlushTimers()
     PRINTED = {}

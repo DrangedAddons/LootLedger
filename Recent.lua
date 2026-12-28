@@ -306,20 +306,20 @@ local function FoldDate(d, all)
     NS.RefreshRecentLoot()
 end
 
--- How many lines the grid of a session has: its players, and one more for
--- what was sent to be disenchanted.
+-- How many lines the grid of a session has: its players, one more for what
+-- was sent to be disenchanted and one for what is held to be handed out.
 local function People(run)
-    local seen, n, sent = {}, 0, false
+    local seen, n, sent, held = {}, 0, false, false
     local function Add(name)
         if not seen[name] then seen[name], n = true, n + 1 end
     end
     for name in pairs(run.roster or {}) do Add(name) end
     for _, e in ipairs(run.loot or {}) do
         if NS.Shown(e) then
-            if e.tag == "de" then sent = true else Add(e.to or "?") end
+            if e.tag == "de" then sent = true elseif NS.IsHeld(e) then held = true else Add(e.to or "?") end
         end
     end
-    return n + (sent and 1 or 0)
+    return n + (sent and 1 or 0) + (held and 1 or 0)
 end
 
 -- A grid's height is set when it is made, so there are two: a short one for

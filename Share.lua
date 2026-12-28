@@ -93,6 +93,8 @@ local ENTRY = {
     { "recipe", "b" }, { "guess", "b" }, { "db", "t" }, { "mob", "t" }, { "src", "s", 8 },
     { "moved", "p" }, { "os", "b" }, { "hand", "b" }, { "wait", "b" }, { "inst", "t" },
     { "note", "s", 80 }, { "rolls", "L", ROLL }, { "passed", "P" },
+    -- since 0.102: a reader older than that refuses a session that has one
+    { "held", "b" },
 }
 local LIMIT = { also = 20, names = 600, items = 5000, texts = 2000, bosses = 300, loot = 6000, list = 120, sessions = 400 }
 -- A phase: what it is, and its sessions by their keys
@@ -246,7 +248,7 @@ function NS.PackRun(run)
                 n = e.n ~= 1 and e.n or nil, roll = e.roll, pick = e.pick, tag = e.tag, spec = SpecOf(e),
                 gear = e.gear, recipe = e.recipe, guess = e.guess, db = e.db, mob = e.mob, src = src,
                 moved = e.moved, os = e.os, hand = e.hand, wait = e.wait, inst = e.inst, note = e.note,
-                rolls = e.rolls, passed = e.passed,
+                rolls = e.rolls, passed = e.passed, held = NS.IsHeld(e) or nil,
             }
             local at = NameIndex(w, e.to)
             if at and e.cls then w.names[at].cls = w.names[at].cls or e.cls end
@@ -414,6 +416,7 @@ local function Read(text)
         e.src = e.boss and (e.src == "trash" and "trash" or "boss") or "trash"
         if e.src == "trash" then e.boss = nil end
         if not TAGS[e.tag] then e.tag = nil end
+        e.held = (e.held and not e.tag) and true or nil
         if not SPECS[e.spec] then e.spec = nil end
         for _, roll in ipairs(e.rolls or {}) do
             if not roll.name then Bad("roll") end
@@ -821,13 +824,14 @@ end
 
 -- What of a drop is taken from the other recording when theirs is kept.
 local TAKE = { "to", "cls", "how", "roll", "pick", "rolls", "passed", "tag", "spec", "moved", "os", "note", "wait",
-    "src", "boss", "hand", "guess", "db", "mob" }
+    "src", "boss", "hand", "guess", "db", "mob", "held" }
 
 -- How one drop is written down differently in the two: who got it, how it was
 -- won, its mark, main or off spec, the boss it is under. nil: the same.
 local function Differs(e, d, bossAt)
     if e.to ~= d.to then return "who" end
     if (e.how or "loot") ~= (d.how or "loot") or e.pick ~= d.pick or e.roll ~= d.roll then return "how" end
+    if NS.IsHeld(e) ~= NS.IsHeld(d) then return "how" end
     if e.tag ~= d.tag then return "mark" end
     if NS.IsOffSpec(e) ~= NS.IsOffSpec(d) then return "spec" end
     if (e.src == "boss" and e.boss or 0) ~= (d.boss and bossAt[d.boss] or 0) then return "boss" end

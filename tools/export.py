@@ -257,6 +257,12 @@ def off_spec_types(db):
     return out
 
 
+def is_held(e):
+    """Looted by the master looter under master loot and not handed out yet:
+    nobody's loot (NS.IsHeld in the addon). A marked drop isn't held."""
+    return e.get("held") is True and not e.get("tag")
+
+
 def is_off_spec(e, off_types):
     """The mark set by hand first, then the roll type, then Gargul's award.
     Everything else is main spec: the game's own rolls and plain loot don't say."""
@@ -387,14 +393,16 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
         return c
 
     def how_text(e):
+        if is_held(e):
+            return "Unassigned"
         text = HOW.get(e.get("how") or "loot", str(e.get("how")))
         if e.get("how") == "roll" and pick_label(e):
             text = "%s roll" % pick_label(e)  # the roll type, as the game window names it
         return text + " (not looted yet)" if e.get("wait") else text
 
     def spec_of(e):
-        """"ms" or "os"; None for what is nobody's loot (disenchanted, held as trash loot)."""
-        if e.get("tag"):
+        """"ms" or "os"; None for what is nobody's loot (disenchanted, held as trash loot, unassigned)."""
+        if e.get("tag") or is_held(e):
             return None
         return "os" if is_off_spec(e, off_types) else "ms"
 
@@ -474,8 +482,14 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
         # the gear first, then what came out of it
         sent = {"cls": None, "cells": {}, "kept": 0, "label": "Disenchanted"}
         mats = {"cls": None, "cells": {}, "kept": 0, "label": "Disenchant materials"}
+        # what the master looter still has to hand out: a row of its own too
+        unassigned = {"cls": None, "cells": {}, "kept": 0, "label": "Unassigned"}
         for n, (_, drops) in enumerate(secs):
             for e in drops:
+                if is_held(e):
+                    unassigned["cells"].setdefault(n, []).append(e)
+                    unassigned["kept"] += 1
+                    continue
                 if e.get("tag") == "de":
                     part = mats if is_mat(e) else sent
                     part["cells"].setdefault(n, []).append(e)
@@ -488,7 +502,7 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
                 if counts(e):
                     p["kept"] += 1
         order = [(who, people[who]) for who in sorted(people, key=str.lower)]
-        for part in (sent, mats):
+        for part in (unassigned, sent, mats):
             if part["cells"]:
                 order.append((None, part))
         for who, p in order:
@@ -506,7 +520,7 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
                 for i, e in enumerate(drops):
                     q = e.get("q") if isinstance(e.get("q"), int) and 0 <= e.get("q") <= 5 else 1
                     text = item_name(e) + (" x%d" % e["n"] if (e.get("n") or 1) > 1 else "")
-                    if e.get("tag") == "de":
+                    if e.get("tag") == "de" or is_held(e):
                         text += " (%s)" % (e.get("to") or "?")
                     elif e.get("tag"):
                         text += " (held)"
@@ -593,19 +607,23 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
     ws = wb.create_sheet("By player")
     ws["A1"] = title
     ws["A1"].font = Font(bold=True, size=14)
-    ws["A2"] = ("%s. Disenchanted gear, then the materials from it, are in blocks of their own at the end; "
-                "they and held trash loot are nobody's loot." % loot_is)
+    ws["A2"] = ("%s. Unassigned loot (with the master looter, not handed out yet), disenchanted gear, then the "
+                "materials from it, are in blocks of their own at the end; they and held trash loot are nobody's loot." % loot_is)
     ws["A2"].font = Font(color="606060")
     players = OrderedDict()
     sent = []  # what was sent to be disenchanted: not the disenchanter's, a block of its own, last
+    unassigned = []  # what the master looter still has to hand out
     for run, e in sorted(all_rows, key=lambda x: ((x[1].get("to") or "").lower(), x[1].get("t") or 0)):
-        if e.get("tag") == "de":
+        if is_held(e):
+            unassigned.append((run, e))
+        elif e.get("tag") == "de":
             sent.append((run, e))
         else:
             players.setdefault(e.get("to") or "?", []).append((run, e))
     blocks = [(player, rows, None) for player, rows in players.items()]
     # the gear that was disenchanted, then what came out of it
-    for label, part in (("Disenchanted", [x for x in sent if not is_mat(x[1])]),
+    for label, part in (("Unassigned", unassigned),
+                        ("Disenchanted", [x for x in sent if not is_mat(x[1])]),
                         ("Disenchant materials", [x for x in sent if is_mat(x[1])])):
         if part:
             blocks.append((None, sorted(part, key=lambda x: x[1].get("t") or 0), label))
@@ -632,7 +650,9 @@ def write_book(path, group_name, night, parts, off_types=frozenset(), count_os=T
             ws.cell(row=row, column=9, value=e.get("roll"))
             spec_cell(ws, row, 10, e)
             marked = TAG.get(e.get("tag") or "", "")
-            if player is None:
+            if player is None and is_held(e):
+                marked = "Held by %s" % (e.get("to") or "?")
+            elif player is None:
                 marked = "%s: %s" % (marked, e.get("to") or "?")  # who it was handed to
             m = ws.cell(row=row, column=11, value=marked)
             if e.get("tag") in tag_fill:

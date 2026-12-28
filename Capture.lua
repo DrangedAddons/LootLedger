@@ -827,6 +827,12 @@ local function IsMasterLoot(quality)
     return quality >= threshold
 end
 
+-- Whether that player is the group's master looter.
+local function IsMaster(name)
+    if name == NS.Me() then return NS.IAmLootMaster ~= nil and NS.IAmLootMaster() end
+    return NS.MasterLooterName ~= nil and NS.MasterLooterName() == name
+end
+
 local function FindWaiting(r, id, name)
     for i = #r.loot, 1, -1 do
         local e = r.loot[i]
@@ -851,10 +857,15 @@ local function OnReceive(name, link, count)
     r = EnsureRun()
     local e = { item = id, link = link, q = quality, n = count or 1, to = name,
         how = IsMasterLoot(quality) and "ml" or "loot" }
+    -- under master loot, what the master looter takes is held to be handed
+    -- out: nobody's loot yet (NS.IsHeld)
+    if e.how == "ml" and IsMaster(name) then e.held = true end
     Source(e)
     NS.AddEntry(r, e)
     -- the master looter's own: onto the list of what is to be handed out (Rolls.lua)
     if NS.NoteMasterLoot then NS.NoteMasterLoot(r, e) end
+    -- marked for the disenchanter or the trash holder: the mark says what it is
+    if e.tag then e.held = nil end
     -- a pick-up is in everybody's chat: nothing to tell the other ledgers (Sync.lua)
     if NS.SyncSeen then NS.SyncSeen(r, e, "fresh") end
 end
@@ -873,7 +884,7 @@ local function OnWon(name, link, kind, number)
         local e = r.loot[i]
         if now - (e.t or 0) > 60 then break end
         if e.item == id and e.to == name and (e.how == "loot" or e.how == "ml") and not e.gl then
-            e.how, e.roll = kind, number
+            e.how, e.roll, e.held = kind, number, nil
             if NS.SyncSeen then NS.SyncSeen(r, e, "update") end
             NS.Changed()
             return
@@ -1044,6 +1055,7 @@ function NS.GargulAward(a)
             if x.item == a.item and not x.gl and (x.to == a.by or x.to == me) and now - (x.t or 0) < 4 * 3600 then
                 e = x
                 e.from, e.was, e.wasRoll, e.wasTag = x.to, x.how, x.roll, x.tag or false
+                e.wasHeld = x.held
                 e.wait = nil
                 break
             end
@@ -1057,6 +1069,7 @@ function NS.GargulAward(a)
             e.moved = nil
         end
         e.how, e.roll, e.gl, e.note = "gargul", a.roll or e.roll, a.gl, a.note
+        e.held = nil -- awarded: no longer waiting with the master looter
         e.os = a.os and true or nil
         e.tag = a.de and "de" or NS.TagFor(r, e)
         if db.chat then
@@ -1082,6 +1095,7 @@ function NS.GargulUnaward(checksum)
                 if e.from then
                     e.to, e.how, e.roll, e.tag = e.from, e.was, e.wasRoll, e.wasTag or nil
                     e.cls, e.moved = NS.ClassOf(e.to), nil
+                    e.held, e.wasHeld = e.wasHeld, nil
                     e.from, e.was, e.wasRoll, e.wasTag, e.gl, e.note, e.os = nil, nil, nil, nil, nil, nil, nil
                     -- an award the other ledgers were never told of here: nor is its end
                     if not e.sy and NS.SyncSeen then NS.SyncSeen(r, e) end

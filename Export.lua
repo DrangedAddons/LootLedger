@@ -58,8 +58,11 @@ function NS.TableText(runs, night)
                     -- a loot master's roll: its roll type, as the window names it
                     if e.how == "roll" and e.pick and NS.RollPickLabel then how = NS.RollPickLabel(e.pick) .. " roll" end
                     if e.wait then how = how .. " (not looted yet)" end
+                    -- with the master looter to be handed out
+                    local held = NS.IsHeld(e)
+                    if held then how = "Unassigned" end
                     -- main spec or off spec; nothing for what is nobody's loot
-                    local spec = (not e.tag) and (NS.IsOffSpec(e) and "Off spec" or "Main spec") or ""
+                    local spec = (not e.tag and not held) and (NS.IsOffSpec(e) and "Off spec" or "Main spec") or ""
                     local row = {
                         NS.Night(e.t), date("%H:%M", e.t), group and group.name or "", (s.boss and s.boss.inst) or e.inst or run.inst,
                         s.boss and "Boss" or "Trash", s.boss and (s.boss.name .. (e.guess and " ?" or "")) or (e.mob or ""),

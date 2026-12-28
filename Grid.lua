@@ -108,14 +108,19 @@ end
 -- By role, class and party the first player of each gets p.first: a line is
 -- drawn over them.
 -- The line of what was disenchanted (p.de) is not a player: it stays last,
--- under a line, whatever the order.
+-- under a line, whatever the order. Nor is the line of what the master looter
+-- holds to be handed out (p.de and p.held), which is just over it.
 local SPACER = "|TInterface\\Common\\spacer:12:12|t "
 local SENT_ROW = "Disenchanted"
+local HELD_ROW = "Unassigned"
 local function SortPeople(people, group)
     local mode = SortMode()
-    local sent
+    local sent, held
     for i = #people, 1, -1 do
-        if people[i].de then sent = table.remove(people, i) end
+        if people[i].de then
+            local x = table.remove(people, i)
+            if x.held then held = x else sent = x end
+        end
     end
     local key, block, marked, slotOf = {}, {}, false, nil
     if mode == "party" and group and not group.pickup then slotOf = select(2, NS.GroupSlots(group)) end
@@ -154,10 +159,14 @@ local function SortPeople(people, group)
     for i, p in ipairs(people) do
         p.first = (i > 1 and block[people[i - 1]] ~= block[p]) or nil
     end
-    if sent then
-        sent.mark = marked and SPACER or nil
-        sent.first = (#people > 0) or nil
-        people[#people + 1] = sent
+    local players = #people
+    for _, x in ipairs({ held or false, sent or false }) do
+        if x then
+            x.mark = marked and SPACER or nil
+            -- one line over the first of the two
+            x.first = (players > 0 and #people == players) or nil
+            people[#people + 1] = x
+        end
     end
 end
 local LEGEND = { { "need", "Need" }, { "greed", "Greed" }, { "ml", "Master looted" }, { "dis", "Disenchant roll" } }
@@ -958,6 +967,7 @@ function NS.Grid(parent, width, rowCount)
             end
             for name, cls in pairs(run.roster or {}) do Person(name, cls or nil) end
             local sent -- the line of what was sent to be disenchanted, once there is any
+            local held -- and of what the master looter holds to be handed out
             for _, e in ipairs(run.loot) do
               if NS.Shown(e) then
                 local p
@@ -968,6 +978,13 @@ function NS.Grid(parent, width, rowCount)
                     end
                     sent.sent = sent.sent + 1
                     p = sent
+                elseif NS.IsHeld(e) then
+                    if not held then
+                        held = { name = HELD_ROW, cells = {}, kept = 0, sent = 0, de = true, held = true }
+                        people[#people + 1] = held
+                    end
+                    held.sent = held.sent + 1
+                    p = held
                 else
                     p = Person(e.to or "?", e.cls)
                 end
@@ -993,7 +1010,7 @@ function NS.Grid(parent, width, rowCount)
                 -- most: the fullest cell of the column, which is what sets its width
                 col.most = math.max(col.most, #cell)
                 -- off spec loot that is set not to count is beside the count
-                if not e.tag then
+                if not e.tag and not p.de then
                     if NS.Counts(e) then p.kept = p.kept + 1 else p.off = (p.off or 0) + 1 end
                 end
               end

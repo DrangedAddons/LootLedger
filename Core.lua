@@ -1287,7 +1287,18 @@ NS.HOW = {
     ml = "Master loot", gargul = "Gargul", loot = "Looted",
 }
 NS.TAG = { de = "Disenchant", bank = "Trash holder" }
+
+-- Held (e.held): looted by the master looter under master loot and not handed
+-- out yet. It is nobody's loot until a decision names somebody: a winner on
+-- the Loot master list (Rolls.lua), another ledger's word (Sync.lua), a
+-- Gargul award, or by hand from the drop's menu. Until then it is in no
+-- player's count and is listed as "Unassigned", with who is holding it. A
+-- mark (disenchant, trash holder) says what a drop is, so a marked drop
+-- isn't held.
+function NS.IsHeld(e) return e.held == true and e.tag == nil end
+
 function NS.HowText(e)
+    if NS.IsHeld(e) then return "Unassigned" end
     local text = NS.HOW[e.how or "loot"] or tostring(e.how)
     -- a roll held by the loot master (Rolls.lua): what it was for, as the loot
     -- master named that kind of roll ("ms" and "os" are how 0.32 wrote it)

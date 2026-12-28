@@ -381,6 +381,7 @@ local function Items()
         own.pending = items
     end
     if not NS.pendingClaimed then NS.ClaimPending(items) end
+    if not own.heldMarked and NS.MarkHeld and NS.MarkHeld(items) then own.heldMarked = true end
     return items
 end
 function NS.Pending() return Items() end
@@ -405,6 +406,22 @@ local function EntryOf(p)
         end
     end
     return nil
+end
+
+-- Up to 0.101 an item waiting on the list was written down as the loot
+-- master's own loot. Once for each character: what is on the list and not
+-- decided yet is held (NS.IsHeld). Returns false while it is too early to
+-- say who this character is.
+function NS.MarkHeld(items)
+    local me = NS.UnitFull("player")
+    if not me then return false end
+    for _, p in ipairs(items) do
+        if not (p.test or p.winner or p.was or p.holder) then
+            local e = EntryOf(p)
+            if e and e.to == me and e.how == "ml" then e.held = true end
+        end
+    end
+    return true
 end
 
 local function Remove(p)
@@ -744,6 +761,7 @@ function NS.RollAward(p, name, opts)
     if e then
         e.to, e.cls, e.moved = name, NS.ClassOf(name), nil
         e.how, e.roll, e.pick = opts.roll and "roll" or "ml", opts.roll, opts.pick
+        e.held = nil -- decided: it is somebody's now
         -- the roll it was decided on, for the loot's tooltip
         e.rolls, e.passed = nil, nil
         if type(p.rolls) == "table" and #p.rolls > 0 then
@@ -787,9 +805,11 @@ function NS.RollUnaward(p)
         e.to, e.cls, e.moved = w.to, w.cls, w.moved
         e.how, e.roll, e.pick, e.tag = w.how, w.roll, w.pick, w.tag
         e.rolls, e.passed = w.rolls, w.passed
+        e.held = w.held
     elseif e then
         e.to, e.cls, e.moved = NS.Me(), NS.ClassOf(NS.Me()), nil
         e.how, e.roll, e.pick = "ml", nil, nil
+        e.held = true -- with the loot master to be handed out again
         e.rolls, e.passed = nil, nil
         e.tag = NS.TagFor(run, e) == "bank" and "bank" or nil
     end
@@ -811,7 +831,7 @@ function NS.ListFromLog(run, e)
         p = AddItem({ item = e.item, link = e.link, q = e.q, n = e.n, t = e.t, from = NS.SourceText(run, e),
             holder = (e.to and e.to ~= NS.Me()) and e.to or nil,
             was = { to = e.to, cls = e.cls, moved = e.moved, how = e.how, roll = e.roll, pick = e.pick, tag = e.tag,
-                rolls = e.rolls, passed = e.passed } })
+                rolls = e.rolls, passed = e.passed, held = e.held } })
         e.pid = p.id
     end
     if list then list.selected = p end
@@ -844,6 +864,8 @@ function NS.RollMoved(e, name)
         if p.id == e.pid and not p.test then
             if name == (Holder(p) or NS.Me()) then
                 p.winner, p.pick, p.roll, p.de = nil, nil, nil, nil
+                -- held again, unless the log had it as that player's own
+                if p.was then e.held = p.was.held else e.held = true end
             else
                 p.winner, p.pick, p.roll, p.de = name, nil, nil, (e.tag == "de") or nil
                 p.open = nil
@@ -1793,6 +1815,7 @@ local function Reassign(p, name)
     local e = EntryOf(p)
     if e then
         e.to, e.cls, e.moved = name, NS.ClassOf(name), nil
+        e.held = nil
         if not p.de then e.how, e.roll, e.pick = "ml", nil, nil end
     end
 end

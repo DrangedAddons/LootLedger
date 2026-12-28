@@ -37,7 +37,9 @@
 -- first field the version of this format):
 --   1  A  key  item  t  to  how  roll  pick  tag  flags  boss  link
 --         flags: the item's quality as a digit, "o" off spec, "h" put under
---                its boss by hand
+--                its boss by hand, "u" held by the master looter and not
+--                handed out yet (NS.IsHeld; a ledger older than 0.102 never
+--                sends it and doesn't read it)
 --         boss:  the encounter's number, "=Name" for a kill that has none,
 --                "0" trash, empty when not known
 --         link:  left out when the message would be too long with it
@@ -139,6 +141,12 @@ local function Decides(unit)
     return master ~= nil and SameUnit(master, unit)
 end
 
+-- The master looter's name, for Capture.lua: what they take is held.
+function NS.MasterLooterName()
+    local unit = MasterUnit()
+    return unit and NS.UnitFull(unit) or nil
+end
+
 -- Whether this ledger is the one that answers an ask.
 local function Answers()
     local master = MasterUnit()
@@ -193,13 +201,14 @@ local function Snap(run, e, s)
     s = s or {}
     s.to, s.how, s.roll, s.pick, s.tag = e.to, e.how or "loot", e.roll, e.pick, e.tag or nil
     s.off = NS.IsOffSpec(e)
+    s.held = NS.IsHeld(e)
     s.at = e.hand and BossKey(run, e) or nil
     return s
 end
 
 local function Same(run, e, s)
     return s.to == e.to and s.how == (e.how or "loot") and s.roll == e.roll and s.pick == e.pick and s.tag == (e.tag or nil)
-        and s.off == NS.IsOffSpec(e) and s.at == (e.hand and BossKey(run, e) or nil)
+        and s.off == NS.IsOffSpec(e) and (s.held or false) == NS.IsHeld(e) and s.at == (e.hand and BossKey(run, e) or nil)
 end
 
 -- From Capture.lua, for a drop written down from what is in everybody's chat
@@ -303,7 +312,7 @@ local function Send(run, e)
     local q = math.max(0, math.min(9, floor(tonumber(e.q) or 1)))
     local text = table.concat({ PROTO, "A", e.sy, ("%d"):format(floor(e.item)), ("%d"):format(floor(tonumber(e.t) or 0)), to, how,
         roll and ("%d"):format(floor(roll)) or "", Clean(e.pick, 24) or "", (e.tag and TAGS[e.tag]) and e.tag or "",
-        q .. (NS.IsOffSpec(e) and "o" or "") .. (e.hand and "h" or ""), BossKey(run, e) }, "\t")
+        q .. (NS.IsOffSpec(e) and "o" or "") .. (e.hand and "h" or "") .. (NS.IsHeld(e) and "u" or ""), BossKey(run, e) }, "\t")
     local link = GoodLink(e.link, e.item)
     if link and #text + 1 + #link <= MAX_BYTES then text = text .. "\t" .. link end
     Queue(e.sy, text)
@@ -513,6 +522,7 @@ local function Apply(from, f)
     local flags = f[11] or ""
     local q = tonumber(flags:match("^(%d)"))
     local off, hand = flags:find("o", 1, true) ~= nil, flags:find("h", 1, true) ~= nil
+    local held = flags:find("u", 1, true) ~= nil
     local at = f[12] or ""
     local link = GoodLink(f[13], item)
 
@@ -523,7 +533,7 @@ local function Apply(from, f)
         if not run then return end
         -- a drop this ledger never saw picked up
         e = { item = item, link = link, q = link and NS.Quality(link) or q, n = 1, t = t, to = to, cls = ClassFor(run, to),
-            how = how, roll = roll, pick = pick, tag = tag or false, sy = key, sby = from }
+            how = how, roll = roll, pick = pick, tag = tag or false, sy = key, sby = from, held = held or nil }
         if not (at ~= "" and PlaceAt(run, e, at)) then NS.SyncSource(run, e) end
         e.hand = (hand and e.src ~= nil) and true or nil
         if how == "roll" then e.rolls = HeardRolls(item) end
@@ -561,6 +571,11 @@ local function Apply(from, f)
         end
         if (e.tag or nil) ~= tag then
             e.tag = tag
+            changed = true
+        end
+        -- handed out, or back with the master looter to be
+        if (e.held == true) ~= held then
+            e.held = held or nil
             changed = true
         end
         if hand and at ~= "" and at ~= BossKey(run, e) and PlaceAt(run, e, at) then

@@ -47,6 +47,7 @@ end
 -- what a click on a heading sorts by.
 local HEAD_OF = { name = "name", role = "role", most = "kept", least = "kept", runs = "runs", ms = "ms", os = "os", bank = "bank" }
 local SENT_KEY = "\001de" -- the Disenchanted line, in s.open; no player has this name
+local HELD_KEY = "\001held" -- the Unassigned line
 
 local function QualityNote(p)
     local parts = {}
@@ -130,8 +131,10 @@ function NS.SummaryPane(parent, width, height)
             if not s.open[Key(row.name)] then any = true end
         end
         if s.sent and not s.open[Key(SENT_KEY)] then any = true end
+        if s.held and not s.open[Key(HELD_KEY)] then any = true end
         for _, row in ipairs(s.people or {}) do s.open[Key(row.name)] = any or nil end
         if s.sent then s.open[Key(SENT_KEY)] = any or nil end
+        if s.held then s.open[Key(HELD_KEY)] = any or nil end
         s:Layout()
     end)
     expand:SetPoint("LEFT", newPhase, "RIGHT", 6, 0)
@@ -326,6 +329,12 @@ function NS.SummaryPane(parent, width, height)
                     GameTooltip:AddLine("|cffffd100" .. it.part .. "|r")
                     GameTooltip:AddLine(it.shut and "Click to list them." or "Click to fold.", 0.6, 0.6, 0.6)
                     GameTooltip:Show()
+                elseif it.held then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    GameTooltip:AddLine("|cffffd100Unassigned|r")
+                    GameTooltip:AddLine("Looted by the master looter, not handed out yet.", 1, 1, 1)
+                    GameTooltip:AddLine("Click to list the drops.", 0.6, 0.6, 0.6)
+                    GameTooltip:Show()
                 elseif it.sent then
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                     GameTooltip:AddLine("|cffffd100Disenchanted|r")
@@ -340,6 +349,26 @@ function NS.SummaryPane(parent, width, height)
         row.text:SetPoint("LEFT", row.icon, "RIGHT", 4, 0)
         row.icon:ClearAllPoints()
         local p, e = item.p, item.e
+        if item.held then
+            -- what the master looter still has to hand out, under the players
+            row.icon:SetPoint("LEFT", 2, 0)
+            UI.RenderRow(row, (s.open[Key(HELD_KEY)] and "|cffffd100-|r  " or "|cffffd100+|r  ") .. "|cffffd100Unassigned|r")
+            row.text:SetWidth(COL_ROLE - 34)
+            local ar, ag, ab = NS.AccentColor()
+            row.divider:SetColorTexture(ar, ag, ab, 0.7)
+            row.divider:Show()
+            row.role:SetText("")
+            row.runs:SetText("")
+            row.kept:SetText("")
+            row.ms:SetText("")
+            row.os:SetText("")
+            row.de:SetText("")
+            row.bank:SetText("")
+            local n = #item.held.loot
+            row.note:SetText(("|cffbbbbbb%d drop%s not handed out yet|r"):format(n, n == 1 and "" or "s"))
+            row.from:SetText("")
+            return
+        end
         if item.sent then
             -- what was sent to be disenchanted, under the players
             row.icon:SetPoint("LEFT", 2, 0)
@@ -421,7 +450,10 @@ function NS.SummaryPane(parent, width, height)
                 item.group and ("|cffffd100" .. item.group.name .. "|r  ") or "", item.run.inst, NS.SourceText(item.run, e)))
             local how = NS.HowText(e)
             -- which it is, where the line doesn't say so already
-            if e.tag == "de" then
+            if NS.IsHeld(e) then
+                -- under Unassigned: who is holding it
+                how = ("|cffbbbbbbheld by|r |c%s%s|r"):format(NS.ClassColor(e.cls), e.to or "?")
+            elseif e.tag == "de" then
                 -- under Disenchanted: who it was handed to
                 how = ("|c%s%s|r  %s"):format(NS.ClassColor(e.cls), e.to or "?", how)
             elseif NS.IsOffSpec(e) then
@@ -453,6 +485,10 @@ function NS.SummaryPane(parent, width, height)
             UI.OpenMenu(NS.AtCursor(), NS.RaidRoleMenu({}, g, name), nil, function(v) NS.PickRaidRole(g, name, v) end)
         elseif item.p then
             local key = Key(item.p.name)
+            s.open[key] = (not s.open[key]) or nil
+            s:Layout()
+        elseif item.held then
+            local key = Key(HELD_KEY)
             s.open[key] = (not s.open[key]) or nil
             s:Layout()
         elseif item.sent then
@@ -503,8 +539,8 @@ function NS.SummaryPane(parent, width, height)
     function s:Refresh()
         local g = self.g
         if not g then return end
-        local people, sessions, others, sent = NS.PhaseSummary(g, (PhaseIndex()))
-        self.sums = { people = people, sessions = sessions, sent = sent }
+        local people, sessions, others, sent, held = NS.PhaseSummary(g, (PhaseIndex()))
+        self.sums = { people = people, sessions = sessions, sent = sent, held = held }
         self.others = others
         self:Layout()
     end
@@ -561,6 +597,19 @@ function NS.SummaryPane(parent, width, height)
                     rows[#rows + 1] = { e = p.loot[i].e, run = p.loot[i].run, group = p.loot[i].group }
                 end
                 if #p.loot == 0 then rows[#rows + 1] = { none = true } end
+            else
+                allOpen = false
+            end
+        end
+        -- what the master looter still has to hand out: one line under the players
+        local held = sums.held
+        self.held = held and #held.loot > 0 and held or nil
+        if self.held then
+            rows[#rows + 1] = { held = held }
+            if self.open[Key(HELD_KEY)] then
+                for i = #held.loot, 1, -1 do -- newest first
+                    rows[#rows + 1] = { e = held.loot[i].e, run = held.loot[i].run }
+                end
             else
                 allOpen = false
             end
