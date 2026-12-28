@@ -1010,8 +1010,9 @@ local function Bare(text)
 end
 
 -- Finds drops. text: words, in any order and any case; a drop is found when
--- each is part of its item's name, who has it, its instance or boss, how it
--- was given, its marks or its group's name. runs: the sessions to look in.
+-- each is part of its item's name, what the item is (its slot, kind and type:
+-- NS.ItemKindText), who has it, its instance or boss, how it was given, its
+-- marks or its group's name. runs: the sessions to look in.
 -- Returns the rows, newest first, and how many more were found that Show
 -- quality or the ignore list hides.
 function NS.SearchLoot(text, runs)
@@ -1026,6 +1027,7 @@ function NS.SearchLoot(text, runs)
             for _, e in ipairs(run.loot) do
                 local hay = (NS.ItemName(e) .. "\n" .. (e.to or "") .. "\n" .. Bare(NS.SourceText(run, e)) .. "\n" .. Bare(NS.HowText(e))
                     .. "\n" .. (e.tag and NS.TAG[e.tag] or "") .. "\n" .. (NS.IsOffSpec(e) and "off spec" or "") .. head):lower()
+                    .. "\n" .. NS.ItemKindText(e.item)
                 local hit = true
                 for _, w in ipairs(words) do
                     if not hay:find(w, 1, true) then
@@ -1129,7 +1131,7 @@ function search.Build(body, runs)
     box:SetPoint("TOPLEFT", 356, -1)
     box:SetAutoFocus(false)
     box:SetMaxLetters(60)
-    box.hint = UI.Text(box, "item, player or boss", "GameFontDisableSmall")
+    box.hint = UI.Text(box, "item, slot, player or boss", "GameFontDisableSmall")
     box.hint:SetPoint("LEFT", 2, 0)
     box:SetScript("OnTextChanged", function(self)
         self.hint:SetShown((self:GetText() or "") == "")
@@ -1145,7 +1147,7 @@ function search.Build(body, runs)
     box:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine("Search loot")
-        GameTooltip:AddLine("Finds drops by item, player, boss, instance or roll type.", 1, 1, 1)
+        GameTooltip:AddLine("Finds drops by item, slot or type, player, boss or instance.", 1, 1, 1)
         GameTooltip:AddLine("Looks in the sessions listed under Show.", 1, 1, 1)
         GameTooltip:Show()
     end)

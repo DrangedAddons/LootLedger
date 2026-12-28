@@ -1359,6 +1359,48 @@ local function ItemClass(id)
     return class
 end
 
+-- Other words people use for what goes in a slot, for the search. The game's
+-- own word for the slot ("Back"), the item's type ("Armor") and its kind
+-- ("Cloth") come from the game and are added to these.
+local SLOT_WORDS = {
+    INVTYPE_HEAD = "head helm helmet hat", INVTYPE_NECK = "neck necklace amulet",
+    INVTYPE_SHOULDER = "shoulder shoulders pauldrons", INVTYPE_CLOAK = "back cloak cape",
+    INVTYPE_CHEST = "chest chestpiece body", INVTYPE_ROBE = "chest chestpiece body robe",
+    INVTYPE_WRIST = "wrist wrists bracers bracer", INVTYPE_HAND = "hands gloves gauntlets",
+    INVTYPE_WAIST = "waist belt", INVTYPE_LEGS = "legs pants leggings", INVTYPE_FEET = "feet boots shoes",
+    INVTYPE_FINGER = "finger ring", INVTYPE_TRINKET = "trinket",
+    INVTYPE_WEAPON = "weapon one-hand one hand 1h", INVTYPE_2HWEAPON = "weapon two-hand two hand 2h",
+    INVTYPE_WEAPONMAINHAND = "weapon main hand mainhand mh 1h", INVTYPE_WEAPONOFFHAND = "weapon off hand offhand oh 1h",
+    INVTYPE_SHIELD = "shield off hand offhand oh", INVTYPE_HOLDABLE = "off hand offhand oh held",
+    INVTYPE_RANGED = "ranged", INVTYPE_RANGEDRIGHT = "ranged", INVTYPE_THROWN = "ranged thrown", INVTYPE_RELIC = "relic",
+}
+
+-- What an item is, in small letters, for the search: the slot it goes in under
+-- every name above, its kind and its type. "" for one the game can't place. An
+-- item keeps these, so the game is asked once for each.
+local itemKind = {}
+function NS.ItemKindText(id)
+    if not id then return "" end
+    if itemKind[id] then return itemKind[id] end
+    local get = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if type(get) ~= "function" then return "" end
+    local ok, _, kind, sub, loc, _, class, subclass = pcall(get, id)
+    if not ok or type(class) ~= "number" then return "" end
+    kind, sub, loc = Plain(kind), Plain(sub), Plain(loc)
+    local parts = {}
+    if type(loc) == "string" and loc ~= "" then
+        local word = _G[loc] -- the game's own name for the slot
+        if type(word) == "string" then parts[#parts + 1] = word end
+        if SLOT_WORDS[loc] then parts[#parts + 1] = SLOT_WORDS[loc] end
+    end
+    if type(sub) == "string" then parts[#parts + 1] = sub end
+    if type(kind) == "string" then parts[#parts + 1] = kind end
+    -- the game's word for these is "Staves"
+    if class == 2 and subclass == 10 then parts[#parts + 1] = "staff" end
+    itemKind[id] = table.concat(parts, "\n"):lower()
+    return itemKind[id]
+end
+
 -- Recipes, patterns, plans and the like (item class 9).
 function NS.IsRecipe(e)
     if e.recipe ~= nil then return e.recipe end

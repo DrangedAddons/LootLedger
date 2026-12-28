@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.98.0
+
+/reload is enough.
+
+- **Search by what an item is.** The Loot history search now also finds drops by slot and type: "back", "chest", "feet", "trinket", "cloth", "plate", "sword", "shield", "weapon", "recipe".
+- The slot, type and kind are the game's own words for the item, so anything the game calls it works ("two-hand", "held in off-hand", "trade goods").
+- **Other names for a slot work too:**
+  - head: helm, helmet, hat
+  - neck: necklace, amulet
+  - shoulder: shoulders, pauldrons
+  - back: cloak, cape
+  - chest: chestpiece, body (and robe for robes)
+  - wrist: wrists, bracers
+  - hands: gloves, gauntlets
+  - waist: belt
+  - legs: pants, leggings
+  - feet: boots, shoes
+  - finger: ring
+  - weapons: weapon, 1h, 2h, main hand, off hand, mh, oh, ranged, staff
+- Words combine as before: "blink cape" finds the cloaks Blink got, "plate feet" the plate boots.
+- A word is found anywhere in a name, so "hand" finds gloves and main hand weapons alike; "hands" or "gloves" finds only gloves.
+
 ## 0.97.0
 
 /reload is enough.

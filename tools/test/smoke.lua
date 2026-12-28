@@ -8962,7 +8962,21 @@ end)()
     a.loot[1], a.loot[2], a.loot[3] = blade, ring, pebble
     local b = NS.NewRun({ group = g2.id, inst = "Blackwing Lair", kind = "raid" })
     local cloak = { item = 46004, link = Link(46004, "Thunder Cloak"), q = 4, n = 2, to = "Zed Nobody", cls = "PRIEST", src = "trash", t = NOW - 5, how = "ml" }
-    b.loot[1] = cloak
+    local sabatons = { item = 46005, link = Link(46005, "Sabatons of Dawn"), q = 4, to = "Cara Two", cls = "PALADIN", src = "trash", t = NOW - 300, how = "ml" }
+    b.loot[1], b.loot[2] = cloak, sabatons
+    -- what the game says each of them is
+    local wasInstant, wasCloak, wasFeet, wasFinger, was2H = GetItemInfoInstant, INVTYPE_CLOAK, INVTYPE_FEET, INVTYPE_FINGER, INVTYPE_2HWEAPON
+    INVTYPE_CLOAK, INVTYPE_FEET, INVTYPE_FINGER, INVTYPE_2HWEAPON = "Back", "Feet", "Finger", "Two-Hand"
+    local IS = {
+        [46001] = { "Weapon", "Staves", "INVTYPE_2HWEAPON", 2, 10 }, [46002] = { "Armor", "Miscellaneous", "INVTYPE_FINGER", 4, 0 },
+        [46003] = { "Trade Goods", "Enchanting", "", 7, 12 }, [46004] = { "Armor", "Cloth", "INVTYPE_CLOAK", 4, 1 },
+        [46005] = { "Armor", "Plate", "INVTYPE_FEET", 4, 4 },
+    }
+    GetItemInfoInstant = function(id)
+        local x = IS[id]
+        if not x then return wasInstant(id) end
+        return id, x[1], x[2], x[3], "icon", x[4], x[5]
+    end
     NS.ShowHistory("loot")
     NS.SetViewGroup(g.id)
     FlushTimers()
@@ -9016,6 +9030,37 @@ end)()
         "search: under All it looks in every group's sessions (" .. Names(rows) .. ")")
     Check(st.pane.list.rows[1].from:GetText():find("Search Other", 1, true) and st.pane.list.rows[1].text:GetText():find(" x2", 1, true),
         "search: and a line names its group (" .. tostring(st.pane.list.rows[1].from:GetText()) .. ")")
+    -- by what the item is
+    -- in this check's own two sessions: under All the earlier checks' sessions are listed too
+    local function Finds(text, ...)
+        local rows = NS.SearchLoot(text, { a, b })
+        local want = { ... }
+        if #rows ~= #want then return false end
+        for i, e in ipairs(want) do
+            if rows[i].e ~= e then return false end
+        end
+        return true
+    end
+    Check(Finds("back", cloak) and Finds("feet", sabatons) and Finds("Two-Hand", blade) and Finds("finger", ring),
+        "kind: a drop is found by the game's name for its slot (" .. Names(Type("back")) .. ")")
+    Check(Finds("cape", cloak) and Finds("boot", sabatons) and Finds("boots", sabatons) and Finds("ring", ring) and Finds("2h", blade),
+        "kind: and by the other names people use for it (" .. Names(Type("cape")) .. " / " .. Names(Type("boot")) .. ")")
+    Check(Finds("plate", sabatons) and Finds("cloth", cloak) and Finds("weapon", blade) and Finds("armor", cloak, ring, sabatons) and Finds("staff", blade),
+        "kind: by its kind and type, a staff by that word (" .. Names(Type("armor")) .. ")")
+    Check(Finds("cloth zed", cloak) and Finds("cape bob") and Finds("molten ring", ring) and Finds("chest"),
+        "kind: together with any other word, and nothing for a slot nothing dropped for")
+    Check(#NS.SearchLoot("enchanting", { a, b }) == 0 and select(2, NS.SearchLoot("enchanting", { a, b })) == 1,
+        "kind: what Show quality hides is counted for these too")
+    Check(#Type("cape zed") == 1 and st.pane.list.data[1].e == cloak, "kind: typed in the box, it lists them (" .. Names(st.pane.list.data) .. ")")
+    Check(NS.ItemKindText(nil) == "" and NS.ItemKindText(46004):find("back cloak cape", 1, true) and NS.ItemKindText(46003) == "enchanting\ntrade goods",
+        "kind: an item's words, none for an item without an ID (" .. NS.ItemKindText(46003):gsub("\n", " / ") .. ")")
+    do
+        local wasGet = GetItemInfoInstant
+        GetItemInfoInstant = function() error("no item data") end
+        Check(NS.ItemKindText(46999) == "", "kind: an item the game can't place has none, without an error")
+        GetItemInfoInstant = wasGet
+    end
+    Type("thunder")
     st.pane.list.rows[2]:Click("LeftButton")
     FlushTimers()
     Check(select(2, NS.HistoryState()) == a and st.pane:IsShown() and st.at == blade and st.pane.list.selected and st.pane.list.selected.e == blade,
@@ -9075,6 +9120,7 @@ end)()
     NS.DeleteRun(b)
     NS.DeleteGroup(g.id)
     NS.DeleteGroup(g2.id)
+    GetItemInfoInstant, INVTYPE_CLOAK, INVTYPE_FEET, INVTYPE_FINGER, INVTYPE_2HWEAPON = wasInstant, wasCloak, wasFeet, wasFinger, was2H
     db.minQuality, db.view = wasQuality, wasView
     if wasAll then NS.SetViewAll(true) else NS.SetViewGroup(wasGroup.id) end
     NS.Changed()
