@@ -2287,9 +2287,32 @@ do
         Check(#data == 10 and data[6].part == "Gear" and data[6].n == 2 and data[7].e and data[8].e and (data[7].e == dust or data[8].e == dust)
             and data[9].part == "Materials" and data[9].n == 3 and data[10].mat and data[10].mat.e == shard and data[10].mat.n == 3,
             "de: clicking it lists the gear, then the materials, each under a heading (" .. #data .. ")")
-        Check(pane.list.rows[6].text:GetText() == "|cffffd100Gear|r  |cffbbbbbb2|r" and pane.list.rows[9].text:GetText() == "|cffffd100Materials|r  |cffbbbbbb3|r"
+        Check(pane.list.rows[6].text:GetText() == "|cffffd100-|r  |cffffd100Gear|r  |cffbbbbbb2|r" and pane.list.rows[9].text:GetText() == "|cffffd100-|r  |cffffd100Materials|r  |cffbbbbbb3|r"
             and pane.list.rows[9].note:GetText() == "" and not pane.list.rows[10].tint:IsShown(),
             "de: the headings say how many (" .. tostring(pane.list.rows[9].text:GetText()) .. ")")
+        -- a heading folds what is under it
+        pane.list.rows[6]:Click("LeftButton")
+        data = pane.list.data
+        Check(#data == 8 and data[6].part == "Gear" and data[6].shut and data[7].part == "Materials" and data[8].mat
+            and pane.list.rows[6].text:GetText() == "|cffffd100+|r  |cffffd100Gear|r  |cffbbbbbb2|r",
+            "fold: clicking the Gear heading folds the gear under it, the count stays (" .. #data .. ")")
+        TIP = {}
+        pane.list.rows[6]:GetScript("OnEnter")(pane.list.rows[6])
+        Check(TIP[1] and TIP[1]:find("Gear", 1, true) and table.concat(TIP, " | "):find("Click to list them.", 1, true), "fold: the heading has a tooltip (" .. table.concat(TIP, " | ") .. ")")
+        TIP = nil
+        pane.list.rows[7]:Click("LeftButton")
+        data = pane.list.data
+        Check(#data == 7 and data[7].part == "Materials" and data[7].shut and data[7].n == 3
+            and pane.list.rows[7].text:GetText() == "|cffffd100+|r  |cffffd100Materials|r  |cffbbbbbb3|r",
+            "fold: the Materials heading the same (" .. #data .. ")")
+        pane.expand:Click("LeftButton")
+        pane.expand:Click("LeftButton")
+        pane.list.rows[5]:Click("LeftButton")
+        Check(#pane.list.data == 7 and pane.list.data[6].shut and pane.list.data[7].shut, "fold: they stay folded through Expand all and Collapse all (" .. #pane.list.data .. ")")
+        pane.list.rows[7]:Click("LeftButton")
+        pane.list.rows[6]:Click("LeftButton")
+        data = pane.list.data
+        Check(#data == 10 and data[7].e and data[9].part == "Materials" and not data[9].shut and data[10].mat, "fold: clicking again lists them (" .. #data .. ")")
         Check(line.text:GetText():find("16832", 1, true) and line.text:GetText():find(" x3", 1, true) and line.text:GetText():find("+|r", 1, true)
             and line.from:GetText():find("1 drop, ", 1, true) and not line.from:GetText():find(" to ", 1, true)
             and line.note:GetText():find("Ann One", 1, true) and line.note:GetText():find(NS.ClassColor("MAGE"), 1, true),

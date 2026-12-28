@@ -321,6 +321,11 @@ function NS.SummaryPane(parent, width, height)
                     for _, line in ipairs(NS.RaidRoleLines(s.g, it.p.name)) do GameTooltip:AddLine(line, 1, 0.82, 0) end
                     GameTooltip:AddLine("Click to list the drops, right-click to set the roles", 0.6, 0.6, 0.6)
                     GameTooltip:Show()
+                elseif it.part then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    GameTooltip:AddLine("|cffffd100" .. it.part .. "|r")
+                    GameTooltip:AddLine(it.shut and "Click to list them." or "Click to fold.", 0.6, 0.6, 0.6)
+                    GameTooltip:Show()
                 elseif it.sent then
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                     GameTooltip:AddLine("|cffffd100Disenchanted|r")
@@ -429,7 +434,7 @@ function NS.SummaryPane(parent, width, height)
             if not e.tag and NS.IsOffSpec(e) then row.tint:Show() end
         elseif item.part then
             -- under Disenchanted: the gear, then what came out of it
-            UI.RenderRow(row, ("|cffffd100%s|r  |cffbbbbbb%d|r"):format(item.part, item.n))
+            UI.RenderRow(row, ("|cffffd100%s|r  |cffffd100%s|r  |cffbbbbbb%d|r"):format(item.shut and "+" or "-", item.part, item.n))
             row.text:SetWidth(COL_RUNS)
             row.from:SetText("")
             row.note:SetText("")
@@ -452,6 +457,11 @@ function NS.SummaryPane(parent, width, height)
             s:Layout()
         elseif item.sent then
             local key = Key(SENT_KEY)
+            s.open[key] = (not s.open[key]) or nil
+            s:Layout()
+        elseif item.part then
+            -- open unless folded: the key says folded
+            local key = Key("\003" .. item.part)
             s.open[key] = (not s.open[key]) or nil
             s:Layout()
         elseif item.mat then
@@ -562,16 +572,18 @@ function NS.SummaryPane(parent, width, height)
             if self.open[Key(SENT_KEY)] then
                 -- the gear that was disenchanted, then what came out of it; newest first in each
                 for _, part in ipairs({ { false, "Gear", sent.de }, { true, "Materials", sent.mats } }) do
+                    -- a click on a heading folds what is under it
+                    local shut = self.open[Key("\003" .. part[2])]
                     if part[3] > 0 and not part[1] then
-                        rows[#rows + 1] = { part = part[2], n = part[3] }
+                        rows[#rows + 1] = { part = part[2], n = part[3], shut = shut }
                         for i = #sent.loot, 1, -1 do
                             local x = sent.loot[i]
-                            if not x.mat then rows[#rows + 1] = { e = x.e, run = x.run, group = x.group } end
+                            if not x.mat and not shut then rows[#rows + 1] = { e = x.e, run = x.run, group = x.group } end
                         end
                     elseif part[3] > 0 then
                         -- like materials on one line with their total, whichever day or
                         -- boss they came from; a click on the line lists its drops
-                        rows[#rows + 1] = { part = part[2], n = part[3] }
+                        rows[#rows + 1] = { part = part[2], n = part[3], shut = shut }
                         local by, mats = {}, {}
                         for _, x in ipairs(sent.loot) do
                             if x.mat then
@@ -600,7 +612,7 @@ function NS.SummaryPane(parent, width, height)
                             if a.n ~= b.n then return a.n > b.n end
                             return a.name:lower() < b.name:lower()
                         end)
-                        for _, mat in ipairs(mats) do
+                        for _, mat in ipairs(shut and {} or mats) do
                             rows[#rows + 1] = { mat = mat }
                             if self.open[Key("\002" .. tostring(mat.id))] then
                                 -- newest first

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.96.0
+
+/reload is enough.
+
+- **The Gear and Materials headings fold.** In a group's summary, under Disenchanted, click "Gear" or "Materials" to fold its list down to the heading and its count; click again to list it. Each heading has a + or - in front.
+- Folded headings stay folded through Expand all and Collapse all, until you click them again or reload.
+
 ## 0.95.0
 
 /reload is enough.
