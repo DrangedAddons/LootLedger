@@ -1012,6 +1012,63 @@ function NS.PhaseLoot(name)
 end
 NS.OnChange(function() phaseLoot = nil end)
 
+---------------------------------------------------------
+--  SECTION: The sessions a player was at
+---------------------------------------------------------
+-- For the loot master's roll lines (Rolls.lua): how many sessions of each
+-- raid group a player was at, in the phase each group is in now. One entry a
+-- group that has a session at all, in the groups' own order, the same for
+-- every player, so two players' numbers compare place by place:
+-- { g, phase = its name, n = the phase's sessions they were at, of = the
+-- phase's sessions, was = { true or false for each of those, oldest first },
+-- all and allOf = the same two over every phase, last = the start of the
+-- newest session they were at }. A session counts for who is in its roster.
+-- Pick-up runs are no group's. Kept until something changes.
+local attend
+local function BuildAttend()
+    local out = { groups = {}, by = {} }
+    for _, g in ipairs(NS.Groups()) do
+        local all = NS.PhaseRuns(g)
+        if #all > 0 then
+            table.sort(all, function(a, b)
+                if a.start ~= b.start then return a.start < b.start end
+                return a.id < b.id
+            end)
+            local phases = NS.Phases(g)
+            out.groups[#out.groups + 1] = { g = g, phase = phases[#phases].name, from = phases[#phases].t, all = all }
+        end
+    end
+    return out
+end
+
+local NO_SESSIONS = {}
+function NS.Attendance(name)
+    if not db or not name then return NO_SESSIONS end
+    attend = attend or BuildAttend()
+    local mine = attend.by[name]
+    if mine then return mine end
+    mine = {}
+    for i, x in ipairs(attend.groups) do
+        local a = { g = x.g, phase = x.phase, n = 0, of = 0, all = 0, allOf = #x.all, was = {} }
+        for _, run in ipairs(x.all) do
+            local here = type(run.roster) == "table" and run.roster[name] ~= nil
+            if here then
+                a.all = a.all + 1
+                if not a.last or run.start > a.last then a.last = run.start end
+            end
+            if run.start >= x.from then
+                a.of = a.of + 1
+                a.was[a.of] = here
+                if here then a.n = a.n + 1 end
+            end
+        end
+        mine[i] = a
+    end
+    attend.by[name] = mine
+    return mine
+end
+NS.OnChange(function() attend = nil end)
+
 table.insert(NS.onLoad, function()
     db = NS.db
     db.plans = type(db.plans) == "table" and db.plans or {}

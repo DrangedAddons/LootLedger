@@ -2155,10 +2155,12 @@ function NS.RollPopup() return popup end
 --  SECTION: The Loot master tab
 ---------------------------------------------------------
 local LIST_W, ROW_H, ROWS, BTN = 984, 34, 13, 26
-local PIN_W, PIN_ROW_H, PIN_ROWS, PIN_BTN = 960, 28, 14, 24
+local PIN_W, PIN_ROW_H, PIN_ROWS, PIN_BTN = 1040, 28, 14, 24
 local GEAR_W = 300 -- the right end of a roll's line: what that player has on
 -- left of it: the raid groups the player has loot from this phase, a cell each
 local HIST_W, HIST_CELL, HIST_CELLS = 200, 100, 2
+-- left of those: the sessions the player was at, a number for each raid group
+local ATT_W = 80
 local TIME_W, GAP = 70, 4
 -- An item's actions are buttons with one of the game's own icons, all of them
 -- in this build's files: the dice and the red circle of the game's roll
@@ -2378,6 +2380,84 @@ local function SetHist(parts, name)
     parts.histNote:SetText((sets and #sets == 0) and "|cff666666no loot this phase|r" or "")
 end
 
+---------------------------------------------------------
+--  SECTION: Sessions a player was at, on a roll's line
+---------------------------------------------------------
+-- "1+3": the sessions a player was at in each raid group's phase that is on,
+-- a number for each group in the groups' order (NS.Attendance). Nil with no
+-- session logged for any raid group. The second value: false for a player who
+-- is in no session of any phase.
+function NS.AttendText(name)
+    local list = NS.Attendance(name)
+    if #list == 0 then return nil end
+    local parts, any = {}, false
+    for i, a in ipairs(list) do
+        parts[i] = tostring(a.n)
+        if a.all > 0 then any = true end
+    end
+    return table.concat(parts, "+"), any
+end
+
+-- The same in a tooltip's lines: for each group how many of its sessions, and
+-- a mark for each session, oldest first: the game's ready check tick for one
+-- they were at, its cross for one they missed. The newest twenty of them.
+local ATT_MARK = { [true] = "|TInterface\\RaidFrame\\ReadyCheck-Ready:12|t", [false] = "|TInterface\\RaidFrame\\ReadyCheck-NotReady:12|t" }
+local ATT_MARKS = 20
+function NS.AttendTip(tip, name)
+    local list = NS.Attendance(name)
+    if #list == 0 then return false end
+    tip:AddLine("Sessions attended", 1, 0.82, 0)
+    local last, lastG
+    for _, a in ipairs(list) do
+        tip:AddDoubleLine(a.g.name, ("%d of %d"):format(a.n, a.of), 1, 1, 1, 1, 1, 1)
+        if a.of > 0 then
+            local marks = {}
+            for i = math.max(1, a.of - ATT_MARKS + 1), a.of do marks[#marks + 1] = ATT_MARK[a.was[i]] end
+            tip:AddLine(table.concat(marks) .. (a.of > ATT_MARKS and ("  |cff999999newest %d|r"):format(ATT_MARKS) or ""))
+        end
+        if a.allOf ~= a.of then tip:AddLine(("%s. All phases: %d of %d."):format(a.phase, a.all, a.allOf), 0.6, 0.6, 0.6) end
+        if a.last and (not last or a.last > last) then last, lastG = a.last, a.g end
+    end
+    tip:AddLine("A mark for each session, oldest first.", 0.6, 0.6, 0.6)
+    if last then
+        tip:AddLine(("Last session: %s, %s"):format(date("%d %b", last), lastG.name), 0.6, 0.6, 0.6)
+    else
+        tip:AddLine("Not in any session logged here.", 1, 0.5, 0.25)
+    end
+    return true
+end
+
+local function AttendCellTip(self)
+    if not self.who then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine(Colored(self.who))
+    NS.AttendTip(GameTooltip, self.who)
+    GameTooltip:Show()
+end
+
+-- name: nil hides the cell (a line that is no roll). The numbers of a player
+-- who is in no session at all are orange.
+local function SetAttend(parts, name)
+    local b = parts.att
+    if not b then return end
+    local text, any
+    if name then text, any = NS.AttendText(name) end
+    b.who = text and name or nil
+    b:SetShown(text ~= nil)
+    if text then b.count:SetText(any and text or ("|cffff8040" .. text .. "|r")) end
+end
+
+-- On the Loot master tab's list of rolls: the same on hovering a roll.
+local function RollRowTip(self)
+    local r = self.item
+    if not (r and r.name) then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(Colored(r.name))
+    NS.AttendTip(GameTooltip, r.name)
+    if not Rolling(r.p) then GameTooltip:AddLine("Click to name the winner.", 0.6, 0.6, 0.6) end
+    GameTooltip:Show()
+end
+
 -- link: nil hides it. seen: when it was read, for the tooltip.
 local function SetGear(b, link, who, seen)
     b.link, b.who, b.seen = link, who, seen
@@ -2522,6 +2602,11 @@ local function RowParts(row)
         end
         parts.histNote = UI.Text(row, "", "GameFontDisableSmall")
         parts.histNote:SetPoint("LEFT", row, "RIGHT", -GEAR_W - HIST_W, 0)
+        parts.att = HistCell(row)
+        parts.att:SetSize(ATT_W - 6, 24)
+        parts.att:SetPoint("LEFT", row, "RIGHT", -GEAR_W - HIST_W - ATT_W, 0)
+        parts.att.name:SetText("Sessions")
+        parts.att:SetScript("OnEnter", AttendCellTip)
     end
     row.text:ClearAllPoints()
     row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
@@ -2605,13 +2690,15 @@ local NO_TYPE = { r = 0.69, g = 0.69, b = 0.69 } -- a roll type that is no longe
 -- the first priority, color = its roll type's } or { of, note }. The roll type
 -- is in its colour; a roll of the first priority has that colour faintly
 -- behind the whole line. At the right end, what the player has on; left of
--- that, the raid groups they have loot from this phase.
+-- that, the raid groups they have loot from this phase; left of those, the
+-- sessions they were at, a number for each raid group.
 local function RenderRoll(row, parts, x)
     for _, b in pairs(parts.buttons) do b:Hide() end
     parts.time:SetText("")
-    parts.state:SetPoint("RIGHT", row, "RIGHT", -GEAR_W - (parts.hist and HIST_W or 0) - 8, 0)
+    parts.state:SetPoint("RIGHT", row, "RIGHT", -GEAR_W - (parts.hist and (HIST_W + ATT_W) or 0) - 8, 0)
     local r = x.r
     SetHist(parts, r and r.name or nil)
+    SetAttend(parts, r and r.name or nil)
     local links, word, seen
     if r then
         local c = x.color or NO_TYPE
@@ -2674,6 +2761,7 @@ end
 local function RenderItem(row, p)
     local parts = RowParts(row)
     if p.of then return RenderRoll(row, parts, p) end
+    SetAttend(parts, nil)
     for _, b in pairs(parts.buttons) do b:Show() end
     parts.glow:Hide()
     parts.state:SetPoint("RIGHT", parts.time, "LEFT", -4, 0)
@@ -2870,9 +2958,17 @@ local function Build(parent)
             local g = NS.ActiveGroup()
             local spec = g and NS.Specs(g, r.name)
             label = ("%s%s  |cff999999%s|r  |cffffffff%d|r"):format(spec and (NS.SpecIcon(spec, 14) .. " ") or "", Colored(r.name), r.pick, r.n)
+            -- the sessions they were at, a number for each raid group
+            local att, any = NS.AttendText(r.name)
+            if att then label = label .. ("  %s(%s)|r"):format(any and "|cff999999" or "|cffff8040", att) end
         end
         if r.p.winner == r.name then label = label .. "  |cff40ff40winner|r" end
         UI.RenderRow(row, label)
+        if not row.attTip then
+            row.attTip = true
+            row:SetScript("OnEnter", RollRowTip)
+            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        end
     end, function(_, r)
         if Rolling(r.p) then return end
         if r.passed then NS.RollAward(r.p, r.name) else NS.RollAward(r.p, r.name, { pick = r.pick, roll = r.n }) end

@@ -4063,7 +4063,7 @@ do
         "pin: with nothing to hand out it is a short bar with its buttons (" .. tostring(pin:GetWidth()) .. " x " .. tostring(pin:GetHeight()) .. ")")
     NS.RollTest()
     FlushTimers()
-    Check(not pin.compact and pin:GetWidth() == 960 + 36 and pin:GetHeight() == 44 + 16 + #pinList.data * 28 + 4 and pinList:IsShown()
+    Check(not pin.compact and pin:GetWidth() == 1040 + 36 and pin:GetHeight() == 44 + 16 + #pinList.data * 28 + 4 and pinList:IsShown()
         and pin.de:IsShown() and pin.deLabel:IsShown() and pin.nsTitle:IsShown() and not pin.empty:IsShown(),
         "pin: full size again when there is loot")
     NS.RollTestClear()
@@ -7263,7 +7263,38 @@ end)()
         Run(ga, 2 * 86400, { Drop("Cinder Belt", "Hista One") }),
         Run(gb, 4 * 86400, { Drop("Tide Cloak", "Hista One") }),
     }
+    -- who was at which session
+    runs[1].roster = { ["Hista One"] = "MAGE", ["Hista Two"] = "MAGE" }
+    runs[2].roster = { ["Hista One"] = "MAGE" }
+    runs[3].roster = { ["Hista One"] = "MAGE", ["Hista Two"] = false }
+    runs[4].roster = { ["Hista Two"] = "MAGE" }
+    NS.Changed()
     FlushTimers()
+    local function At(name, g)
+        for i, a in ipairs(NS.Attendance(name)) do
+            if a.g == g then return a, i end
+        end
+    end
+    local function Piece(text, i)
+        local n = 0
+        for part in (text or ""):gmatch("[^+]+") do
+            n = n + 1
+            if n == i then return part end
+        end
+    end
+    local oa, ia = At("Hista One", ga)
+    local ob, ib = At("Hista One", gb)
+    Check(oa and ob and ib == ia + 1 and oa.n == 2 and oa.of == 2 and oa.all == 3 and oa.allOf == 3 and oa.was[1] == true and oa.was[2] == true
+        and oa.phase == "Phase 2" and oa.last == runs[3].start and ob.n == 0 and ob.of == 1 and ob.all == 0 and ob.was[1] == false and ob.last == nil,
+        "sessions: a player's sessions of each raid group's phase that is on, and of every phase, by who is in the roster")
+    local ta, tb = At("Hista Two", ga), At("Hista Two", gb)
+    Check(ta.n == 1 and ta.of == 2 and ta.was[1] == false and ta.was[2] == true and ta.all == 2 and tb.n == 1 and tb.of == 1
+        and At("Hista One", gc) == nil and #NS.Attendance("Hista Two") == #NS.Attendance("Hista Nobody"),
+        "sessions: each player their own, a group for everybody in the same place; a group with no session isn't listed")
+    local text, any = NS.AttendText("Hista One")
+    local none, noneAny = NS.AttendText("Hista Nobody")
+    Check(Piece(text, ia) == "2" and Piece(text, ib) == "0" and any == true and Piece(none, ia) == "0" and Piece(none, ib) == "0" and noneAny == false,
+        "sessions: as numbers with a plus between them, a number for each group (" .. tostring(text) .. ")")
     local sets = NS.PhaseLoot("Hista One")
     Check(#sets == 2 and sets[1].g == ga and sets[1].phase == "Phase 2" and sets[1].n == 3 and #sets[1].loot == 3 and sets[1].loot[1].e.name == "Ember Robe"
         and sets[1].loot[3].e.name == "Cinder Belt" and sets[2].g == gb and sets[2].n == 1 and sets[2].phase == "Phase 1",
@@ -7290,7 +7321,7 @@ end)()
     end
     local one, nobody = Line("Hista One"), Line("Hista Nobody")
     local cells = one.parts.hist
-    Check(pinWin:GetWidth() == 960 + 36 and #cells == 2 and cells[1]:IsShown() and cells[1].name:GetText() == "Hist A" and cells[1].count:GetText() == "2 loot"
+    Check(pinWin:GetWidth() == 1040 + 36 and #cells == 2 and cells[1]:IsShown() and cells[1].name:GetText() == "Hist A" and cells[1].count:GetText() == "2 loot"
         and cells[2]:IsShown() and cells[2].name:GetText() == "Hist B" and cells[2].count:GetText() == "1 loot" and one.parts.histNote:GetText() == "",
         "pin: a roll's line names the raid groups the player has loot from, with the count under each")
     Check(not nobody.parts.hist[1]:IsShown() and not nobody.parts.hist[2]:IsShown() and nobody.parts.histNote:GetText():find("no loot this phase", 1, true),
@@ -7300,6 +7331,53 @@ end)()
         if x == p then itemRow = pl.rows[i] end
     end
     Check(itemRow and not itemRow.parts.hist[1]:IsShown() and itemRow.parts.histNote:GetText() == "", "pin: the item's own line has no such cells")
+    -- the sessions they were at, left of those
+    local att, natt = one.parts.att, nobody.parts.att
+    Check(att:IsShown() and att.name:GetText() == "Sessions" and att.count:GetText() == text and natt:IsShown() and natt.count:GetText() == "|cffff8040" .. none .. "|r"
+        and not itemRow.parts.att:IsShown(), "pin: a roll's line has the sessions the player was at; orange for one who was at none; not on the item's line")
+    TIP = {}
+    att:GetScript("OnEnter")(att)
+    local atip = table.concat(TIP, " | ")
+    local tick, cross = "ReadyCheck-Ready:12|t", "ReadyCheck-NotReady:12|t"
+    Check(TIP[1]:find("Hista One", 1, true) and TIP[2] == "Sessions attended" and atip:find("Hist A = 2 of 2 | ", 1, true)
+        and atip:find(tick .. "|TInterface\\RaidFrame\\" .. tick .. " | Phase 2. All phases: 3 of 3.", 1, true)
+        and atip:find("Hist B = 0 of 1 | |TInterface\\RaidFrame\\" .. cross, 1, true) and atip:find("A mark for each session, oldest first.", 1, true)
+        and atip:find("Last session: " .. date("%d %b", runs[3].start) .. ", Hist A", 1, true) and not atip:find("Not in any session", 1, true),
+        "pin: hovering the sessions lists them by group, a mark for each (" .. atip .. ")")
+    TIP = {}
+    natt:GetScript("OnEnter")(natt)
+    atip = table.concat(TIP, " | ")
+    Check(atip:find("Hist A = 0 of 2", 1, true) and atip:find("Not in any session logged here.", 1, true) and not atip:find("Last session", 1, true),
+        "pin: and says so for a player who was at none (" .. atip .. ")")
+    TIP = nil
+    -- the Loot master tab's list of rolls has them after the roll
+    local _, mlist, mrolls = NS.MasterState()
+    if mlist then
+        mlist.selected = p
+        NS.RefreshMaster()
+        local row, nrow
+        for i, r in ipairs(mrolls.data) do
+            if r.name == "Hista One" then row = mrolls.rows[i] end
+            if r.name == "Hista Nobody" then nrow = mrolls.rows[i] end
+        end
+        TIP = {}
+        if row then row:GetScript("OnEnter")(row) end
+        atip = table.concat(TIP, " | ")
+        TIP = nil
+        Check(row and nrow and row.text:GetText():find("|cff999999(" .. text .. ")|r", 1, true) and nrow.text:GetText():find("|cffff8040(" .. none .. ")|r", 1, true)
+            and atip:find("Hista One", 1, true) and atip:find("Hist A = 2 of 2", 1, true) and atip:find("Click to name the winner.", 1, true),
+            "tab: a roll has the sessions after it, and the same list on hovering it (" .. atip .. ")")
+    end
+    -- a session more counts at once
+    runs[4].roster["Hista One"] = "MAGE"
+    NS.Changed()
+    FlushTimers()
+    NS.RefreshMasterPin()
+    Check(Piece(Line("Hista One").parts.att.count:GetText(), ib) == "1", "pin: the numbers follow the sessions' rosters")
+    runs[4].roster["Hista One"] = nil
+    NS.Changed()
+    FlushTimers()
+    NS.RefreshMasterPin()
     TIP = {}
     cells[1]:GetScript("OnEnter")(cells[1])
     local tip = table.concat(TIP, " | ")
@@ -7342,6 +7420,7 @@ end)()
     NS.Changed()
     FlushTimers()
     Check(#NS.PhaseLoot("Hista One") == 0, "phase loot: gone with its sessions")
+    Check(At("Hista One", ga) == nil and At("Hista One", gb) == nil, "sessions: gone with them too")
     SENT, SAID, PRINTED = {}, {}, {}
 end)()
 

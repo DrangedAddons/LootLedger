@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.103.0
+
+/reload is enough.
+
+- **Sessions attended, on every roll.** In the pinned Loot to hand out window, each player's roll now has a Sessions cell next to their loot: how many sessions of each raid group they were at, as "1+3". The numbers are in the order of your raid groups, the same for every player, so two rolls compare number by number.
+- **Hover it** for the list: each raid group with "3 of 5", and a tick or a cross for every session, oldest first. The last line says when they last raided with you.
+- A player who was at no session at all has the numbers in orange.
+- The Loot master tab's list of rolls has the same numbers after each roll, and the same list when you hover a roll.
+- It counts the sessions of the phase each raid group is in, like the loot next to it. With more than one phase, the hover has the total over all phases too. Pick-up runs aren't counted.
+- The pinned window is a little wider to make room.
+
 ## 0.102.0
 
 /reload is enough. Everybody in the raid who runs LootLedger should update: an older version doesn't know about unassigned loot.
